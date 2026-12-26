@@ -1,0 +1,25 @@
+# Local device settings, test artifacts and private evidence
+.local/
+evidence/
+*.xcresult
+*.xcarchive
+*.ipa
+*.log
+*.trace
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+*.pem
+*.key
+.env
+.env.*
+*.local.xcconfig
+
+# Xcode, SwiftPM and macOS
+DerivedData/
+.build/
+build/
+xcuserdata/
+*.xcuserstate
+.DS_Store
