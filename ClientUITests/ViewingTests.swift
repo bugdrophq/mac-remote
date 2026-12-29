@@ -294,6 +294,7 @@ final class ViewingTests: XCTestCase {
         if desktopMiss && !ordinary { return XCTFail("This miss requires ordinary desktop control") }
         let miss = desktopMiss || env["CHECK_OUTSIDE"] == "1"
         let regrant = env["CHECK_REGRANT"] == "1"
+        let refusal = env["CHECK_DESKTOP_REFUSAL"] == "1"
         let trackpad = env["CHECK_TRACKPAD"] == "1"
         let desktopAim = display && trackpad
         let viewport = env["CHECK_DESKTOP_VIEWPORT"] == "1"
@@ -306,8 +307,9 @@ final class ViewingTests: XCTestCase {
             }
         }
         var pinnedDesktopLabel: String?
-        if regrant && (!ordinary || dock != nil || miss || env["CHECK_INTERRUPTED_REPORT"] != nil) {
-            return XCTFail("Use a standalone ordinary desktop calculation for Disable and regrant")
+        if (regrant || refusal) && (!ordinary || dock != nil || miss || desktopAim || viewport ||
+                                    (regrant && refusal) || env["CHECK_INTERRUPTED_REPORT"] != nil) {
+            return XCTFail("Use a standalone ordinary desktop calculation for each regrant case")
         }
         let startsInEditor = dock == "editor" || dock == "route"
         if miss && (!display || roundTrip || dock != nil) { return XCTFail("Use the centered display Calculator only") }
@@ -320,6 +322,7 @@ final class ViewingTests: XCTestCase {
         let digits = [a, b / 10, b % 10]
         XCTAssertTrue(digits.allSatisfy { (7...9).contains($0) })
         if regrant { XCTAssertNotEqual(a, 7, "Distinguish the new first digit from the denied taps") }
+        if refusal { XCTAssertNotEqual(a * b, 623, "Use a distinct product before regrant") }
         if desktopAim { XCTAssertEqual(a, 7, "Use the leftmost key away from the original pointer") }
         var expected = String(a * b)
         let app = XCUIApplication()
@@ -528,7 +531,7 @@ final class ViewingTests: XCTestCase {
             if display { enlargeDesktop() }
         }
         let startLabel = (live.value as? String)?.components(separatedBy: " · ").last
-        if desktopAim || viewport {
+        if desktopAim || viewport || refusal {
             let label = try XCTUnwrap(startLabel)
             XCTAssertTrue(!label.isEmpty && live.value as? String == "Sent 0 · " + label)
             pinnedDesktopLabel = label
@@ -891,32 +894,52 @@ final class ViewingTests: XCTestCase {
             try verifyAnswer(expected)
         }
         let loss = app.staticTexts["controlLoss"]
-        if diagnostics == "refusal" {
+        if diagnostics == "refusal" || refusal {
             print("Phone verified the answer twice. Check Mac before the readout tap.")
             Thread.sleep(forTimeInterval: 10)
-            verifySession()
-            let frame = try pixels(app, requireGrid: true)
-            XCTAssertEqual(frame.answers, [expected])
-            let result = try XCTUnwrap(frame.readout)
-            verifySession()
-            // The isolated Calculator sink permits AX buttons only.
+            func readout() throws -> CGPoint {
+                verifySession()
+                let frame = try pixels(app, requireGrid: true)
+                XCTAssertEqual(frame.answers, [expected])
+                let point = try XCTUnwrap(frame.readout)
+                verifySession()
+                XCTAssertEqual(enabled.value as? String, "Acknowledged 5")
+                return point
+            }
+            let first = try readout()
+            let result = try readout()
+            XCTAssertLessThan(hypot((result.x - first.x) * app.frame.width,
+                                    (result.y - first.y) * app.frame.height), 3)
+            // Both Calculator modes permit only verified button presses.
             app.coordinate(withNormalizedOffset: CGVector(dx: result.x, dy: result.y)).tap()
             XCTAssertTrue(loss.waitForExistence(timeout: 5))
-            XCTAssertFalse(enabled.exists)
+            XCTAssertFalse(enabled.exists || app.staticTexts["desktopControl"].exists)
             XCTAssertTrue(["That action isn’t allowed here.", "The Mac couldn’t verify the click target."].contains(loss.label))
-            XCTAssertEqual(live.label, "Live · Calculator")
-            XCTAssertEqual(try pixels(app).answers, [expected])
+            XCTAssertEqual(live.label, "Live · " + target)
+            if refusal { enlargeDesktop() }
+            XCTAssertEqual(try waitForKeypad(app).answers, [expected])
+            XCTAssertTrue(loss.exists && !enabled.exists)
             app.openControls()
             XCTAssertFalse(app.buttons["Trackpad"].exists)
             XCTAssertTrue(app.staticTexts["Someone at the Mac must approve."].exists)
             app.buttons["Request Control"].tap()
             XCTAssertTrue(app.staticTexts["Request sent. Waiting for Mac approval."].waitForExistence(timeout: 3))
             XCTAssertFalse(app.buttons["Request Control"].exists || enabled.exists)
-            XCTAssertEqual(live.label, "Live · Calculator")
+            XCTAssertEqual(live.label, "Live · " + target)
             app.buttons["Done"].tap()
             print("Phone confirmed refusal. Verify unchanged Mac before a new grant.")
             XCTAssertTrue(enabled.waitForExistence(timeout: 75))
             XCTAssertFalse(loss.exists)
+            if refusal {
+                let new = try XCTUnwrap(live.value as? String)
+                let prefix = "Sent 0 · "
+                let label = String(new.dropFirst(prefix.count))
+                XCTAssertTrue(new.hasPrefix(prefix) && !label.isEmpty && label != startLabel)
+                pinnedDesktopLabel = label
+                verifySession()
+                enlargeDesktop()
+                try verifyAnswer(expected)
+            }
             // New grant, new receipt numbers. 7 × 89 = 623.
             for (index, key) in [(0, 0), (3, 0), (1, 0), (2, 0), (3, 3)].enumerated() {
                 verifySession()
@@ -934,6 +957,7 @@ final class ViewingTests: XCTestCase {
                 XCTAssertEqual(XCTWaiter.wait(for: [receipt], timeout: 3), .completed)
             }
             try verifyAnswer("623")
+            if refusal { expected = "623" }
         }
         if diagnostics != nil {
             print("Phone verified the calculation. Check Mac then Disable Control.")
@@ -1027,7 +1051,14 @@ final class ViewingTests: XCTestCase {
             XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
             app.buttons["Control report"].tap()
             let labels = try archivePhoneReport(app)
-            XCTAssertTrue(labels == [label])
+            if refusal {
+                let fresh = try XCTUnwrap(pinnedDesktopLabel)
+                XCTAssertTrue(labels == [label, fresh])
+                let report = app.staticTexts["controlReport"].label
+                XCTAssertTrue(report.contains("trigger=6 actions=6 handled=5") && report.contains("commands=6-6"))
+            } else {
+                XCTAssertTrue(labels == [label])
+            }
             let expected = miss ? "actions=6 handled=5 ignored=1" : "actions=5 handled=5"
             let detail = app.staticTexts["controlReport"]
             XCTAssertTrue(detail.label.contains("peer stopped trigger=none " + expected))
