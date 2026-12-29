@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ScreenCaptureKit
 
 protocol VideoSource: AnyObject {
@@ -8,6 +9,7 @@ protocol VideoSource: AnyObject {
     var failureReason: String { get }
     var canRequestControl: Bool { get }
     var foreground: DesktopInput.Foreground? { get }
+    func retainFocusObserver(onChange: @escaping () -> Void) -> AnyCancellable?
     func makeInput(for focus: DesktopInput.Foreground?) -> InputSink?
     func start(frame: @escaping (Data, @escaping () -> Void) -> Void, failed: @escaping () -> Void)
     func stop()
@@ -80,6 +82,21 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                       width: frame.width / bounds.width, height: frame.height / bounds.height)
     }
     private var focusObserver: AXObserver?
+    private var transferLostFocus: (() -> Void)?
+
+    // A move stops the old stream before the replacement can be created.
+    // Keep the original observer (and its unretained callback context) alive
+    // through the new picture receipt, including events between focus polls.
+    func retainFocusObserver(onChange: @escaping () -> Void) -> AnyCancellable? {
+        guard let observer = focusObserver, originalFocus != nil else { return nil }
+        focusObserver = nil
+        transferLostFocus = onChange
+        return AnyCancellable { [self] in
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+            transferLostFocus = nil
+        }
+    }
+
     var foreground: DesktopInput.Foreground? {
         guard target == .display, displayID == CGMainDisplayID(), stream != nil,
               let capturedBounds, let originalFocus,
@@ -109,6 +126,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     }
 
     private func lostFocus() {
+        if let transferLostFocus { transferLostFocus(); return }
         guard originalFocus != nil else { return }
         originalFocus = nil
         failureReason = "Foreground window changed. Share again to allow control."

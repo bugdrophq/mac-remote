@@ -163,6 +163,11 @@ final class SessionTests: XCTestCase {
         var entireDisplayID: CGDirectDisplayID?
         var focus: DesktopInput.Foreground? = SyntheticSource.makeFocus(1)
         var foreground: DesktopInput.Foreground? { target == .display ? focus : nil }
+        var focusChanged: (() -> Void)?
+        func retainFocusObserver(onChange: @escaping () -> Void) -> AnyCancellable? {
+            focusChanged = onChange
+            return AnyCancellable { [weak self] in self?.focusChanged = nil }
+        }
         static func makeFocus(_ id: CGWindowID) -> DesktopInput.Foreground {
             DesktopInput.Foreground(name: "Synthetic", owner: getpid(), window: id,
                                     frame: CGRect(x: 0, y: 0, width: 320, height: 240),
@@ -836,11 +841,14 @@ final class SessionTests: XCTestCase {
         try await exerciseGeometryChange(resize: true)
         try await exerciseGeometryChange(resize: true, loseInventory: true)
         try await exerciseGeometryChange(resize: true, changeFocus: true)
+        #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+        try await exerciseGeometryChange(resize: true, transientFocus: true)
+        #endif
     }
 
     @MainActor
     private func exerciseGeometryChange(resize: Bool, loseInventory: Bool = false,
-                                        changeFocus: Bool = false) async throws {
+                                        changeFocus: Bool = false, transientFocus: Bool = false) async throws {
         let before = SyntheticSource(.display), after = SyntheticSource(.display)
         let original = try XCTUnwrap(before.focus)
         let translation = original.translated(to: original.frame.offsetBy(dx: 123, dy: 0), scratch: nil)
@@ -912,11 +920,20 @@ final class SessionTests: XCTestCase {
         try await until { after.deliver != nil }
         XCTAssertNil(client.grant)
         XCTAssertFalse(host.controlEnabled || client.hasPicture)
-        if loseInventory || changeFocus {
+        if loseInventory || changeFocus || transientFocus {
+            if transientFocus {
+                // Both polls see the intended window. Only the original
+                // observer saw the sibling gain focus while video was off.
+                let changed = try XCTUnwrap(before.focusChanged)
+                current = sibling
+                changed()
+                current = moved
+            }
             if changeFocus { current = sibling }
             if loseInventory { unambiguous = false }
             after.deliver?(frame) {}
             try await until { host.sharing == nil && !client.hasPicture }
+            XCTAssertNil(before.focusChanged)
             XCTAssertFalse(host.controlEnabled)
             XCTAssertNil(client.grant)
             XCTAssertTrue(after.sink.actions.isEmpty)
@@ -924,6 +941,7 @@ final class SessionTests: XCTestCase {
         }
         after.deliver?(frame) {}
         try await until { client.grant != nil }
+        XCTAssertNil(before.focusChanged)
         XCTAssertNotEqual(old, client.grant)
         XCTAssertEqual(client.desktopControl, resize)
         XCTAssertEqual(before.sink.actions, [.begin(.zero), .drop(.zero)])

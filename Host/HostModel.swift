@@ -44,6 +44,7 @@ final class HostModel: ObservableObject {
     @Published private(set) var switchingTo: String?
     private var transfer: Timer?
     private var activationObserver: NSObjectProtocol?
+    private var moveObserver: AnyCancellable?
     private var approvedFocus: Focus?
     // Disabling control clears the switch list, not the capture boundary.
     private var pinnedCapture: Focus?
@@ -615,6 +616,13 @@ final class HostModel: ObservableObject {
             }
         }
         transferToken = token
+        if moving, target?.continuingWindow == true {
+            moveObserver = source?.retainFocusObserver { [weak self] in
+                guard let self, self.transferToken == token else { return }
+                self.stopSharing(.switchFailed)
+            }
+            guard moveObserver != nil else { stopSharing(.switchFailed); return }
+        }
         endCapture(.switching)
         switchingTo = target?.name ?? launch?.url.deletingPathExtension().lastPathComponent
         let remaining = moving || desktop ? destinations : Array(destinations.dropFirst()) + [from]
@@ -712,6 +720,7 @@ final class HostModel: ObservableObject {
 
     private func cancelTransfer() {
         transferToken = nil
+        moveObserver = nil
         if let activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
             self.activationObserver = nil
