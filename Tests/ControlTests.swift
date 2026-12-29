@@ -143,6 +143,13 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(DesktopInput.sameField(field, AXUIElementCreateApplication(12346)))
     }
 
+    func testNamedWindowGrantCannotWriteASelection() {
+        XCTAssertFalse(DesktopInput.permitsTextDrag(entireDesktop: false, role: kAXTextAreaRole))
+        XCTAssertFalse(DesktopInput.permitsTextDrag(entireDesktop: true, role: kAXTextFieldRole))
+        XCTAssertFalse(DesktopInput.permitsTextDrag(entireDesktop: true, role: nil))
+        XCTAssertTrue(DesktopInput.permitsTextDrag(entireDesktop: true, role: kAXTextAreaRole))
+    }
+
     func testTextDragSelectsOnlyInteriorSpanInEitherDirection() throws {
         func hit(_ index: Int, _ offset: CGFloat, length: Int = 1, count: Int = 19,
                  selected: NSRange = NSRange(location: 0, length: 0)) -> TextBoundary? {

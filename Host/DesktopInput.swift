@@ -321,7 +321,7 @@ final class DesktopInput: InputSink {
     private var windowDrag: WindowDrag?
     private var textDrag: (field: AXUIElement, anchor: TextBoundary)?
     private var committedWindowChange = false
-    var allowsResize = false
+    var entireDesktop = false
     private let drag = DragRelease()
     private var dragging = false
     private let marker = Int64.random(in: 1...Int64.max)
@@ -1003,7 +1003,7 @@ final class DesktopInput: InputSink {
     private func acceptsAnchor(_ move: WindowDrag) -> Bool {
         guard let hit = target(at: move.anchor, title: true) else { return false }
         if !move.resizing { return CFEqual(hit, front) || refuse(.dragAnchor) }
-        guard allowsResize, foreground != nil else { return false }
+        guard entireDesktop, foreground != nil else { return false }
         // A resize writes the pinned window's size, never clicks the view
         // beneath the touch. target() checked window, local and global hit.
         return true
@@ -1042,7 +1042,7 @@ final class DesktopInput: InputSink {
             let workArea = CGRect(x: visible.minX, y: screen.frame.maxY - visible.maxY,
                                   width: visible.width, height: visible.height)
             let candidate = WindowDrag(frame: frame, unit: unit, workArea: workArea,
-                                       allowsResize: allowsResize && foreground != nil)
+                                       allowsResize: entireDesktop && foreground != nil)
             switch action {
             case .begin where WindowDrag.corner(unit, in: frame) && candidate == nil:
                 return refuse(.unsupported)
@@ -1143,7 +1143,8 @@ final class DesktopInput: InputSink {
                 // a selection. Stage a range only for a real character hit
                 // in the focused desktop editor. No button is held.
                 if action.startsDrag, foreground != nil, document == nil,
-                   Self.attribute(hit, kAXRoleAttribute as CFString) as? String == kAXTextAreaRole,
+                   Self.permitsTextDrag(entireDesktop: entireDesktop,
+                                        role: Self.attribute(hit, kAXRoleAttribute as CFString) as? String),
                    focusedEditor(hit), let anchor = Self.boundary(hit, at: point), anchor.canStart {
                     guard available, ContinuousClock.now < deadline else { return false }
                     textDrag = (hit, anchor)
@@ -1151,7 +1152,7 @@ final class DesktopInput: InputSink {
                     return true
                 }
                 if let pending = textDrag {
-                    guard CFEqual(hit, pending.field), focusedEditor(hit) else { return refuse(.editorChanged) }
+                    guard entireDesktop, CFEqual(hit, pending.field), focusedEditor(hit) else { return refuse(.editorChanged) }
                     guard case .drop = action else { return true }
                     defer { releaseDrag() }
                     return select(in: hit, from: pending.anchor, to: point, before: deadline)
@@ -1200,6 +1201,10 @@ final class DesktopInput: InputSink {
         post(down, to: pid, flags: flags)
         post(up, to: pid, flags: flags)
         return true
+    }
+
+    static func permitsTextDrag(entireDesktop: Bool, role: String?) -> Bool {
+        entireDesktop && role == kAXTextAreaRole
     }
 
     private func focusedEditor(_ hit: AXUIElement) -> Bool {
