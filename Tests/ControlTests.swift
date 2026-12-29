@@ -584,6 +584,47 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(accepts(5, window: nil))
     }
 
+    func testSplitContactsStayLocalThroughLiftAndCancellation() {
+        for firstOnImage in [true, false] {
+            var route = SurfaceContacts()
+            route.begin(added: 1, total: 1, onSurface: firstOnImage)
+            XCTAssertEqual(route.single, firstOnImage)
+            route.begin(added: 1, total: 2, onSurface: !firstOnImage)
+            XCTAssertTrue(route.pair)
+            XCTAssertFalse(route.single)
+            route.end()
+            XCTAssertFalse(route.single || route.pair)
+            // A replacement contact while the other finger is down cannot restart input.
+            route.begin(added: 1, total: 2, onSurface: true)
+            XCTAssertFalse(route.single || route.pair)
+            route.begin(added: 2, total: 2, onSurface: true)
+            XCTAssertTrue(route.pair)
+            route.cancel()
+            XCTAssertFalse(route.single || route.pair)
+            route.begin(added: 1, total: 1, onSurface: true)
+            route.end()
+            XCTAssertTrue(route.single, "A fresh single tap can complete on lift")
+        }
+    }
+
+    func testOverlayOnlyAndThirdContactCannotMoveViewport() {
+        var route = SurfaceContacts()
+        route.begin(added: 2, total: 2, onSurface: false)
+        XCTAssertFalse(route.single || route.pair)
+        route.begin(added: 1, total: 1, onSurface: false)
+        route.begin(added: 1, total: 2, onSurface: false)
+        XCTAssertFalse(route.single || route.pair)
+        route.begin(added: 2, total: 2, onSurface: true)
+        XCTAssertTrue(route.pair)
+        route.begin(added: 1, total: 3, onSurface: true)
+        XCTAssertFalse(route.single || route.pair)
+        route.end()
+        XCTAssertFalse(route.single || route.pair)
+        route.begin(added: 1, total: 1, onSurface: true)
+        route.cancel()
+        XCTAssertFalse(route.single || route.pair)
+    }
+
     func testPanInsideLetterboxAndTrackpadEdges() throws {
         let bounds = CGSize(width: 414, height: 896)
         let content = CGSize(width: 1920, height: 1080)
