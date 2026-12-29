@@ -76,7 +76,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [ ] **Trackpad.** Move the aiming ring without clicking, tap to click and return to Direct touch. Record phone feedback separately from Mac cursor movement.
 - [ ] **Clicks.** Double-click a word, then right-click a harmless selection. Verify the expected selection and context menu. Dismiss the menu and perform another action on the same grant.
 - [ ] **Drag.** Move a disposable selection, release and move again without carrying the selection. Cancel a second drag and verify no drop or stuck button.
-- [ ] **Miss.** Tap verified inert background. Confirm unchanged focus and no delivery. The next valid click must work exactly once without a new grant.
+- [x] **Miss.** Tap verified inert background. Confirm unchanged focus and no delivery. The next valid click must work exactly once without a new grant.
 
 #### B4 · Viewport and gestures
 
