@@ -10,4 +10,5 @@ Use this with [autonomous-work](SKILL.md) after each change and on resume. Mark 
 - [ ] For publication, record independent review, resolved findings, merge base, reviewed head, PR link and required checks. Refresh affected evidence on changes.
 - [ ] If merged, verify the actual target revision, queued candidate where applicable and triggered jobs. Preserve uncertain operations for reconciliation.
 - [ ] Release held input, end sharing and close only disposable test content. Leave other work intact.
+- [ ] Verify [temporary file cleanup](../../../docs/execution.md#disposable-files-and-assets) and removal of any still-current synthetic clipboard value. Record unresolved cleanup privately and revisit it on resume.
 - [ ] Record the next action, owner and remaining risks. Recheck device readiness and authorization on resume.

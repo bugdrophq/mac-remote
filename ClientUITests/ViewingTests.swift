@@ -1,15 +1,36 @@
 import XCTest
 import Vision
 
+// During a switch the phone removes the old video before the next grant.
+// Check one hierarchy snapshot so a new surface cannot escape a series of queries.
+private let activeStream = NSPredicate(format: "identifier IN %@ OR label == %@",
+                                       ["liveView", "waitingView", "streamSurface"], "Switching windows…")
+
+final class CleanupTests: XCTestCase {
+    func testTransitionRequiresCleanupButIdleAndReportDoNot() {
+        for id in ["liveView", "waitingView", "streamSurface"] {
+            XCTAssertTrue(activeStream.evaluate(with: ["identifier": id, "label": ""]))
+        }
+        XCTAssertTrue(activeStream.evaluate(with: ["identifier": "", "label": "Switching windows…"]))
+        for id in ["authenticated", "viewOff", "controlReport"] {
+            XCTAssertFalse(activeStream.evaluate(with: ["identifier": id, "label": ""]))
+        }
+    }
+}
+
 private extension XCTestCase {
     func launchForMeasurement(_ app: XCUIApplication) {
         continueAfterFailure = false
+        if ProcessInfo.processInfo.environment["ORDINARY_DESKTOP"] == "1" {
+            XCTAssertEqual(app.state, .notRunning)
+        }
         app.launch()
         addTeardownBlock { [weak self] in
             // Limit emergency cleanup to the client launched by this test.
             // No coordinate fallback, alert handling or foreground takeover.
             guard (self?.testRun?.totalFailureCount ?? 0) > 0, app.state == .runningForeground,
-                  !app.alerts.firstMatch.exists else { return }
+                  !app.alerts.firstMatch.exists,
+                  app.descendants(matching: .any).matching(activeStream).firstMatch.exists else { return }
             app.terminate()
             XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
         }
@@ -226,7 +247,12 @@ final class ViewingTests: XCTestCase {
             }
         }
         let swipe = env["CHECK_SWIPE"] == "1"
+        let ordinary = env["ORDINARY_DESKTOP"] == "1"
         let dock = env["CHECK_DOCK"]
+        if ordinary {
+            guard display && !roundTrip && ["roundtrip", "handoff", "route", nil].contains(dock)
+            else { return XCTFail("Expected an ordinary desktop workflow") }
+        }
         let handoff = dock == "handoff"
         let disconnectLive = dock == "route" || handoff
         if let dock {
@@ -247,14 +273,6 @@ final class ViewingTests: XCTestCase {
         var expected = String(a * b)
         let app = XCUIApplication()
         launchForMeasurement(app)
-        if disconnectLive {
-            addTeardownBlock {
-                if app.state == .runningForeground, !app.alerts.firstMatch.exists,
-                   app.staticTexts["liveView"].exists || app.staticTexts["authenticated"].exists {
-                    app.terminate()
-                }
-            }
-        }
         let reconnect = app.buttons[display ? "Reconnect" : "windowOnly"]
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         if app.frame.width < app.frame.height {
@@ -375,12 +393,13 @@ final class ViewingTests: XCTestCase {
             }
             print("View-only keypad verified. Waiting for the session grant.")
             XCTAssertTrue(enabled.waitForExistence(timeout: 120))
-            if dock == "roundtrip" || handoff { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
+            if (ordinary && !miss) || dock == "roundtrip" || handoff { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
             if integrated { app.checkControls(next: "Safari", keyboard: false) }
             XCTAssertEqual(surface.frame, initialSurface)
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
             if display { enlargeDesktop() }
         }
+        let startLabel = (live.value as? String)?.components(separatedBy: " · ").last
         let initial = try waitForKeypad(app)
         XCTAssertTrue(initial.answers.isEmpty)
         let zoomed = !display && env["ZOOM_PAN"] == "1"
@@ -771,6 +790,38 @@ final class ViewingTests: XCTestCase {
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
         XCTAssertFalse(surface.exists || enabled.exists)
+        if ordinary && dock == nil {
+            let label = try XCTUnwrap(startLabel)
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+            app.buttons["Control report"].tap()
+            let labels = try archivePhoneReport(app)
+            XCTAssertTrue(labels == [label])
+            let expected = miss ? "actions=6 handled=5 ignored=1" : "actions=5 handled=5"
+            let detail = app.staticTexts["controlReport"]
+            XCTAssertTrue(detail.label.contains("peer stopped trigger=none " + expected))
+            app.buttons["Done"].tap()
+            XCTAssertTrue(detail.waitForNonExistence(timeout: 4))
+            // Keep the incident available for independent comparison with
+            // the Mac. Only a later, matching clear operation may erase it.
+            XCTAssertTrue(app.buttons["Control report"].exists)
+            XCTAssertTrue(reconnect.isHittable)
+            reconnect.tap()
+            XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 10))
+            XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
+            XCTAssertEqual(app.state, .runningForeground)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            if env["CHECK_INTERRUPTED_REPORT"] == "1" {
+                print("Report retained. Restart only the idle Mac host.")
+                XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 60))
+                XCTAssertFalse(surface.exists || live.exists || enabled.exists)
+            } else {
+                app.buttons["Disconnect"].tap()
+                XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+            }
+            XCTAssertTrue(app.buttons["Control report"].exists)
+            print("Archived phone report and verified a fresh reconnect with the report preserved.")
+            return
+        }
         if miss {
             let report = app.buttons["Control report"]
             XCTAssertTrue(report.waitForExistence(timeout: 5))
@@ -1379,7 +1430,9 @@ private extension XCTestCase {
         XCTAssertTrue(initial.count == 1 && initial[first] != nil)
         if connected == nil { print("Reading departure verified. Waiting for session grant.") }
         XCTAssertTrue(control.waitForExistence(timeout: 60))
-        app.checkControls(next: connected == nil || dockRotation != nil ? nil : "TextEdit", keyboard: false)
+        let ordinary = ProcessInfo.processInfo.environment["ORDINARY_DESKTOP"] == "1"
+        if ordinary { XCTAssertTrue(display && app.staticTexts["desktopControl"].exists) }
+        app.checkControls(next: connected == nil || dockRotation != nil ? nil : "TextEdit", keyboard: ordinary)
         var page = try read()
         let departure = try XCTUnwrap(page[first])
         XCTAssertEqual(departure.y, try XCTUnwrap(initial[first]).y, accuracy: 3)

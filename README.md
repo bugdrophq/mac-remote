@@ -2,7 +2,7 @@
 
 View and control one awake Mac from an iPhone on the same local network. Pair with a QR code, see the desktop, tap, scroll and type.
 
-**Physical testing is in progress.** Three consecutive desktop sessions passed on the test iPhone. Each included editing, switching apps through the Dock, following a local link and reconnecting without inherited control. A separate run switched Spaces by activating another app. A separate rehearsal stopped when the Mac could no longer verify the Safari window after following the link. Automated browser repeats are paused. The earlier named-window sequence also remains open. The [active checklist](docs/execution.md#active-plan) tracks the unplugged owner trial and independent room-away reconnect separately.
+**Physical testing is in progress.** Three consecutive desktop sessions passed on the restricted development host. The owner later lost control while trying to use Safari’s address field. On the ordinary build, a physical phone has reconnected, demonstrated view-only denial and operated Calculator after explicit desktop approval. The [active checklist](docs/execution.md#active-plan) tracks browser and cross-app testing, recovery and the unplugged owner trial.
 
 | Change | What the phone should do |
 | --- | --- |
@@ -43,6 +43,15 @@ After pairing, run only `SupervisedRevocationTests/testReconnectThenReject` with
 The first implementation supports one Mac on a private IPv4 LAN and a phone on the same subnet over Wi-Fi. It uses the address in the invitation and a fixed TCP port. Saved pairing assumes a stable Mac LAN address. A network change may require returning to the original network or explicit revocation and a new pairing.
 
 See [agent instructions](AGENTS.md), the [autonomous workflow](.agents/skills/autonomous-work/SKILL.md) and the [handoff checklist](.agents/skills/autonomous-work/handoff-checklist.md).
+
+### Operating a paired development phone
+
+Use the ordinary Debug host without `LOCAL_CALCULATOR_SETUP`. Confirm one signed host, the intended paired phone and a cleared desk. Keep all logs and test results private. Run only the named test on the verified destination. Leave the host in charge of sharing and each separate control grant.
+
+- Before replacing or relaunching the client, use `DesktopTests/testExistingSession` with `TEST_RUNNER_DESK_SESSION=inspect` on the **existing foreground client** with sharing off. Use a matching installed runner and an Xcode test run configured with `UseDestinationArtifacts` so installation cannot replace the client. Verify the process stays the same. Stop if Xcode would reinstall the app. A missing report is explicit.
+- The `archive` operation requires a report and preserves it after reading. For an open, scrollable report at the top use `TEST_RUNNER_DESK_SCROLL=1` with `archive` to exercise retrieval after scrolling. Keep the **Phone control report** attachment in the private result bundle. Compare the grant labels, counts and any trigger with the Mac report before clearing. Use `clear` with the previously archived comma-separated labels in `TEST_RUNNER_DESK_REPORT` supplied privately. A mismatch must leave the report intact. Check the matching Mac report again before clearing it separately.
+- On a paired connection error, archive and clear as above, then use `back` to return to the paired screen. With reports accounted for, use `disconnect` or `reconnect` on the existing idle session. For a stopped client run `DesktopTests/testStagePairedPhone` with `TEST_RUNNER_DESK_STAGE=1`. Check both ends after the runner exits. No video or control should start.
+- For the cleared display calculation below, set `TEST_RUNNER_ORDINARY_DESKTOP=1` and start with the client stopped. After Stop the test archives the phone report, reconnects without video or control and disconnects again. Verify the host independently. For a report interruption rehearsal, set `TEST_RUNNER_CHECK_INTERRUPTED_REPORT=1`, retain the Mac report after Stop and quit just the idle host at the runner prompt. Verify the phone preserves the report on the error screen. To rehearse failure cleanup, grant only Calculator while this test expects desktop control. Verify failure before controlled input, client exit, unchanged Calculator and an idle paired host.
 
 ### Private optical checks
 
