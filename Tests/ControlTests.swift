@@ -118,6 +118,18 @@ final class ControlTests: XCTestCase {
         XCTAssertNil(candidate(button, frameX: 605))
     }
 
+    func testToolbarContainersCannotFallbackToAPositionalClick() {
+        XCTAssertTrue(DesktopInput.ambiguousToolbarContainer(kAXToolbarRole, inToolbar: false))
+        for role in [kAXGroupRole, kAXRadioGroupRole, "AXSegmentedControl"] {
+            XCTAssertTrue(DesktopInput.ambiguousToolbarContainer(role, inToolbar: true))
+            XCTAssertTrue(DesktopInput.ambiguousToolbarContainer(role, inToolbar: nil))
+            XCTAssertFalse(DesktopInput.ambiguousToolbarContainer(role, inToolbar: false))
+        }
+        for role in [kAXButtonRole, kAXStaticTextRole, kAXTextFieldRole, "AXLink"] {
+            XCTAssertFalse(DesktopInput.ambiguousToolbarContainer(role, inToolbar: true))
+        }
+    }
+
     func testToolbarFieldAndItsPresentationLabelCanRequestFocus() {
         let hit = AXUIElementCreateApplication(12345), other = AXUIElementCreateApplication(12346)
         for role in [kAXStaticTextRole, kAXTextFieldRole] {

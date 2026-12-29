@@ -1375,6 +1375,12 @@ final class DesktopInput: InputSink {
         return nil
     }
 
+    static func ambiguousToolbarContainer(_ role: String, inToolbar: @autoclosure () -> Bool?) -> Bool {
+        if role == kAXToolbarRole { return true }
+        guard [kAXGroupRole, kAXRadioGroupRole, "AXSegmentedControl"].contains(role) else { return false }
+        return inToolbar() != false
+    }
+
     struct ToolbarButton: Equatable {
         let hit: AXUIElement
         let path: [AXUIElement]
@@ -1525,6 +1531,9 @@ final class DesktopInput: InputSink {
         guard let number = foreground?.window ?? window else { return false }
         if nativeSafari, mode == .single {
             guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
+            if entireDesktop && Self.ambiguousToolbarContainer(role, inToolbar: toolbarPath(hit).map { !$0.isEmpty }) {
+                return refuse(.notButton)
+            }
             if entireDesktop && role == kAXButtonRole {
                 guard let path = toolbarPath(hit) else { return refuse(.buttonSetup) }
                 if !path.isEmpty { return pressToolbarButton(hit, path: path, at: point, before: deadline) }
