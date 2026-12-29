@@ -259,9 +259,11 @@ final class ViewingTests: XCTestCase {
             guard ["inspect", "roundtrip", "editor", "route", "handoff"].contains(dock), display, !roundTrip,
                   env["CHECK_OUTSIDE"] == nil else { return XCTFail("Use a cleared desktop with no other scenarios") }
         }
-        let miss = env["CHECK_OUTSIDE"] == "1"
+        let desktopMiss = env["CHECK_OUTSIDE"] == "desktop"
+        if desktopMiss && !ordinary { return XCTFail("This miss requires ordinary desktop control") }
+        let miss = desktopMiss || env["CHECK_OUTSIDE"] == "1"
         let regrant = env["CHECK_REGRANT"] == "1"
-        var renewed: String?
+        var pinnedDesktopLabel: String?
         if regrant && (!ordinary || dock != nil || miss || env["CHECK_INTERRUPTED_REPORT"] != nil) {
             return XCTFail("Use a standalone ordinary desktop calculation for Disable and regrant")
         }
@@ -337,9 +339,9 @@ final class ViewingTests: XCTestCase {
             XCTAssertFalse(app.alerts.firstMatch.exists)
             XCTAssertEqual(surface.frame, initialSurface)
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
-            if let renewed {
+            if let pinnedDesktopLabel {
                 XCTAssertTrue(app.staticTexts["desktopControl"].exists &&
-                              (live.value as? String)?.hasSuffix(" · " + renewed) == true)
+                              (live.value as? String)?.hasSuffix(" · " + pinnedDesktopLabel) == true)
             }
         }
         enum DockItem: Int { case safari, calculator, editor }
@@ -403,7 +405,9 @@ final class ViewingTests: XCTestCase {
             }
             print("View-only keypad verified. Waiting for the session grant.")
             XCTAssertTrue(enabled.waitForExistence(timeout: 120))
-            if (ordinary && !miss) || dock == "roundtrip" || handoff { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
+            if (ordinary && !miss) || desktopMiss || dock == "roundtrip" || handoff {
+                XCTAssertTrue(app.staticTexts["desktopControl"].exists)
+            }
             if regrant {
                 verifySession()
                 let first = try XCTUnwrap(live.value as? String)
@@ -441,7 +445,7 @@ final class ViewingTests: XCTestCase {
                 XCTAssertTrue(app.staticTexts["desktopControl"].exists && !loss.exists)
                 let next = try XCTUnwrap(live.value as? String)
                 XCTAssertTrue(next.hasPrefix("Sent 0 · ") && next.count > "Sent 0 · ".count && next != first)
-                renewed = String(next.dropFirst("Sent 0 · ".count))
+                pinnedDesktopLabel = String(next.dropFirst("Sent 0 · ".count))
             }
             if integrated { app.checkControls(next: "Safari", keyboard: false) }
             XCTAssertEqual(surface.frame, initialSurface)
@@ -449,7 +453,7 @@ final class ViewingTests: XCTestCase {
             if display { enlargeDesktop() }
         }
         let startLabel = (live.value as? String)?.components(separatedBy: " · ").last
-        if regrant { XCTAssertTrue(renewed != nil && renewed == startLabel) }
+        if regrant { XCTAssertTrue(pinnedDesktopLabel != nil && pinnedDesktopLabel == startLabel) }
         let initial = try waitForKeypad(app)
         XCTAssertTrue(initial.answers.isEmpty)
         let zoomed = !display && env["ZOOM_PAN"] == "1"
@@ -461,16 +465,18 @@ final class ViewingTests: XCTestCase {
         } else { reference = baseline }
         if miss {
             // The operator verifies a clear strip of desktop to the left of Calculator.
-            XCTAssertFalse(app.staticTexts["desktopControl"].exists)
+            XCTAssertEqual(app.staticTexts["desktopControl"].exists, desktopMiss)
             verifySession()
             let stamp = try XCTUnwrap(live.value as? String)
-            XCTAssertTrue(stamp.hasPrefix("Sent 0 · "))
+            XCTAssertTrue(stamp.hasPrefix("Sent 0 · ") && stamp.count > "Sent 0 · ".count)
+            if desktopMiss { pinnedDesktopLabel = String(stamp.dropFirst("Sent 0 · ".count)) }
             let x = reference.origin.x - 2 * reference.dx
             XCTAssertTrue((0.1...0.42).contains(x))
             app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: reference.origin.y)).tap()
             XCTAssertTrue(app.staticTexts["outsideTap"].waitForExistence(timeout: 3))
-            XCTAssertEqual(app.staticTexts["outsideTap"].label, "Outside the selected window")
-            XCTAssertFalse(app.staticTexts["desktopControl"].exists)
+            XCTAssertEqual(app.staticTexts["outsideTap"].label,
+                           desktopMiss ? "Tap the active window or an available Dock app." : "Outside the selected window")
+            XCTAssertEqual(app.staticTexts["desktopControl"].exists, desktopMiss)
             verifySession()
             XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
             XCTAssertEqual(live.value as? String, stamp.replacingOccurrences(of: "Sent 0", with: "Sent 1"))
@@ -849,6 +855,7 @@ final class ViewingTests: XCTestCase {
             let expected = miss ? "actions=6 handled=5 ignored=1" : "actions=5 handled=5"
             let detail = app.staticTexts["controlReport"]
             XCTAssertTrue(detail.label.contains("peer stopped trigger=none " + expected))
+            if miss { XCTAssertTrue(detail.label.contains("ignoredOutside#1")) }
             app.buttons["Done"].tap()
             XCTAssertTrue(detail.waitForNonExistence(timeout: 4))
             // Keep the incident available for independent comparison with

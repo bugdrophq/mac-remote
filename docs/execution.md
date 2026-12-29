@@ -113,7 +113,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B8 · Safety and recovery
 
-- [ ] **Control lifecycle.** Prove view-only denial, enable, Disable with the image still live, another denied input and a fresh explicit grant. Verify exactly one intended effect after regrant.
+- [x] **Control lifecycle.** Prove view-only denial, enable, Disable with the image still live, another denied input and a fresh explicit grant. Verify exactly one intended effect after regrant.
 - [ ] **Interruption.** Stop mid-drag, then separately disconnect mid-drag. Verify release, cleared video, no delayed drop and no inherited action after reconnect.
 - [ ] **Suspension.** Background the phone with an unsent draft. Resume and reconnect. Verify discarded draft, fresh picture and fresh authorization.
 - [ ] **Host restart.** Restart only the test host. Verify the old session ends, saved pairing works and neither viewing nor control resumes without approval.
