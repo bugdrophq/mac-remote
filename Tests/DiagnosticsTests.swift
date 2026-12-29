@@ -4,7 +4,17 @@ import XCTest
 final class DiagnosticsTests: XCTestCase {
     private enum Old: Codable, Equatable {
         case viewing(CaptureTarget, UUID)
+        case displayed(UUID)
         case control(UUID, UUID?, alternate: String? = nil)
+    }
+
+    func testLegacyDisplayReadinessCannotOptIn() throws {
+        let id = UUID(), encoder = JSONEncoder(), decoder = JSONDecoder()
+        XCTAssertEqual(try decoder.decode(Message.self, from: encoder.encode(Old.displayed(id))), .displayed(id))
+        XCTAssertEqual(try decoder.decode(Old.self, from: encoder.encode(Message.displayed(id, inputVersion: 1))),
+                       .displayed(id))
+        for version in [nil, -1, 0, 99] { XCTAssertEqual(InputVersion(peer: version), .strict) }
+        XCTAssertEqual(InputVersion(peer: 1), .outsideTap)
     }
 
     func testNoticeDoesNotDecideControl() throws {
@@ -27,7 +37,7 @@ final class DiagnosticsTests: XCTestCase {
                 fields["control"]?["notice"] = value
                 fields["control"]?["mode"] = "future"
                 let altered = try JSONSerialization.data(withJSONObject: fields)
-                guard case .control(let actual, let authority, _, let notice, let mode, _) = try decoder.decode(Message.self, from: altered)
+                guard case .control(let actual, let authority, _, let notice, let mode, _, _) = try decoder.decode(Message.self, from: altered)
                 else { return XCTFail() }
                 XCTAssertEqual(mode, .tap)
                 XCTAssertEqual(actual, stream)
@@ -41,6 +51,30 @@ final class DiagnosticsTests: XCTestCase {
     }
 
     #if DEBUG
+    @MainActor
+    func testReadingDelayIsBoundedAndFrozenPerGrant() {
+        let history = ControlHistory()
+        let timing = ReadingTiming()
+        timing.start()
+        XCTAssertNil(timing.summary)
+        for _ in 0..<10001 { timing.sample() }
+        timing.encode()
+        timing.checked(.milliseconds(128))
+        timing.checked(.milliseconds(49))
+        timing.scroll(age: 1.2, received: ContinuousClock.now.advanced(by: .seconds(2)))
+        timing.scroll(age: 0.1, received: .now)
+        history.begin(.display, switching: false)
+        history.finish(ControlNotice(label: 1, reason: .timeout), origin: .packet, handled: 0,
+                       check: .late, readingTiming: timing)
+        let first = history.report
+        XCTAssertTrue(first.contains("peakScrollAge=1s+ peakQueueDelay=1s+ peakCaptureCheck=<250ms complete=9999 encodeStarts=1"))
+        timing.checked(.seconds(3))
+        XCTAssertEqual(first, history.report)
+        history.begin(.display, switching: false)
+        history.finish(ControlNotice(label: 2, reason: .stopped), origin: .operatorAction, handled: 0)
+        XCTAssertFalse(history.normal?.contains("peak") ?? true)
+    }
+
     func testPrivateValuesAndKeyboardCadenceNeverEnterReport() {
         let history = ControlHistory()
         history.begin(.textEdit, switching: false)

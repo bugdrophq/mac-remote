@@ -193,10 +193,15 @@ private struct DesktopView: View {
                 .accessibilityValue(client.inputSummary)
                 #endif
             if client.grant != nil {
+                if client.desktopControl { Text("Entire desktop").accessibilityIdentifier("desktopControl") }
                 Text("Control on").foregroundStyle(.orange)
                     #if DEBUG
                     .accessibilityValue("Acknowledged \(client.applied)")
                     #endif
+                if client.outsideTap != nil {
+                    Text(client.desktopControl ? "Tap the active window or an available Dock app." :
+                        "Outside the selected window").accessibilityIdentifier("outsideTap")
+                }
             } else {
                 Text("View only")
                 if let loss = client.controlLoss {
@@ -221,12 +226,12 @@ private struct DesktopView: View {
     }
 
     private var gestureHelp: String {
-        if trackpad { return "Slide to aim, tap to click. Pinch to zoom." }
+        if trackpad { return "Slide to aim, tap to click. Pinch to zoom. Pan with two fingers." }
         switch client.inputMode {
         case .tap: return "Tap to click. Pinch to zoom, then swipe to pan."
         case .reading: return "Tap a link or swipe to scroll. Pan with two fingers."
         case .editing: return "Tap to click, hold to drag. Swipe to pan when zoomed."
-        case .full: return "Tap to click, swipe to scroll, hold to drag."
+        case .full: return "Tap to click, swipe to scroll, hold to drag. Pan with two fingers when zoomed."
         }
     }
 

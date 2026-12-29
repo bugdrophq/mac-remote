@@ -36,6 +36,7 @@ private extension XCUIApplication {
 // Calculator checks use window-only capture unless a separately selected
 // cleared-display case explicitly requests a desktop session.
 final class ViewingTests: XCTestCase {
+    private var dockRotation: CGImagePropertyOrientation?
     func testWindowOnlyReconnect() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["CHECK_SAVED"] == "1")
         continueAfterFailure = false
@@ -225,6 +226,16 @@ final class ViewingTests: XCTestCase {
             }
         }
         let swipe = env["CHECK_SWIPE"] == "1"
+        let dock = env["CHECK_DOCK"]
+        let handoff = dock == "handoff"
+        let disconnectLive = dock == "route" || handoff
+        if let dock {
+            guard ["inspect", "roundtrip", "editor", "route", "handoff"].contains(dock), display, !roundTrip,
+                  env["CHECK_OUTSIDE"] == nil else { return XCTFail("Use a cleared desktop with no other scenarios") }
+        }
+        let miss = env["CHECK_OUTSIDE"] == "1"
+        let startsInEditor = dock == "editor" || dock == "route"
+        if miss && (!display || roundTrip) { return XCTFail("Use the centered display Calculator only") }
         if swipe && (!roundTrip || integrated || !display) { return XCTFail("Use the two-window route") }
         let diagnostics = env["CHECK_DIAGNOSTICS"]
         if diagnostics != nil && display { return XCTFail("Use only the isolated Calculator window") }
@@ -236,6 +247,14 @@ final class ViewingTests: XCTestCase {
         var expected = String(a * b)
         let app = XCUIApplication()
         launchForMeasurement(app)
+        if disconnectLive {
+            addTeardownBlock {
+                if app.state == .runningForeground, !app.alerts.firstMatch.exists,
+                   app.staticTexts["liveView"].exists || app.staticTexts["authenticated"].exists {
+                    app.terminate()
+                }
+            }
+        }
         let reconnect = app.buttons[display ? "Reconnect" : "windowOnly"]
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         if app.frame.width < app.frame.height {
@@ -269,6 +288,16 @@ final class ViewingTests: XCTestCase {
         app.openControls(swipe: true)
         XCTAssertFalse(app.buttons["Keyboard"].exists || app.buttons["Trackpad"].exists)
         app.buttons["Done"].tap()
+        if dock != nil {
+            _ = try dockCenters(app, controlled: false, editor: handoff)
+            print(handoff ? "Three Dock icons located in view only." : "Both Dock icons located in view only.")
+            if dock == "inspect" {
+                app.openControls()
+                app.buttons["Disconnect"].tap()
+                XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+                return
+            }
+        }
         let orientation = XCUIDevice.shared.orientation
         // Center the basic Calculator on the test display before reconnecting.
         // Both pinches are phone gestures. A grant resets the viewport to fit.
@@ -278,31 +307,80 @@ final class ViewingTests: XCTestCase {
             XCTAssertEqual(live.label, "Live · Main display")
             surface.pinch(withScale: 2.8, velocity: 1)
         }
+        func verifySession() {
+            XCTAssertTrue(enabled.exists && live.exists && live.label == "Live · " + target)
+            XCTAssertEqual(app.state, .runningForeground)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            XCTAssertEqual(surface.frame, initialSurface)
+            XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
+        }
+        enum DockItem: Int { case safari, calculator, editor }
+        func chooseDockItem(_ item: DockItem) throws {
+            verifySession()
+            let prior = try XCTUnwrap(live.value as? String)
+            let first = try dockCenters(app, controlled: true, editor: handoff)
+            let fresh = try dockCenters(app, controlled: true, editor: handoff)
+            for i in first.indices {
+                XCTAssertLessThan(hypot(first[i].x - fresh[i].x, first[i].y - fresh[i].y), 3)
+            }
+            let point = fresh[item.rawValue]
+            verifySession()
+            XCTAssertEqual(live.value as? String, prior)
+            app.coordinate(withNormalizedOffset: CGVector(dx: point.x / app.frame.width,
+                                                          dy: point.y / app.frame.height)).tap()
+            let changed = NSPredicate(format: "value BEGINSWITH %@ AND value != %@", "Sent 0 · ", prior)
+            let ready = XCTNSPredicateExpectation(predicate: changed, object: live)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+            if handoff {
+                // A counter reset alone is insufficient proof of a new grant.
+                let old = prior.components(separatedBy: " · ")
+                let new = try XCTUnwrap(live.value as? String).components(separatedBy: " · ")
+                XCTAssertTrue(old.count == 2 && new.count == 2 && !old[1].isEmpty &&
+                              !new[1].isEmpty && new[0] == "Sent 0" && old[1] != new[1])
+            }
+            XCTAssertTrue(app.staticTexts["desktopControl"].exists)
+            verifySession()
+        }
+        if startsInEditor {
+            print("Editor view only. Verify empty scratch and grant desktop control.")
+            XCTAssertTrue(enabled.waitForExistence(timeout: 90))
+            verifySession()
+            XCTAssertTrue(app.staticTexts["desktopControl"].exists)
+            try exerciseEditor(app, number: a * b, desktop: true)
+            print("Corrected editor text verified. Check Mac before the Dock switch.")
+            Thread.sleep(forTimeInterval: 8)
+            try chooseDockItem(.calculator)
+            print("New desktop picture. Check Calculator focus and zero.")
+            Thread.sleep(forTimeInterval: 7)
+        }
         if display { enlargeDesktop() }
         let viewOnly = try waitForKeypad(app)
         XCTAssertTrue(viewOnly.answers.isEmpty)
         let baseline = try XCTUnwrap(viewOnly.grid)
-        XCTAssertFalse(enabled.exists)
-        if display || diagnostics != nil {
-            XCTAssertFalse(app.alerts.firstMatch.exists || app.buttons["Keyboard"].exists)
-            XCTAssertEqual(app.state, .runningForeground)
-            XCTAssertEqual(live.label, "Live · " + target)
+        if !startsInEditor {
+            XCTAssertFalse(enabled.exists)
+            if display || diagnostics != nil {
+                XCTAssertFalse(app.alerts.firstMatch.exists || app.buttons["Keyboard"].exists)
+                XCTAssertEqual(app.state, .runningForeground)
+                XCTAssertEqual(live.label, "Live · " + target)
+                XCTAssertEqual(surface.frame, initialSurface)
+                XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
+                XCTAssertFalse(enabled.exists)
+                app.coordinate(withNormalizedOffset: CGVector(dx: baseline.origin.x, dy: baseline.origin.y)).tap()
+                XCTAssertFalse(enabled.exists)
+                let after = try XCTUnwrap(waitForKeypad(app).grid)
+                XCTAssertEqual(after.origin.x, baseline.origin.x, accuracy: 0.005)
+                XCTAssertEqual(after.origin.y, baseline.origin.y, accuracy: 0.005)
+                print("View-only tap attempted. Verify zero on Mac before grant.")
+            }
+            print("View-only keypad verified. Waiting for the session grant.")
+            XCTAssertTrue(enabled.waitForExistence(timeout: 120))
+            if dock == "roundtrip" || handoff { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
+            if integrated { app.checkControls(next: "Safari", keyboard: false) }
             XCTAssertEqual(surface.frame, initialSurface)
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
-            XCTAssertFalse(enabled.exists)
-            app.coordinate(withNormalizedOffset: CGVector(dx: baseline.origin.x, dy: baseline.origin.y)).tap()
-            XCTAssertFalse(enabled.exists)
-            let after = try XCTUnwrap(waitForKeypad(app).grid)
-            XCTAssertEqual(after.origin.x, baseline.origin.x, accuracy: 0.005)
-            XCTAssertEqual(after.origin.y, baseline.origin.y, accuracy: 0.005)
-            print("View-only tap attempted. Verify zero on Mac before grant.")
+            if display { enlargeDesktop() }
         }
-        print("View-only keypad verified. Waiting for the session grant.")
-        XCTAssertTrue(enabled.waitForExistence(timeout: 120))
-        if integrated { app.checkControls(next: "Safari", keyboard: false) }
-        XCTAssertEqual(surface.frame, initialSurface)
-        XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
-        if display { enlargeDesktop() }
         let initial = try waitForKeypad(app)
         XCTAssertTrue(initial.answers.isEmpty)
         let zoomed = !display && env["ZOOM_PAN"] == "1"
@@ -312,12 +390,21 @@ final class ViewingTests: XCTestCase {
             // observably larger than it would be at fit scale.
             XCTAssertGreaterThan(reference.dy * app.frame.height, initialSurface.height * 54 / 1080 * 1.1)
         } else { reference = baseline }
-        func verifySession() {
-            XCTAssertTrue(enabled.exists && live.exists && live.label == "Live · " + target)
-            XCTAssertEqual(app.state, .runningForeground)
-            XCTAssertFalse(app.alerts.firstMatch.exists)
-            XCTAssertEqual(surface.frame, initialSurface)
-            XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
+        if miss {
+            // The operator verifies a clear strip of desktop to the left of Calculator.
+            verifySession()
+            let stamp = try XCTUnwrap(live.value as? String)
+            XCTAssertTrue(stamp.hasPrefix("Sent 0 · "))
+            let x = reference.origin.x - 2 * reference.dx
+            XCTAssertTrue((0.1...0.42).contains(x))
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: reference.origin.y)).tap()
+            XCTAssertTrue(app.staticTexts["outsideTap"].waitForExistence(timeout: 3))
+            verifySession()
+            XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
+            XCTAssertEqual(live.value as? String, stamp.replacingOccurrences(of: "Sent 0", with: "Sent 1"))
+            XCTAssertTrue(try waitForKeypad(app).answers.isEmpty)
+            print("Outside tap ignored. Verify zero and focus on Mac.")
+            Thread.sleep(forTimeInterval: 8)
         }
         if zoomed {
             verifySession()
@@ -369,7 +456,7 @@ final class ViewingTests: XCTestCase {
             XCTAssertTrue(surface.frame.contains(point))
             verifySession()
             #if DEBUG
-            XCTAssertEqual(enabled.value as? String, "Acknowledged \(index)")
+            XCTAssertEqual(enabled.value as? String, "Acknowledged \(index + (miss ? 1 : 0))")
             #endif
             if index == 0 && env["CHECK_TRACKPAD"] == "1" {
                 guard !display && !zoomed else { return XCTFail("Use a fitted Calculator-only view") }
@@ -400,7 +487,7 @@ final class ViewingTests: XCTestCase {
                 app.coordinate(withNormalizedOffset: CGVector(dx: location.x, dy: location.y)).tap()
             }
             #if DEBUG
-            let acknowledged = NSPredicate(format: "value == %@", "Acknowledged \(index + 1)")
+            let acknowledged = NSPredicate(format: "value == %@", "Acknowledged \(index + (miss ? 2 : 1))")
             let receipt = XCTNSPredicateExpectation(predicate: acknowledged, object: enabled)
             XCTAssertEqual(XCTWaiter.wait(for: [receipt], timeout: 3), .completed)
             print("Host acknowledged tap \(index + 1)")
@@ -418,14 +505,73 @@ final class ViewingTests: XCTestCase {
             var matches = 0
             repeat {
                 XCTAssertTrue(enabled.exists && live.exists)
-                let frame = try pixels(app)
-                matches = frame.keypad && frame.answers == [answer] ? matches + 1 : 0
+                let frame = try pixels(app, requireGrid: true)
+                matches = frame.grid != nil && frame.keypad && frame.answers == [answer] ? matches + 1 : 0
                 if matches == 2 { break }
                 Thread.sleep(forTimeInterval: 0.35)
             } while ContinuousClock.now < deadline
             XCTAssertEqual(matches, 2)
         }
         try verifyAnswer(expected)
+        if dock == "roundtrip" || disconnectLive {
+            print("Calculator verified twice. Check the Mac before the Dock tap.")
+            Thread.sleep(forTimeInterval: 7)
+            app.openControls()
+            app.buttons["Fit"].tap()
+            try chooseDockItem(.safari)
+            print("New desktop picture. Check browser focus.")
+            try scrollAndLink(display: true, connected: app, dockRotation: try XCTUnwrap(dockRotation))
+            print("Phone verified the link twice. Check arrival on the Mac.")
+            Thread.sleep(forTimeInterval: 8)
+            if handoff {
+                try chooseDockItem(.editor)
+                let identity = try XCTUnwrap(live.value as? String)
+                let fit = initialSurface.height / 1080
+                let rect = CGRect(x: initialSurface.midX + (336 - 960) * fit, y: initialSurface.minY + 77 * fit,
+                                  width: 610 * fit, height: 860 * fit)
+                func checkEditor() throws {
+                    verifySession()
+                    XCTAssertTrue(app.staticTexts["desktopControl"].exists && identity.hasPrefix("Sent 0 · "))
+                    XCTAssertEqual(live.value as? String, identity)
+                    XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
+                    XCTAssertTrue(initialSurface.contains(rect))
+                    try confirmWindow(app, rect: rect, desktop: true)
+                }
+                try checkEditor()
+                print("Blank editor after browser. Check Mac focus and scratch bounds.")
+                Thread.sleep(forTimeInterval: 12)
+                try checkEditor()
+                try exerciseEditor(app, number: a * b, desktop: true)
+                print("Corrected editor text verified. Check Mac before the Dock switch.")
+                Thread.sleep(forTimeInterval: 8)
+            }
+            try chooseDockItem(.calculator)
+            enlargeDesktop()
+            _ = try waitForKeypad(app)
+            try verifyAnswer(expected)
+            print("Calculator restored. Check Mac before a fresh tap.")
+            Thread.sleep(forTimeInterval: 7)
+            for (index, column) in [0, 2, 1].enumerated() {
+                let grid = try XCTUnwrap(waitForKeypad(app).grid)
+                let point = grid.point(column: column, row: 0)
+                verifySession()
+                XCTAssertEqual(enabled.value as? String, "Acknowledged \(index)")
+                app.coordinate(withNormalizedOffset: CGVector(dx: point.x, dy: point.y)).tap()
+                let ack = NSPredicate(format: "value == %@", "Acknowledged \(index + 1)")
+                let receipt = XCTNSPredicateExpectation(predicate: ack, object: enabled)
+                XCTAssertEqual(XCTWaiter.wait(for: [receipt], timeout: 4), .completed)
+            }
+            try verifyAnswer("798")
+            if dock == "roundtrip" {
+                print("Check digits 798 and Disable Control.")
+                XCTAssertTrue(app.staticTexts["controlLoss"].waitForExistence(timeout: 35))
+                XCTAssertEqual(app.staticTexts["controlLoss"].label, "Control was turned off on the Mac.")
+                XCTAssertFalse(enabled.exists || app.staticTexts["desktopControl"].exists)
+            } else {
+                print("Check digits 798 before live disconnect.")
+                XCTAssertTrue(app.staticTexts["desktopControl"].exists)
+            }
+        }
         if swipe {
             print("Phone verified first result twice. Check Mac before the sixth tap.")
             Thread.sleep(forTimeInterval: 8)
@@ -583,20 +729,25 @@ final class ViewingTests: XCTestCase {
             enlargeDesktop()
             try verifyAnswer(expected)
         }
-        if integrated {
+        if integrated || disconnectLive {
             print("Phone verified the return. Check Mac before disconnect.")
             Thread.sleep(forTimeInterval: 7)
             verifySession()
             app.openControls()
             app.buttons["Disconnect"].tap()
             XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
-            XCTAssertFalse(surface.exists || live.exists || enabled.exists)
+            XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.alerts.firstMatch.exists)
             reconnect.tap()
             XCTAssertTrue(app.staticTexts["authenticated"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.staticTexts["viewOff"].exists)
             XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.buttons["Keyboard"].exists)
+            XCTAssertFalse(app.staticTexts["desktopControl"].exists)
+            if disconnectLive {
+                let cleared = try pixels(app)
+                XCTAssertFalse(cleared.keypad || cleared.answers.contains("798") || cleared.answers.contains(expected))
+            }
             print("Phone reauthenticated with no inherited view or control.")
             Thread.sleep(forTimeInterval: 6)
             XCTAssertFalse(surface.exists || live.exists || enabled.exists)
@@ -612,10 +763,22 @@ final class ViewingTests: XCTestCase {
         let cleared = try pixels(app)
         XCTAssertFalse(cleared.keypad)
         XCTAssertFalse(cleared.answers.contains(expected))
+        if dock == "roundtrip" { XCTAssertFalse(cleared.answers.contains("798")) }
         if diagnostics == "refusal" { XCTAssertFalse(cleared.answers.contains("623")) }
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
         XCTAssertFalse(surface.exists || enabled.exists)
+        if miss {
+            let report = app.buttons["Control report"]
+            XCTAssertTrue(report.waitForExistence(timeout: 5))
+            report.tap()
+            let detail = app.staticTexts["controlReport"]
+            XCTAssertTrue(detail.waitForExistence(timeout: 5))
+            XCTAssertTrue(detail.label.contains("actions=6 handled=5 ignored=1"))
+            XCTAssertTrue(detail.label.contains("ignoredOutside#1"))
+            print("Phone verified five delivered clicks and one ignored tap.")
+            app.buttons["Done"].tap()
+        }
         if diagnostics != nil {
             let report = app.buttons["Control report"]
             XCTAssertTrue(report.waitForExistence(timeout: 5))
@@ -833,7 +996,8 @@ final class ScratchTests: XCTestCase {
 
 private extension XCTestCase {
     func exerciseEditor(_ app: XCUIApplication, number: Int, display: Bool = true, commands: Bool = false,
-                        selection: Bool = false, integrated: Bool = false, totalOnly: Bool = false) throws {
+                        selection: Bool = false, integrated: Bool = false, totalOnly: Bool = false,
+                        desktop: Bool = false) throws {
         let target = display ? "Main display" : "TextEdit"
         let control = app.staticTexts["Control on"], live = app.staticTexts["liveView"]
         let surface = app.otherElements["streamSurface"]
@@ -857,6 +1021,7 @@ private extension XCTestCase {
         func send(_ text: String, deleting: Bool, index: Int = 1) {
             check()
             app.openControls()
+            if desktop { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
             if integrated || totalOnly { XCTAssertTrue(app.buttons["Switch to Calculator"].isHittable) }
             app.buttons["Keyboard"].tap()
             let field = app.textFields["remoteDraft"]
@@ -981,19 +1146,21 @@ private extension XCTestCase {
             let draft = "boat \(number) is red"
             let corrected = "boat \(number) is ready."
             send(draft, deleting: false)
-            try verifyText(draft, app: app, surface: surface, enlarge: integrated, check: check)
+            try verifyText(draft, app: app, surface: surface, enlarge: integrated || desktop, check: check)
             print("Scratch first text verified.")
+            if desktop { Thread.sleep(forTimeInterval: 7) }
             send("ady.", deleting: true)
-            try verifyText(corrected, app: app, surface: surface, enlarge: integrated, check: check)
+            try verifyText(corrected, app: app, surface: surface, enlarge: integrated || desktop, check: check)
+            if desktop { return }
             if commands || integrated {
                 print("Scratch corrected text verified. Check the Mac.")
                 command("Select All", index: 4)
                 let replacement = "pier " + String(number)
                 send(replacement, deleting: false, index: 5)
-                try verifyText(replacement, app: app, surface: surface, enlarge: integrated, check: check)
+                try verifyText(replacement, app: app, surface: surface, enlarge: integrated || desktop, check: check)
                 print("Scratch replacement verified. Check the Mac.")
                 command("Undo", index: 6)
-                try verifyText(corrected, app: app, surface: surface, enlarge: integrated, check: check)
+                try verifyText(corrected, app: app, surface: surface, enlarge: integrated || desktop, check: check)
                 print("Scratch undo verified. Check the Mac.")
                 if integrated {
                     try moveOnDisplay(app, text: corrected, check: check)
@@ -1095,7 +1262,8 @@ final class ReadingTests: XCTestCase {
 }
 
 private extension XCTestCase {
-    func scrollAndLink(display: Bool, connected: XCUIApplication? = nil) throws {
+    func scrollAndLink(display: Bool, connected: XCUIApplication? = nil,
+                       dockRotation: CGImagePropertyOrientation? = nil) throws {
         continueAfterFailure = false
         let app = connected ?? XCUIApplication()
         if connected == nil { launchForMeasurement(app) }
@@ -1137,7 +1305,7 @@ private extension XCTestCase {
         let link = "Cross the bay"
         let last = "Juniper Harbor"
         let context = CIContext()
-        var rotation: CGImagePropertyOrientation?
+        var rotation = dockRotation
         func read(granted: Bool = true, recheck: (pier: CGPoint, link: CGPoint)? = nil) throws -> [String: CGPoint] {
             check(granted: granted)
             let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
@@ -1150,13 +1318,16 @@ private extension XCTestCase {
                 request.minimumTextHeight = 0.006
                 // The landscape article occupies the middle of the live
                 // surface. Enlarge its small link text before recognition.
-                let crop = frame.intersection(CGRect(x: screen.width * 0.3, y: 0,
-                                                      width: screen.width * 0.4, height: screen.height))
+                let margin = dockRotation == nil ? 0.30 : 0.235
+                let crop = frame.intersection(screen.insetBy(dx: screen.width * margin, dy: 0))
                 let upright = CIImage(cgImage: image).oriented(direction)
                 let sx = upright.extent.width / screen.width, sy = upright.extent.height / screen.height
                 let rect = CGRect(x: crop.minX * sx, y: (screen.height - crop.maxY) * sy,
                                   width: crop.width * sx, height: crop.height * sy)
-                let patch = upright.cropped(to: rect).transformed(by: .init(scaleX: 2, y: 2))
+                // The desktop recording and the live screenshot can have
+                // different backing scales. Read at four pixels per point.
+                let scale: CGFloat = dockRotation == nil ? 2 : 4 / sx
+                let patch = upright.cropped(to: rect).transformed(by: .init(scaleX: scale, y: scale))
                 let pixels = try XCTUnwrap(context.createCGImage(patch, from: patch.extent))
                 try VNImageRequestHandler(cgImage: pixels, orientation: .up).perform([request])
                 var matches = [String: [CGPoint]]()
@@ -1170,6 +1341,10 @@ private extension XCTestCase {
                 }
                 XCTAssertTrue(matches.values.allSatisfy { $0.count == 1 })
                 var points = matches.compactMapValues(\.first)
+                if dockRotation != nil, points[pier] != nil {
+                    let dot = request.results?.contains { $0.topCandidates(1).first?.string == link + "." }
+                    print("Reading pier", points[link] != nil ? "exact" : dot == true ? "punctuation" : "no link")
+                }
                 if let prior = recheck {
                     let target = try ReadingPixels.freshLink(piers: matches[pier] ?? [],
                         links: matches[link] ?? [], prior: prior) {
@@ -1201,7 +1376,7 @@ private extension XCTestCase {
         XCTAssertTrue(initial.count == 1 && initial[first] != nil)
         if connected == nil { print("Reading departure verified. Waiting for session grant.") }
         XCTAssertTrue(control.waitForExistence(timeout: 60))
-        app.checkControls(next: connected == nil ? nil : "TextEdit", keyboard: false)
+        app.checkControls(next: connected == nil || dockRotation != nil ? nil : "TextEdit", keyboard: false)
         var page = try read()
         let departure = try XCTUnwrap(page[first])
         XCTAssertEqual(departure.y, try XCTUnwrap(initial[first]).y, accuracy: 3)
@@ -1211,16 +1386,39 @@ private extension XCTestCase {
         for step in 1...14 {
             check(granted: true)
             let prior = control.value as? String
-            at(bottom).press(forDuration: 0.05, thenDragTo: at(top))
+            // Isolate the Dock round trip from long, multi-packet swipes.
+            // The first short stroke also keeps the departure heading visible.
+            let short = CGPoint(x: bottom.x, y: bottom.y - (step == 1 ? 48 : 108))
+            let end = dockRotation == nil ? top : short
+            at(bottom).press(forDuration: 0.05, thenDragTo: at(end))
+            #if DEBUG
+            if dockRotation != nil {
+                let ack = NSPredicate(format: "value == %@", "Acknowledged \(step)")
+                let received = XCTNSPredicateExpectation(predicate: ack, object: control)
+                XCTAssertEqual(XCTWaiter.wait(for: [received], timeout: 3), .completed)
+            }
+            #endif
             Thread.sleep(forTimeInterval: 0.35)
             check(granted: true)
             #if DEBUG
             let receipt = try XCTUnwrap(control.value as? String)
             XCTAssertTrue(receipt.hasPrefix("Acknowledged ") && receipt != prior)
+            if dockRotation != nil { XCTAssertEqual(receipt, "Acknowledged \(step)") }
             print("Reading scroll " + receipt)
             #endif
             page = try read()
             if step == 1 {
+                // An input receipt can precede the first updated video frame.
+                // Observe the same stroke again without sending more input.
+                if dockRotation != nil {
+                    for _ in 0..<3 {
+                        guard let current = page[first], abs(current.y - departure.y) <= 2 else { break }
+                        page = try read()
+                    }
+                    #if DEBUG
+                    XCTAssertEqual(control.value as? String, receipt)
+                    #endif
+                }
                 let shifted = try XCTUnwrap(page[first])
                 XCTAssertLessThan(shifted.y, departure.y - 2)
                 print("Reading first scroll moved the heading.")
@@ -1319,7 +1517,7 @@ private extension XCTestCase {
         return rect
     }
 
-    func confirmWindow(_ app: XCUIApplication, rect: CGRect) throws {
+    func confirmWindow(_ app: XCUIApplication, rect: CGRect, desktop: Bool = false) throws {
         let screen = app.frame
         XCTAssertEqual(app.state, .runningForeground)
         XCTAssertFalse(app.alerts.firstMatch.exists)
@@ -1340,9 +1538,21 @@ private extension XCTestCase {
                 return (bytes.reduce(0) { $0 + Int($1) } / count, bytes.filter { $0 > 105 }.count)
             }
             let toolbar = sample(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height * 0.12))
-            let blank = sample(CGRect(x: rect.minX + 5, y: rect.midY, width: rect.width - 10, height: 25))
-            let left = sample(CGRect(x: rect.minX - 12, y: rect.midY, width: 8, height: 25))
-            let right = sample(CGRect(x: rect.maxX + 4, y: rect.midY, width: 8, height: 25))
+            // The desktop picture can include the pointer at window center.
+            let band = desktop ? rect.minY + rect.height * 0.68 : rect.midY
+            let blank = sample(CGRect(x: rect.minX + 5, y: band, width: rect.width - 10, height: 25))
+            let left = sample(CGRect(x: rect.minX - 12, y: band, width: 8, height: 25))
+            let right = sample(CGRect(x: rect.maxX + 4, y: band, width: 8, height: 25))
+            if desktop {
+                // The cleared desktop has wallpaper, unlike a filtered window.
+                // Check both sides and the lower edge against the empty body.
+                let inside = sample(CGRect(x: rect.midX, y: rect.maxY - 12, width: 25, height: 8))
+                let below = sample(CGRect(x: rect.midX, y: rect.maxY + 4, width: 25, height: 8))
+                if toolbar.bright > 15 && toolbar.average > blank.average && blank.bright == 0 &&
+                    blank.average > 10 && abs(inside.average - blank.average) < 8 &&
+                    [left, right, below].allSatisfy({ abs($0.average - blank.average) >= 8 }) { matches += 1 }
+                continue
+            }
             if toolbar.bright > 15 && toolbar.average > blank.average && blank.bright == 0 &&
                 blank.average > 10 && left.average < 5 && right.average < 5 { matches += 1 }
         }
@@ -1351,6 +1561,99 @@ private extension XCTestCase {
 }
 
 final class WindowDragTests: XCTestCase {
+    func testDesktopWindowGeometry() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["DESKTOP_GEOMETRY"] == "1")
+        continueAfterFailure = false
+        let x = try XCTUnwrap(Int(env["EDITOR_X"] ?? "")), y = try XCTUnwrap(Int(env["EDITOR_Y"] ?? ""))
+        XCTAssertTrue((160...500).contains(x) && (50...100).contains(y))
+        let app = XCUIApplication()
+        launchForMeasurement(app)
+        // Never perform another drag on failure. Close only our own
+        // foreground runner session, leaving any system prompt untouched.
+        addTeardownBlock {
+            if app.state == .runningForeground, !app.alerts.firstMatch.exists,
+               app.staticTexts["liveView"].exists || app.staticTexts["authenticated"].exists {
+                app.terminate()
+            }
+        }
+        let reconnect = app.buttons["Reconnect"], live = app.staticTexts["liveView"]
+        let control = app.staticTexts["Control on"], surface = app.otherElements["streamSurface"]
+        let off = app.staticTexts["viewOff"]
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        reconnect.tap()
+        XCTAssertTrue(off.waitForExistence(timeout: 10))
+        XCTAssertTrue(live.waitForExistence(timeout: 60))
+        let frame = surface.frame
+        XCTAssertEqual(frame, app.frame)
+        XCTAssertGreaterThan(frame.width, frame.height)
+        let fit = min(frame.width / 1920, frame.height / 1080)
+        var rect = CGRect(x: frame.midX + (CGFloat(x) - 960) * fit, y: frame.midY + (CGFloat(y) - 540) * fit,
+                          width: 610 * fit, height: 860 * fit)
+        func check(_ granted: Bool) throws {
+            XCTAssertEqual(app.state, .runningForeground)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            XCTAssertEqual(live.label, "Live · Main display")
+            XCTAssertEqual(control.exists, granted)
+            XCTAssertEqual(app.staticTexts["desktopControl"].exists, granted)
+            XCTAssertEqual(surface.frame, frame)
+            XCTAssertTrue(frame.contains(rect))
+            try confirmWindow(app, rect: rect, desktop: true)
+        }
+        try check(false)
+        print("Desktop editor verified.", env["INTERRUPT_DRAG"] == "title" ? "Interrupt title." : "Round trip.",
+              "Waiting for desktop grant.")
+        XCTAssertTrue(control.waitForExistence(timeout: 75))
+        func position(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+        }
+        func change(resize: Bool, dx: CGFloat, dy: CGFloat) throws {
+            try check(true)
+            let old = try XCTUnwrap(live.value as? String)
+            let start = resize ? position(rect.maxX - 14 * fit, rect.maxY - 14 * fit)
+                               : position(rect.minX + 0.64 * rect.width, rect.minY + 16 * fit)
+            let end = start.withOffset(CGVector(dx: dx * fit, dy: dy * fit))
+            start.press(forDuration: 0.6, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.05)
+            let fresh = NSPredicate(format: "value BEGINSWITH %@ AND value != %@", "Sent 0 · ", old)
+            let ready = XCTNSPredicateExpectation(predicate: fresh, object: live)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed)
+            if resize { rect.size = CGSize(width: rect.width + dx * fit, height: rect.height + dy * fit) }
+            else { rect = rect.offsetBy(dx: dx * fit, dy: dy * fit) }
+            try check(true)
+            print("Desktop window verified", resize ? "resize" : "move", Int(dx), Int(dy))
+            Thread.sleep(forTimeInterval: 8)
+        }
+        if let interrupt = env["INTERRUPT_DRAG"] {
+            XCTAssertEqual(interrupt, "title")
+            // Start one window move to the right of the baseline. Verify
+            // a complete leftward drop before interrupting the return.
+            XCTAssertGreaterThanOrEqual(x, 260)
+            try change(resize: false, dx: -100, dy: 0)
+            try check(true)
+            let start = position(rect.minX + 0.64 * rect.width, rect.minY + 16 * fit)
+            let end = start.withOffset(CGVector(dx: 100 * fit, dy: 0))
+            print("Desktop title drag starting. Stop during movement.")
+            start.press(forDuration: 0.6, thenDragTo: end, withVelocity: XCUIGestureVelocity(rawValue: 3),
+                        thenHoldForDuration: 0.05)
+            XCTAssertTrue(off.waitForExistence(timeout: 2))
+        } else {
+            try change(resize: true, dx: -72, dy: -72)
+            try change(resize: true, dx: 72, dy: 72)
+            try change(resize: false, dx: 100, dy: 0)
+            try change(resize: false, dx: -100, dy: 0)
+            print("Desktop geometry restored. Stop sharing.")
+            XCTAssertTrue(off.waitForExistence(timeout: 40))
+        }
+        XCTAssertFalse(control.exists || surface.exists || live.exists || app.staticTexts["desktopControl"].exists)
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        app.buttons["Disconnect"].tap()
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+    }
+
     func testMoveScratchWindow() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SCRATCH_DRAG"] == "1")
         continueAfterFailure = false
@@ -1428,5 +1731,88 @@ final class WindowDragTests: XCTestCase {
         foreground()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+    }
+}
+
+private extension ViewingTests {
+    // Physical 1080p rig only. Compare a fresh bottom strip with tiny local
+    // samples of the installed app icons. Never tap a fixed Dock position.
+    func dockCenters(_ app: XCUIApplication, controlled: Bool, editor: Bool = false) throws -> [CGPoint] {
+        let screen = app.frame
+        func check() throws {
+            guard app.state == .runningForeground, !app.alerts.firstMatch.exists,
+                  app.staticTexts["liveView"].label == "Live · Main display",
+                  app.staticTexts["Control on"].exists == controlled,
+                  app.staticTexts["desktopControl"].exists == controlled,
+                  app.frame == screen, screen.width > screen.height else { throw CocoaError(.userCancelled) }
+        }
+        try check()
+        let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+        let context = CIContext()
+        let raw = CIImage(cgImage: image)
+        let names = ["SAFARI", "CALCULATOR"] + (editor ? ["TEXTEDIT"] : [])
+        let templates = try names.map { name -> [UInt8] in
+            let data = try XCTUnwrap(Data(base64Encoded: ProcessInfo.processInfo.environment["DOCK_" + name] ?? ""))
+            guard data.count == 400 else { throw CocoaError(.fileReadCorruptFile) }
+            return Array(data)
+        }
+        let rotations: [CGImagePropertyOrientation] = image.width > image.height ? [.up, .down] : [.right, .left]
+        for rotation in rotations {
+            let source = raw.oriented(rotation)
+            let scale = 1080 / source.extent.height
+            let width = Int((source.extent.width * scale).rounded())
+            guard (2300...2350).contains(width) else { throw CocoaError(.fileReadCorruptFile) }
+            let strip = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            var rgba = [UInt8](repeating: 0, count: width * 100 * 4)
+            context.render(strip, toBitmap: &rgba, rowBytes: width * 4,
+                           bounds: CGRect(x: 0, y: 0, width: width, height: 100),
+                           format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            var result = [CGPoint]()
+            for icon in templates {
+                let samples = stride(from: 0, to: 400, by: 4).filter { icon[$0 + 3] > 242 }
+                guard samples.count >= 36 else { throw CocoaError(.fileReadCorruptFile) }
+                var scores = [(Int, Int, Int)]()
+                // Only the 64-point bottom Dock on this rig. Smaller
+                // patches can match a fragment of an adjacent icon.
+                for side in stride(from: 60, through: 68, by: 4) {
+                    let offsets = samples.map { i -> Int in
+                        let dy = ((2 * (i / 40) + 1) * side / 20 - side / 2)
+                        let dx = ((2 * (i / 4 % 10) + 1) * side / 20 - side / 2)
+                        return (dy * width + dx) * 4
+                    }
+                    for y in stride(from: 50, through: 60, by: 2) {
+                        for x in stride(from: width / 2 - 895, through: width / 2 + 895, by: 1) {
+                            var error = 0
+                            for k in samples.indices {
+                                let j = (y * width + x) * 4 + offsets[k], i = samples[k]
+                                for c in 0..<3 { error += abs(Int(rgba[j+c]) - Int(icon[i+c])) }
+                                if error > 48 * samples.count * 3 { break }
+                            }
+                            let score = error / (samples.count * 3)
+                            if score < 48 { scores.append((score, x, y)) }
+                        }
+                    }
+                }
+                guard let best = scores.min(by: { $0.0 < $1.0 }) else { break }
+                let other = scores.filter { abs($0.1 - best.1) > 18 }.map { $0.0 }.min() ?? 48
+                print("Dock visual error", best.0, "alternative", other)
+                guard best.0 <= 23, best.0 + 7 <= other else { break }
+                result.append(CGPoint(x: CGFloat(best.1) / CGFloat(width) * screen.width,
+                                      y: (1 - (100 - CGFloat(best.2)) / 1080) * screen.height))
+            }
+            guard result.count == names.count, result.indices.allSatisfy({ i in
+                result.prefix(i).allSatisfy { abs($0.x - result[i].x) > 14 && abs($0.y - result[i].y) < 3 }
+            }) else { continue }
+            if editor {
+                // The verified trial editor is immediately left of Calculator.
+                let spacing = (result[1].x - result[2].x) * 1080 / screen.height
+                guard (58...70).contains(spacing) else { continue }
+            }
+            try check()
+            if let dockRotation { XCTAssertEqual(dockRotation, rotation) }
+            dockRotation = rotation
+            return result
+        }
+        throw CocoaError(.fileReadCorruptFile)
     }
 }

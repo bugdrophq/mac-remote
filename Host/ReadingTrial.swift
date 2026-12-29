@@ -206,12 +206,28 @@ extension DesktopInput {
         // Report which prerequisite failed without exposing window titles,
         // addresses or the contents of any other tab.
         var issue: String? {
-            guard app.isActive, !app.isTerminated, DisplayStream.unlocked, !IsSecureEventInputEnabled(),
-                  let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
-                  let only = singleDocumentWindow(windows), CFEqual(only, front),
-                  let focused = DesktopInput.focused(ax), CFEqual(focused, front),
-                  let title = attribute(front, kAXTitleAttribute as CFString) as? String,
-                  title == "Mac Remote · Local reading trial" || title.hasSuffix(" — Mac Remote · Local reading trial") else { return "Check the single foreground trial window." }
+            // Preserve the first failed observation. Reading the window again
+            // for diagnostics can hide a brief loss of focus or geometry.
+            func problem(_ detail: String) -> String {
+                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                return detail
+                #else
+                return "Check the single foreground trial window."
+                #endif
+            }
+            guard app.isActive, !app.isTerminated else { return problem("Browser inactive.") }
+            guard DisplayStream.unlocked, !IsSecureEventInputEnabled() else { return problem("Session unavailable.") }
+            guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement]
+            else { return problem("Browser windows unavailable.") }
+            var refusal = ""
+            guard let only = singleDocumentWindow(windows, refused: { refusal = $0 }) else { return problem(refusal) }
+            guard CFEqual(only, front) else { return problem("Trial window replaced.") }
+            guard let focused = DesktopInput.focused(ax) else { return problem("Window focus unavailable.") }
+            guard CFEqual(focused, front) else { return problem("Window focus changed.") }
+            guard let title = attribute(front, kAXTitleAttribute as CFString) as? String
+            else { return problem("Trial title unavailable.") }
+            guard title == "Mac Remote · Local reading trial" || title.hasSuffix(" — Mac Remote · Local reading trial")
+            else { return problem("Trial title changed.") }
             guard let scroll = Self.ancestor(web, role: kAXScrollAreaRole) else { return "Cannot find article scroll area." }
             guard CFEqual(scroll, scrollArea) else { return "Article scroll area replaced." }
             do { _ = try Self.articleFrame(scroll, in: bounds, expected: viewport) }
@@ -236,10 +252,15 @@ extension DesktopInput {
         // still needs its own foreground, document and geometry checks.
         static func bringTrialForward() -> Bool {
             let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari")
-            guard apps.count == 1, let app = apps.first, !app.isHidden, !app.isTerminated,
+            guard apps.count == 1, let app = apps.first, verifiedWindow(app) != nil else { return false }
+            return app.activate(options: [])
+        }
+
+        static func verifiedWindow(_ app: NSRunningApplication) -> AXUIElement? {
+            guard !app.isHidden, !app.isTerminated,
                   !IsSecureEventInputEnabled(), let path = app.bundleURL?.path,
                   path == "/Applications/Safari.app" || path.hasPrefix("/System/") && path.hasSuffix("/Safari.app"),
-                  let page = Bundle.main.url(forResource: "trial", withExtension: "html") else { return false }
+                  let page = Bundle.main.url(forResource: "trial", withExtension: "html") else { return nil }
             let ax = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(ax, 0.1)
             guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
@@ -251,8 +272,8 @@ extension DesktopInput {
                   let web = ancestor(focus as! AXUIElement, role: "AXWebArea"),
                   let parent = attribute(web, kAXWindowAttribute as CFString), CFEqual(parent, window),
                   let url = attribute(web, kAXURLAttribute as CFString) as? URL,
-                  accepts(url, page: page), oneTab(window, web: web, page: page) else { return false }
-            return app.activate(options: [])
+                  accepts(url, page: page), oneTab(window, web: web, page: page) else { return nil }
+            return window
         }
 
         static func preflight() -> String {

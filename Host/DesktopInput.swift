@@ -144,27 +144,32 @@ final class DesktopInput: InputSink {
         return found && pending.isEmpty
     }
 
-    static func singleDocumentWindow(_ windows: [AXUIElement]) -> AXUIElement? {
-        guard let result = soleStandardWindow(windows) else { return nil }
+    static func singleDocumentWindow(_ windows: [AXUIElement],
+                                     refused: (String) -> Void = { _ in }) -> AXUIElement? {
+        guard let result = soleStandardWindow(windows) else { refused("Expected one standard window."); return nil }
         var owner: pid_t = 0
         guard AXUIElementGetPid(result, &owner) == .success,
               let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                  kCGNullWindowID) as? [[String: Any]] else { return nil }
+                  kCGNullWindowID) as? [[String: Any]] else { refused("Window list unavailable."); return nil }
         let surfaces = visible.filter { $0[kCGWindowOwnerPID as String] as? pid_t == owner }
+        guard let frame = windowFrame(result) else { refused("Window frame unavailable."); return nil }
+        if let issue = surfaceIssue(surfaces, frame: frame) { refused(issue); return nil }
+        return result
+    }
+
+    static func surfaceIssue(_ surfaces: [[String: Any]], frame: CGRect) -> String? {
         // TextEdit also reports an inactive, nonmodal panel through AX. Only
         // accept the document itself and its small traffic-light overlay on screen.
-        guard let frame = windowFrame(result) else { return nil }
         var found = false
         for surface in surfaces {
             guard let data = surface[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: data as CFDictionary),
-                  surface[kCGWindowLayer as String] as? Int == 0 else { return nil }
+                  let rect = CGRect(dictionaryRepresentation: data as CFDictionary) else { return "Missing surface bounds." }
+            guard surface[kCGWindowLayer as String] as? Int == 0 else { return "Unexpected window layer." }
             if rect == frame && !found { found = true; continue }
             guard CGRect(origin: frame.origin, size: CGSize(width: 90, height: 40)).contains(rect),
-                  rect.width < 80, rect.height < 30 else { return nil }
+                  rect.width < 80, rect.height < 30 else { return "Unexpected window surface." }
         }
-        guard found else { return nil }
-        return result
+        return found ? nil : "No matching window frame."
     }
 
     // A scratch stream is bound before capture begins, independently of
@@ -228,11 +233,13 @@ final class DesktopInput: InputSink {
             else { return nil }
         }
 
-        func reposition(_ destination: CGRect, before deadline: ContinuousClock.Instant) -> Bool {
-            guard current, DesktopInput.reposition(front, window: window, app: app, from: bounds,
-                                                   to: destination, before: deadline) else { return false }
+        func reposition(_ destination: CGRect, before deadline: ContinuousClock.Instant) -> InputFailure? {
+            guard current else { return .editorChanged }
+            if let failure = DesktopInput.reposition(front, window: window, app: app, from: bounds,
+                                                     to: destination, before: deadline) { return failure }
             bounds = destination
-            return current && ContinuousClock.now < deadline
+            guard current else { return .editorChanged }
+            return ContinuousClock.now < deadline ? nil : .deadline
         }
 
         var current: Bool {
@@ -263,11 +270,21 @@ final class DesktopInput: InputSink {
 
     private static func reposition(_ front: AXUIElement, window: CGWindowID, app: NSRunningApplication,
                                    from bounds: CGRect, to destination: CGRect,
-                                   before deadline: ContinuousClock.Instant) -> Bool {
-        var origin = destination.origin
-        guard destination.size == bounds.size, let value = AXValueCreate(.cgPoint, &origin),
-              ContinuousClock.now < deadline,
-              AXUIElementSetAttributeValue(front, kAXPositionAttribute as CFString, value) == .success else { return false }
+                                   before deadline: ContinuousClock.Instant) -> InputFailure? {
+        var origin = destination.origin, size = destination.size
+        let resizing = size != bounds.size
+        let key = (resizing ? kAXSizeAttribute : kAXPositionAttribute) as CFString
+        var writable = DarwinBoolean(false)
+        guard !resizing || WindowDrag.validResize(from: bounds, to: destination),
+              AXUIElementIsAttributeSettable(front, key, &writable) == .success, writable.boolValue,
+              let value = resizing ? AXValueCreate(.cgSize, &size) : AXValueCreate(.cgPoint, &origin)
+        else { return .unsupported }
+        guard windowFrame(front) == bounds else { return .windowGeometry }
+        guard app.isActive else { return .inactiveApp }
+        guard DisplayStream.unlocked else { return .locked }
+        guard !IsSecureEventInputEnabled() else { return .secureInput }
+        guard ContinuousClock.now < deadline else { return .deadline }
+        guard AXUIElementSetAttributeValue(front, key, value) == .success else { return .windowWrite }
         // macOS animates the position change. No frame or subsequent
         // command is accepted while settling. End on any unexpected
         // geometry. Require exact AX and CG agreement before returning.
@@ -279,13 +296,15 @@ final class DesktopInput: InputSink {
                   let data = item[kCGWindowBounds as String] as? [String: Any],
                   let observed = CGRect(dictionaryRepresentation: data as CFDictionary),
                   matchesWindow(item, id: window, owner: app.processIdentifier, bounds: observed),
-                  WindowDrag.approaches(destination, from: prior, observed: observed),
-                  app.isActive, !IsSecureEventInputEnabled(), DisplayStream.unlocked else { return false }
-            if observed == destination { return true }
+                  WindowDrag.approaches(destination, from: prior, observed: observed) else { return .windowGeometry }
+            guard app.isActive else { return .inactiveApp }
+            guard !IsSecureEventInputEnabled() else { return .secureInput }
+            guard DisplayStream.unlocked else { return .locked }
+            if observed == destination { return windowFrame(front) == destination ? nil : .windowGeometry }
             prior = observed
             Thread.sleep(forTimeInterval: 0.004)
         } while ContinuousClock.now < limit
-        return false
+        return .windowSettle
     }
 
     private(set) var movedWindow: Foreground?
@@ -299,8 +318,9 @@ final class DesktopInput: InputSink {
     private let window: CGWindowID?
     private let originalBounds: CGRect
     private var bounds: CGRect { document?.bounds ?? originalBounds }
-    private var titleDrag: WindowDrag?
-    private var usedTitleDrag = false
+    private var windowDrag: WindowDrag?
+    private var committedWindowChange = false
+    var allowsResize = false
     private let drag = DragRelease()
     private var dragging = false
     private let marker = Int64.random(in: 1...Int64.max)
@@ -346,6 +366,11 @@ final class DesktopInput: InputSink {
                 CFEqual(element, source.element) && frame.size == source.frame.size &&
                 frame.origin != source.frame.origin && abs(frame.minX - source.frame.minX) <= 240 &&
                 abs(frame.minY - source.frame.minY) <= 160
+        }
+
+        func isResize(of source: Self) -> Bool {
+            name == source.name && owner == source.owner && window == source.window &&
+                CFEqual(element, source.element) && WindowDrag.validResize(from: source.frame, to: frame)
         }
 
         func translated(to frame: CGRect, scratch: ScratchDocument?) -> Self {
@@ -484,6 +509,10 @@ final class DesktopInput: InputSink {
                   AXValueGetValue(dimensions as! AXValue, .cgSize, &size),
                   let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                          kCGNullWindowID) as? [[String: Any]] else { return nil }
+            guard !list.contains(where: { item in
+                guard let pid = item[kCGWindowOwnerPID as String] as? pid_t else { return false }
+                return protectedSurface(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)
+            }) else { return nil }
             let frame = CGRect(origin: origin, size: size)
             guard display.contains(frame), !frame.isEmpty, app.isActive else { return nil }
             let candidates = list.compactMap { item -> CGWindowID? in
@@ -493,6 +522,204 @@ final class DesktopInput: InputSink {
             }
             guard candidates.count == 1 else { return nil }
             return Self(name: name, owner: app.processIdentifier, window: candidates[0], frame: frame, element: front)
+        }
+    }
+
+    static func protectedSurface(_ bundle: String?) -> Bool {
+        guard let bundle else { return false }
+        return ["com.apple.securityagent", "com.apple.coreservices.uiagent", "com.apple.coreservicesuiagent",
+                "com.apple.tccuiservice", "com.apple.usernotificationcenter"].contains(bundle.lowercased())
+    }
+
+    // The position is the only information supplied by the viewer. Resolve the
+    // actual Dock item twice, including immediately before pressing it. Never
+    // send a pointer event to whatever happens to be under an old coordinate.
+    struct DockAction {
+        var destination: Foreground? = nil
+        var launch: DockLaunch? = nil
+        let press: (_ stillValid: () -> Bool) -> Bool
+    }
+
+    static func permitsDockTarget(_ bundle: String, owner: pid_t, from: pid_t, matches: Int) -> Bool {
+        matches == 1 && owner > 0 && owner != from && owner != getpid() && permitsDockBundle(bundle)
+    }
+
+    private static func permitsDockBundle(_ bundle: String) -> Bool {
+        guard !bundle.isEmpty, bundle != Bundle.main.bundleIdentifier, !protectedSurface(bundle),
+              !["com.apple.systempreferences", "com.apple.Passwords", "com.apple.keychainaccess",
+                "com.apple.loginwindow", "com.apple.dock"].contains(bundle) else { return false }
+        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        return ["com.apple.calculator", "com.apple.Safari", "com.apple.TextEdit"].contains(bundle)
+        #else
+        return true
+        #endif
+    }
+
+    // A cold launch has no window or PID to pin yet. Only the local Dock
+    // supplies the app URL. Bind the first matching activation, never a later
+    // process with the same name or a window that was already running.
+    final class DockLaunch {
+        let url: URL
+        let bundle: String
+        private(set) var activated: NSRunningApplication?
+
+        static func ordinaryApplication(_ info: [String: Any]) -> Bool {
+            guard info["CFBundlePackageType"] as? String == "APPL" else { return false }
+            for key in ["LSBackgroundOnly", "LSUIElement"] {
+                if let value = info[key], (value as? Bool) != false { return false }
+            }
+            return true
+        }
+
+        init?(_ url: URL) {
+            guard url.isFileURL, url.pathExtension == "app",
+                  ["/Applications", "/System/Applications"].contains(url.deletingLastPathComponent().path),
+                  url.resolvingSymlinksInPath().path == url.path,
+                  let app = Bundle(url: url), let info = app.infoDictionary, Self.ordinaryApplication(info),
+                  let id = app.bundleIdentifier, permitsDockBundle(id),
+                  NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.standardizedFileURL == url
+            else { return nil }
+            #if DEBUG && LOCAL_CALCULATOR_SETUP
+            guard url.path == "/System/Applications/Calculator.app", id == "com.apple.calculator" else { return nil }
+            #endif
+            self.url = url
+            bundle = id
+        }
+
+        private var instances: [NSRunningApplication] {
+            NSWorkspace.shared.runningApplications.filter {
+                $0.bundleIdentifier == bundle || $0.bundleURL?.standardizedFileURL == url
+            }
+        }
+
+        var canStart: Bool { activated == nil && instances.isEmpty }
+
+        func observe(_ app: NSRunningApplication) -> Bool {
+            guard activated == nil, app.bundleIdentifier == bundle,
+                  app.bundleURL?.standardizedFileURL == url, app.activationPolicy == .regular,
+                  !app.isTerminated, instances == [app] else { return false }
+            activated = app
+            return true
+        }
+
+        func matches(_ focus: Foreground) -> Bool {
+            guard let app = activated, !app.isTerminated, app.isActive,
+                  app.processIdentifier == focus.owner, instances == [app] else { return false }
+            return focus.soleApplication == app
+        }
+
+        // Activation may precede the first window. A missing AX response,
+        // nonstandard window or system prompt is not an empty window list.
+        var awaitingFirstWindow: Bool {
+            guard let app = activated, !app.isTerminated, app.isActive, !app.isHidden,
+                  NSWorkspace.shared.frontmostApplication == app, instances == [app],
+                  DisplayStream.unlocked, !IsSecureEventInputEnabled(), AXIsProcessTrusted() else { return false }
+            let ax = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(ax, 0.1)
+            guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
+                  windows.isEmpty,
+                  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                        kCGNullWindowID) as? [[String: Any]] else { return false }
+            return !list.contains { entry in
+                guard let pid = entry[kCGWindowOwnerPID as String] as? pid_t else { return true }
+                return pid == app.processIdentifier ||
+                    protectedSurface(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier)
+            }
+        }
+    }
+
+    private static func dockItem(at point: CGPoint) -> (AXUIElement, URL)? {
+        var item: AXUIElement?
+        var pid: pid_t = 0
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.1)
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &item) == .success,
+              let item, AXUIElementGetPid(item, &pid) == .success,
+              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock",
+              AXUIElementSetMessagingTimeout(item, 0.1) == .success,
+              attribute(item, kAXRoleAttribute as CFString) as? String == "AXDockItem",
+              attribute(item, kAXSubroleAttribute as CFString) as? String == "AXApplicationDockItem",
+              let url = attribute(item, kAXURLAttribute as CFString) as? URL, url.isFileURL,
+              windowFrame(item)?.contains(point) == true else { return nil }
+        return (item, url.standardizedFileURL)
+    }
+
+    // A running app can have its sole window on another Space. Retain
+    // only the identity here. Capture still requires a visible destination.
+    static func dockWindow(in list: [[String: Any]], owner: pid_t, frame: CGRect) -> CGWindowID? {
+        guard frame.height > 30, !frame.isEmpty else { return nil }
+        let matches = list.filter { entry in
+            guard entry[kCGWindowOwnerPID as String] as? pid_t == owner,
+                  entry[kCGWindowLayer as String] as? Int == 0,
+                  let data = entry[kCGWindowBounds as String] as? [String: Any] else { return false }
+            return CGRect(dictionaryRepresentation: data as CFDictionary) == frame
+        }
+        guard matches.count == 1, let entry = matches.first,
+              let id = entry[kCGWindowNumber as String] as? CGWindowID, id != kCGNullWindowID,
+              uniqueOffscreenWindow(list, owner: owner, id: id, bounds: frame,
+                                    allowVisibleDocument: true) else { return nil }
+        return id
+    }
+
+    static func dockAction(_ unit: CGPoint, from: Foreground) -> DockAction? {
+        let display = CGDisplayBounds(CGMainDisplayID())
+        let point = CGPoint(x: display.minX + unit.x * display.width, y: display.minY + unit.y * display.height)
+        guard display.contains(point), !from.frame.contains(point),
+              let (item, url) = dockItem(at: point) else { return nil }
+        let matches = NSWorkspace.shared.runningApplications.filter {
+            $0.bundleURL?.standardizedFileURL == url && $0.activationPolicy == .regular
+        }
+        if matches.isEmpty {
+            guard let launch = DockLaunch(url), launch.canStart else { return nil }
+            return DockAction(launch: launch) { stillValid in
+                guard let (hit, current) = dockItem(at: point), CFEqual(hit, item), current == url,
+                      DockLaunch(current)?.bundle == launch.bundle, launch.canStart, stillValid() else { return false }
+                return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
+            }
+        }
+        guard let app = matches.first, !app.isHidden, !app.isTerminated,
+              let bundle = app.bundleIdentifier, let name = app.localizedName,
+              permitsDockTarget(bundle, owner: app.processIdentifier, from: from.owner, matches: matches.count)
+        else { return nil }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.1)
+        guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
+              let only = activationWindow(ax, listed: windows), let frame = windowFrame(only),
+              display.contains(frame), !frame.isEmpty,
+              attribute(only, kAXMinimizedAttribute as CFString) as? Bool == false else { return nil }
+        func windowID() -> CGWindowID? {
+            guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                        kCGNullWindowID) as? [[String: Any]] else { return nil }
+            return dockWindow(in: list, owner: app.processIdentifier, frame: frame)
+        }
+        guard let id = windowID() else { return nil }
+        let next = Foreground(name: name, owner: app.processIdentifier, window: id, frame: frame, element: only)
+        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        func disposableTarget() -> Bool {
+            switch bundle {
+            case "com.apple.calculator": return url.path == "/System/Applications/Calculator.app"
+            case "com.apple.Safari": return ReadingTrial.verifiedWindow(app).map { CFEqual($0, only) } == true
+            case "com.apple.TextEdit":
+                guard url.path == "/System/Applications/TextEdit.app", ScratchDocument.location(only) != nil,
+                      let field = attribute(ax, kAXFocusedUIElementAttribute as CFString),
+                      CFGetTypeID(field) == AXUIElementGetTypeID() else { return false }
+                let editor = field as! AXUIElement
+                guard let parent = attribute(editor, kAXWindowAttribute as CFString), CFEqual(parent, only),
+                      attribute(editor, kAXRoleAttribute as CFString) as? String == kAXTextAreaRole else { return false }
+                return attribute(editor, kAXNumberOfCharactersAttribute as CFString) as? Int == 0
+            default: return false
+            }
+        }
+        guard disposableTarget() else { return nil }
+        #endif
+        return DockAction(destination: next) { stillValid in
+            #if DEBUG && LOCAL_CALCULATOR_SETUP
+            guard disposableTarget() else { return false }
+            #endif
+            guard next.soleApplication == app, !app.isTerminated, windowFrame(only) == frame, windowID() == id,
+                  let (hit, current) = dockItem(at: point), CFEqual(hit, item), current == url,
+                  stillValid() else { return false }
+            return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
         }
     }
 
@@ -741,7 +968,7 @@ final class DesktopInput: InputSink {
     }
 
     func releaseDrag() {
-        titleDrag = nil
+        windowDrag = nil
         dragging = false
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         releasedMouseOnStop = drag.finish()
@@ -752,6 +979,15 @@ final class DesktopInput: InputSink {
 
     private var requiresButtonPress: Bool {
         window != nil || app.bundleIdentifier == "com.apple.calculator"
+    }
+
+    private func acceptsAnchor(_ move: WindowDrag) -> Bool {
+        guard let hit = target(at: move.anchor, title: true) else { return false }
+        if !move.resizing { return CFEqual(hit, front) || refuse(.dragAnchor) }
+        guard allowsResize, foreground != nil else { return false }
+        // A resize writes the pinned window's size, never clicks the view
+        // beneath the touch. target() checked window, local and global hit.
+        return true
     }
 
     var inputMode: InputMode {
@@ -779,51 +1015,58 @@ final class DesktopInput: InputSink {
             return click(mode, at: point, hit: hit, before: deadline)
         }
         if let point = action.point, trial == nil,
-           document != nil || (foreground != nil && (titleDrag != nil || action.startsDrag)) {
+           document != nil || (foreground != nil && (windowDrag != nil || action.startsDrag)) {
             guard let screen = NSScreen.screens.first, available else { return false }
             let frame = foreground?.frame ?? bounds
             let unit = WindowDrag.local(point, in: frame, display: foreground == nil ? frame : originalBounds)
             let visible = screen.visibleFrame
             let workArea = CGRect(x: visible.minX, y: screen.frame.maxY - visible.maxY,
                                   width: visible.width, height: visible.height)
-            let candidate = WindowDrag(frame: frame, unit: unit, workArea: workArea)
+            let candidate = WindowDrag(frame: frame, unit: unit, workArea: workArea,
+                                       allowsResize: allowsResize && foreground != nil)
             switch action {
+            case .begin where WindowDrag.corner(unit, in: frame) && candidate == nil:
+                return refuse(.unsupported)
             case .begin where document == nil && candidate == nil:
                 break // Ordinary drag inside an approved application.
             #if DEBUG && LOCAL_CALCULATOR_SETUP
             // Exercise the native mouse release path only in the empty,
             // central part of the verified scratch editor.
-            case .begin where Self.inScratchBody(unit), .move where titleDrag == nil, .drop where titleDrag == nil:
+            case .begin where Self.inScratchBody(unit), .move where windowDrag == nil, .drop where windowDrag == nil:
                 guard foreground == nil, let document, Self.inScratchBody(unit),
                       Self.attribute(document.editor, kAXNumberOfCharactersAttribute as CFString) as? Int == 0
                 else { return false }
             #endif
             case .begin:
-                guard !usedTitleDrag, let move = candidate,
-                      let hit = target(at: move.anchor, title: true), CFEqual(hit, front),
+                guard !committedWindowChange, let move = candidate,
+                      acceptsAnchor(move),
                       available, ContinuousClock.now < deadline else { return false }
-                usedTitleDrag = true
-                titleDrag = move
+                windowDrag = move
                 dragging = true
                 return true
             case .move, .drop:
-                guard let move = titleDrag, let next = move.destination(unit, workArea: workArea),
-                      available, ContinuousClock.now < deadline else { return false }
+                guard let move = windowDrag, let next = move.destination(unit, workArea: workArea)
+                else { return refuse(.dragDestination) }
+                guard available else { return false }
+                guard ContinuousClock.now < deadline else { return refuse(.deadline) }
                 guard case .drop = action else { return true }
                 defer { releaseDrag() }
-                guard let hit = target(at: move.anchor, title: true), CFEqual(hit, front), available else { return false }
+                guard acceptsAnchor(move), available else { return false }
                 if next == frame { return true }
+                committedWindowChange = true
                 delivery = .reposition
                 if let document {
-                    guard document.reposition(next, before: deadline) else { return false }
+                    if let error = document.reposition(next, before: deadline) { return refuse(error) }
                 } else {
-                    guard let foreground, Self.reposition(front, window: foreground.window, app: app,
-                                                        from: frame, to: next, before: deadline) else { return false }
+                    guard let foreground else { return refuse(.foreground) }
+                    if let error = Self.reposition(front, window: foreground.window, app: app,
+                                                   from: frame, to: next, before: deadline) { return refuse(error) }
                 }
                 if let foreground {
                     let moved = foreground.translated(to: next, scratch: document)
-                    guard Foreground.current(on: originalBounds) == moved, !interrupted,
-                          ContinuousClock.now < deadline else { return false }
+                    guard Foreground.current(on: originalBounds) == moved else { return refuse(.foreground) }
+                    guard !interrupted else { return refuse(.takeover) }
+                    guard ContinuousClock.now < deadline else { return refuse(.deadline) }
                     movedWindow = moved
                 }
                 return true
@@ -994,17 +1237,33 @@ struct WindowDrag {
 
     let frame: CGRect
     let anchor: CGPoint
+    let resizing: Bool
     private let area: CGRect
 
-    init?(frame: CGRect, unit: CGPoint, workArea: CGRect) {
-        guard workArea.contains(frame), frame.width >= 400, frame.height >= 200,
-              (0.58...0.70).contains(unit.x), (5...24).contains(unit.y * frame.height) else { return nil }
+    static func corner(_ unit: CGPoint, in frame: CGRect) -> Bool {
+        (1...24).contains((1 - unit.x) * frame.width) && (1...24).contains((1 - unit.y) * frame.height)
+    }
+
+    static func validResize(from start: CGRect, to end: CGRect) -> Bool {
+        start.origin == end.origin && start.size != end.size && end.width >= 400 && end.height >= 200 &&
+            abs(end.width - start.width) <= 240 && abs(end.height - start.height) <= 160
+    }
+
+    init?(frame: CGRect, unit: CGPoint, workArea: CGRect, allowsResize: Bool = false) {
+        resizing = Self.corner(unit, in: frame)
+        guard !resizing || allowsResize, workArea.contains(frame), frame.width >= 400, frame.height >= 200,
+              resizing || (0.58...0.70).contains(unit.x) && (5...24).contains(unit.y * frame.height) else { return nil }
         self.frame = frame
         area = workArea
         anchor = CGPoint(x: frame.minX + unit.x * frame.width, y: frame.minY + unit.y * frame.height)
     }
 
     static func approaches(_ destination: CGRect, from prior: CGRect, observed: CGRect) -> Bool {
+        if destination.size != prior.size {
+            guard destination.origin == prior.origin, observed.origin == prior.origin else { return false }
+            return (min(prior.width, destination.width)...max(prior.width, destination.width)).contains(observed.width)
+                && (min(prior.height, destination.height)...max(prior.height, destination.height)).contains(observed.height)
+        }
         guard prior.size == observed.size, destination.size == prior.size else { return false }
         let x = min(prior.minX, destination.minX)...max(prior.minX, destination.minX)
         let y = min(prior.minY, destination.minY)...max(prior.minY, destination.minY)
@@ -1012,9 +1271,17 @@ struct WindowDrag {
     }
 
     func destination(_ unit: CGPoint, workArea: CGRect) -> CGRect? {
-        guard area == workArea, RemoteAction.move(unit).valid(dragging: true) else { return nil }
+        guard area == workArea, unit.x.isFinite, unit.y.isFinite,
+              resizing || RemoteAction.move(unit).valid(dragging: true) else { return nil }
         let dx = (frame.minX + unit.x * frame.width - anchor.x).rounded()
         let dy = (frame.minY + unit.y * frame.height - anchor.y).rounded()
+        if resizing {
+            let size = CGSize(width: frame.width + dx, height: frame.height + dy)
+            let result = CGRect(origin: frame.origin, size: size)
+            guard size.width >= 400, size.height >= 200, area.contains(result),
+                  result == frame || Self.validResize(from: frame, to: result) else { return nil }
+            return result
+        }
         let result = frame.offsetBy(dx: dx, dy: dy)
         guard abs(dx) <= 240, abs(dy) <= 160, area.contains(result) else { return nil }
         return result

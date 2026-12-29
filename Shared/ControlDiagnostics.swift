@@ -5,6 +5,7 @@ enum InputFailure: String {
     case late, clockAhead, inactive, unavailable, dragTimeout, wrongGrant, outOfOrder, invalidAction, delivery
     case articleChanged, editorChanged, takeover, monitor, permission, locked, secureInput, inactiveApp
     case modifier, foreground, focus, windowRole, windowChildren, windowGeometry
+    case dragAnchor, dragDestination, windowWrite, windowSettle
     case outsideBounds, noWindow, otherWindow, windowLookup, windowMismatch
     case appLookup, elementWindow, unsafeElement, systemLookup, ownerMismatch, elementMismatch
     case deadline, outsideEditor, outsideArticle, unsupported, notButton, buttonSetup, buttonPress
@@ -86,11 +87,57 @@ struct GestureSummary {
 }
 
 #if DEBUG
+// Reading grants only. Sample the queue independently of input, without
+// recording event times, coordinates, page data or keyboard cadence.
+final class ReadingTiming {
+    private var due: ContinuousClock.Instant?
+    private var queueDelay = Duration.zero
+    private var longestCheck = Duration.zero
+    private var oldestScroll: Duration?
+    private(set) var samples = 0
+    private(set) var encoded = 0
+
+    func start() {
+        due = ContinuousClock.now.advanced(by: .milliseconds(200))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self else { return }
+            self.measureQueue(at: .now)
+            self.start()
+        }
+    }
+
+    private func measureQueue(at time: ContinuousClock.Instant) {
+        if let due { queueDelay = max(queueDelay, due.duration(to: time)) }
+    }
+
+    func checked(_ duration: Duration) { longestCheck = max(longestCheck, duration) }
+    func sample() { samples = min(9999, samples + 1) }
+    func encode() { encoded = min(9999, encoded + 1) }
+
+    func scroll(age: TimeInterval, received: ContinuousClock.Instant) {
+        // A packet can be dequeued before the overdue probe itself.
+        measureQueue(at: received)
+        let value = Duration.seconds(min(2, max(-1, age)))
+        oldestScroll = max(oldestScroll ?? value, value)
+    }
+
+    var summary: String? {
+        guard let oldestScroll else { return nil }
+        func band(_ d: Duration) -> String {
+            if d < .zero { return "ahead" }
+            for ms in [50, 100, 250, 500, 1000] where d < .milliseconds(ms) { return "<\(ms)ms" }
+            return "1s+"
+        }
+        return "peakScrollAge=\(band(oldestScroll)) peakQueueDelay=\(band(queueDelay)) " +
+            "peakCaptureCheck=\(band(longestCheck)) complete=\(samples) encodeStarts=\(encoded)"
+    }
+}
+
 // Main queue. Only closed categories and numbers cross the recording boundary.
 // No per-key or per-ack entries, even temporarily.
 final class ControlHistory {
     enum Event: String {
-        case drawerOpen, drawerClosed, direct, trackpad, fit, stale, backpressure, switching
+        case drawerOpen, drawerClosed, direct, trackpad, fit, stale, backpressure, switching, dock
         case stopped, disconnected, suspended, picture, viewing, switchFailed, captureFailed
     }
     enum Origin: String { case packet, timer, operatorAction, peer, lifecycle, transition }
@@ -99,6 +146,7 @@ final class ControlHistory {
     private var started = ContinuousClock.now
     private var frame: ContinuousClock.Instant?
     private var count = 0
+    private var ignored: UInt64 = 0
     private var keyboard = 0
     private var gestures = 0
     private var lastMotion: (kind: String, start: UInt64)?
@@ -141,6 +189,7 @@ final class ControlHistory {
         events.removeAll(keepingCapacity: true)
         dropped = 0
         count = 0
+        ignored = 0
         gestures = 0
         keyboard = 0
         append("grant \(scope?.rawValue ?? "unknown") switch=\(switching)")
@@ -170,6 +219,11 @@ final class ControlHistory {
         if motion { lastMotion = (kind, start ?? sequence) }
     }
 
+    func ignoreOutside(_ sequence: UInt64) {
+        ignored += 1
+        append("ignoredOutside#\(sequence)")
+    }
+
     func gesture(_ g: GestureSummary, before: UInt64, after: UInt64) {
         gestures += 1
         let commands = after > before ? "\(before + 1)-\(after)" : "none"
@@ -181,17 +235,18 @@ final class ControlHistory {
     }
 
     func finish(_ notice: ControlNotice, origin: Origin, handled: UInt64, releaseRequested: Bool? = nil,
-                check: InputFailure? = nil) {
+                check: InputFailure? = nil, readingTiming: ReadingTiming? = nil) {
         let reason = notice.reason ?? .unknown
         let tag = notice.label.map { String($0, radix: 16) } ?? "unmatched"
         let trigger = notice.trigger.map(String.init) ?? "none"
         let age = frame.map { band($0.duration(to: .now)) } ?? "unknown"
         let detail = check.map { " check=\($0.rawValue)" } ?? ""
         let release = releaseRequested.map { " releaseRequested=\($0)" } ?? ""
+        let skipped = ignored == 0 ? "" : " ignored=\(ignored)"
         let header = "v1 \(tag) \(origin.rawValue) \(reason.rawValue)\(detail) trigger=\(trigger) " +
-            "actions=\(count) handled=\(handled) keyboard=\(keyboard)\(release) " +
+            "actions=\(count) handled=\(handled - min(handled, ignored))\(skipped) keyboard=\(keyboard)\(release) " +
             "frame=\(age) eventsDropped=\(dropped)"
-        let snapshot = ([header] + events).joined(separator: "\n")
+        let snapshot = ([header] + [readingTiming?.summary].compactMap { $0 } + events).joined(separator: "\n")
         if reason == .disconnected || reason == .suspended { lifecycle = snapshot }
         else if reason.normal { normal = snapshot }
         else { incidents = Array((incidents + [snapshot]).suffix(2)) }

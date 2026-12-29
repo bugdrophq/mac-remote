@@ -37,7 +37,11 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         show()
-        spaces = host.$destinations.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] selected in
+        // A desktop session can change Spaces without a named switch list.
+        // Keep the local grant and Stop controls reachable during the switch.
+        spaces = host.$destinations.combineLatest(host.$state)
+            .map { !$0.isEmpty || $1 == .connected }
+            .removeDuplicates().sink { [weak self] selected in
             guard let self else { return }
             if selected { panel.collectionBehavior.insert(.canJoinAllSpaces) }
             else { panel.collectionBehavior.remove(.canJoinAllSpaces) }
@@ -156,8 +160,9 @@ struct PairingView: View {
                 if let target = host.sharing {
                     Label("Sharing " + target.rawValue, systemImage: "record.circle.fill").foregroundStyle(.red)
                     if let destination = host.switchingTo {
-                        Text("Switching to " + destination.name + ". Input paused.")
+                        Text("Switching to " + destination + ". Input paused.")
                     } else if let app = host.controlledApp {
+                        if host.desktopControl { Text("Entire desktop control is on.").bold().foregroundStyle(.red) }
                         if !host.destinations.isEmpty {
                             Text("Switching order: " + host.destinations.map(\.name).joined(separator: " → "))
                         }
@@ -177,6 +182,13 @@ struct PairingView: View {
                                 Text("Keep " + request.label + " in front. Control ends with this stream.")
                             }
                             GrantButton(host: host, request: request)
+                            if request.offersDesktop {
+                                Divider()
+                                Text("Allow this iPhone to open and operate apps across Spaces on the main display, including private content, until sharing ends or you disconnect.")
+                                    .multilineTextAlignment(.center)
+                                Button("Control Entire Desktop") { host.enableControl(for: request, desktop: true) }
+                                    .accessibilityIdentifier("grantDesktop")
+                            }
                         } else if target == .display && host.displayed {
                             Text("To request control, stop sharing and share again with the intended window in front.")
                         }

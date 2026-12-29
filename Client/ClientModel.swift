@@ -24,6 +24,8 @@ final class ClientModel: ObservableObject {
     @Published private(set) var switching = false
     @Published private(set) var nextClick = ClickMode.single
     @Published private(set) var controlLoss: ControlReason?
+    @Published private(set) var outsideTap: UInt64?
+    @Published private(set) var desktopControl = false
     private var label: UInt64?
     private var requestedSwitch: UUID?
     #if DEBUG
@@ -187,9 +189,13 @@ final class ClientModel: ObservableObject {
                 self.video = video
             case (.connected, .requestClosed(let id)):
                 if self.controlAsk == .pending(id) { self.controlAsk = .closed }
-            case (.connected, .control(let id, let grant, let alternate, let notice, let mode, let requestID))
+            case (.connected, .control(let id, let grant, let alternate, let notice, let mode, let requestID, let desktop))
                 where id == self.streamID:
                 guard self.active else { self.restore(); return }
+                if desktop == true && (grant == nil || self.target != .display || only != nil || alternate != nil) {
+                    channel.close()
+                    return
+                }
                 if self.grant != nil || self.requestedSwitch != nil {
                     let detail = (notice ?? ControlNotice(label: nil)).matched(to: self.label, sent: self.sent)
                     self.finishGrant(detail)
@@ -203,6 +209,7 @@ final class ClientModel: ObservableObject {
                     #endif
                 }
                 self.alternate = grant == nil ? nil : alternate
+                self.desktopControl = desktop == true
                 self.resetClick()
                 self.controlAsk = grant == nil ? requestID.map(ControlAsk.available) ?? .unavailable : .unavailable
                 self.inputMode = grant == nil ? .tap : mode ?? .tap
@@ -210,10 +217,22 @@ final class ClientModel: ObservableObject {
                 self.sent = 0
                 self.applied = 0
                 self.dragging = false
-            case (.connected, .applied(let id, let count)):
+            case (.connected, .applied(let id, let count)), (.connected, .ignoredOutside(let id, let count)):
                 guard id == self.grant || id == self.requestedSwitch else { return }
                 guard count == self.applied + 1, count <= self.sent else { channel.close(); return }
                 self.applied = count
+                if case .ignoredOutside = message {
+                    #if DEBUG
+                    self.history.ignoreOutside(count)
+                    #endif
+                    self.outsideTap = count
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                        guard self?.grant == id, self?.outsideTap == count else { return }
+                        self?.outsideTap = nil
+                    }
+                } else {
+                    self.outsideTap = nil
+                }
             case (.connected, .switching):
                 self.clearVideo(.switching)
                 self.switching = true
@@ -275,7 +294,7 @@ final class ClientModel: ObservableObject {
                 if ready != self.hasPicture {
                     self.hasPicture = ready
                     guard ready else { channel.close(); return }
-                    if let id = self.streamID { channel.send(.displayed(id)) }
+                    if let id = self.streamID { channel.send(.displayed(id, inputVersion: InputVersion.desktop.rawValue)) }
                 }
             }
             if self.lastResponse.duration(to: .now) > .seconds(5) { channel.close() }
@@ -368,6 +387,8 @@ final class ClientModel: ObservableObject {
         #endif
         label = nil
         requestedSwitch = nil
+        outsideTap = nil
+        desktopControl = false
         inputMode = .tap
         controlAsk = .unavailable
     }

@@ -5,13 +5,13 @@ extension InputFailure {
         switch self {
         case .outsideBounds, .outsideArticle, .outsideEditor: .outside
         case .noWindow, .otherWindow, .windowLookup, .windowMismatch, .appLookup, .elementWindow,
-             .unsafeElement, .systemLookup, .ownerMismatch, .elementMismatch: .target
+             .unsafeElement, .systemLookup, .ownerMismatch, .elementMismatch, .dragAnchor: .target
         case .inactiveApp, .foreground, .focus, .windowRole, .windowChildren, .windowGeometry,
              .articleChanged, .editorChanged: .focus
         case .takeover: .takeover
-        case .late, .dragTimeout, .deadline: .timeout
+        case .late, .dragTimeout, .deadline, .windowSettle: .timeout
         case .monitor, .permission, .locked, .secureInput, .unavailable: .unavailable
-        case .notButton, .unsupported: .unsupported
+        case .notButton, .unsupported, .dragDestination: .unsupported
         default: .unknown
         }
     }
@@ -28,20 +28,23 @@ protocol InputSink: AnyObject {
     func releaseDrag()
 }
 
-// Main queue only. A new stream or a fresh owner decision always changes
-// the grant. A rejected packet terminates this grant, including any drag.
+// Main queue only. Sequence includes valid taps discarded before delivery.
+// Every actual rejection still terminates the grant, including any drag.
 final class ControlSession {
     let id = UUID()
     private let stream: UUID
     private let sink: InputSink
     let label = UInt64.random(in: .min ... .max)
     private(set) var sequence: UInt64 = 0
+    private let selectedFrame: CGRect?
+    private(set) var ignoredOutside = false
     private var lastDrag: ContinuousClock.Instant?
     private(set) var active = true
 
-    init(stream: UUID, sink: InputSink) {
+    init(stream: UUID, sink: InputSink, selectedFrame: CGRect? = nil) {
         self.stream = stream
         self.sink = sink
+        self.selectedFrame = selectedFrame
     }
 
     var interrupted: Bool { sink.interrupted }
@@ -77,6 +80,16 @@ final class ControlSession {
         guard packet.sequence == sequence + 1 else { return reject(.outOfOrder) }
         guard packet.action.valid(dragging: lastDrag != nil) else { return reject(.invalidAction) }
         guard sink.inputMode.permits(packet.action) else { return reject(.unsupported) }
+        ignoredOutside = false
+        if case .click(let point) = packet.action, let frame = selectedFrame, !frame.contains(point) {
+            // The display sink verified the exact pinned foreground and display
+            // geometry in ineligible(). No hit test or delivery has taken place.
+            guard !frame.isEmpty, CGRect(x: 0, y: 0, width: 1, height: 1).contains(frame),
+                  !sink.interrupted, ContinuousClock.now < deadline else { return reject(.unavailable) }
+            ignoredOutside = true
+            sequence = packet.sequence
+            return true
+        }
         let handled = sink.perform(packet.action, before: deadline)
         // A multi-click can stop after the first pair of native events.
         delivery = sink.delivery

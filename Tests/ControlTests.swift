@@ -27,6 +27,48 @@ final class RecordingInput: InputSink {
 }
 
 final class ControlTests: XCTestCase {
+    func testColdLaunchRequiresAnInstalledOrdinaryDockAppAndMatchingActivation() throws {
+        let ordinary = ["CFBundlePackageType": "APPL"] as [String: Any]
+        XCTAssertTrue(DesktopInput.DockLaunch.ordinaryApplication(ordinary))
+        XCTAssertFalse(DesktopInput.DockLaunch.ordinaryApplication([:]))
+        for key in ["LSUIElement", "LSBackgroundOnly"] {
+            for value: Any in [true, "1", "unknown"] as [Any] {
+                var info = ordinary
+                info[key] = value
+                XCTAssertFalse(DesktopInput.DockLaunch.ordinaryApplication(info))
+            }
+        }
+        for path in ["/tmp/Calculator.app", "/Applications/../Calculator.app",
+                     "/System/Applications/System Settings.app", "/Applications/Unknown.txt"] {
+            XCTAssertNil(DesktopInput.DockLaunch(URL(fileURLWithPath: path)))
+        }
+        let url = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        let launch = try XCTUnwrap(DesktopInput.DockLaunch(url))
+        XCTAssertFalse(launch.observe(.current))
+        XCTAssertNil(launch.activated)
+        XCTAssertFalse(launch.awaitingFirstWindow)
+        XCTAssertFalse(launch.matches(.init(name: "Calculator", owner: getpid(), window: 3,
+                                               frame: .zero, element: AXUIElementCreateApplication(getpid()))))
+    }
+
+    func testDesktopDeniesHostAmbiguityAndProtectedPrompts() {
+        let origin = getpid() + 1, reader = origin + 1
+        func permits(_ bundle: String, _ pid: pid_t, _ count: Int = 1) -> Bool {
+            DesktopInput.permitsDockTarget(bundle, owner: pid, from: origin, matches: count)
+        }
+        XCTAssertTrue(permits("com.apple.Safari", reader))
+        XCTAssertFalse(permits("com.apple.Safari", reader, 2))
+        XCTAssertFalse(permits("com.apple.Safari", origin))
+        XCTAssertFalse(permits("MacRemote", getpid()))
+        for app in ["com.apple.SecurityAgent", "com.apple.TCCUIService", "com.apple.CoreServicesUIAgent"] {
+            XCTAssertTrue(DesktopInput.protectedSurface(app))
+            XCTAssertFalse(permits(app, reader))
+        }
+        for app in ["com.apple.systempreferences", "com.apple.Passwords", "com.apple.loginwindow"] {
+            XCTAssertFalse(permits(app, reader))
+        }
+    }
+
     func testTapOnlyGrantRejectsOtherActionsAtTheHost() {
         for action: RemoteAction in [.scroll(.zero, 5), .begin(.zero), .text("a"), .modifiedClick(.zero, .double)] {
             let sink = RecordingInput()
@@ -128,6 +170,31 @@ final class ControlTests: XCTestCase {
         XCTAssertNil(WindowDrag(frame: frame, unit: CGPoint(x: 0.60, y: 0.1), workArea: area))
     }
 
+    func testCornerDragKeepsOriginAndAllowsOnlyBoundedSizeChanges() throws {
+        let area = CGRect(x: 0, y: 30, width: 1400, height: 950)
+        let frame = CGRect(x: 15, y: 50, width: 600, height: 800)
+        let anchor = CGPoint(x: 0.98, y: 0.98)
+        XCTAssertNil(WindowDrag(frame: frame, unit: anchor, workArea: area))
+        let drag = try XCTUnwrap(WindowDrag(frame: frame, unit: anchor, workArea: area, allowsResize: true))
+        XCTAssertTrue(drag.resizing)
+        XCTAssertFalse(WindowDrag.corner(CGPoint(x: 0.98, y: 0.8), in: frame))
+        let smaller = CGRect(x: 15, y: 50, width: 540, height: 720)
+        let end = CGPoint(x: 0.88, y: 0.88)
+        XCTAssertEqual(drag.destination(end, workArea: area), smaller)
+        XCTAssertEqual(drag.destination(anchor, workArea: area), frame)
+        XCTAssertEqual(drag.destination(CGPoint(x: 1.08, y: 1.08), workArea: area)?.size,
+                       CGSize(width: 660, height: 880))
+        for bad in [CGPoint(x: 0.6, y: 0.88), CGPoint(x: 1.4, y: 1), CGPoint(x: 1, y: 1.16),
+                    CGPoint(x: 1, y: CGFloat.nan)] {
+            XCTAssertNil(drag.destination(bad, workArea: area))
+        }
+        XCTAssertNil(drag.destination(end, workArea: area.offsetBy(dx: 1, dy: 0)))
+        XCTAssertTrue(WindowDrag.approaches(smaller, from: frame, observed: smaller))
+        XCTAssertFalse(WindowDrag.approaches(smaller, from: frame, observed: smaller.offsetBy(dx: 1, dy: 0)))
+        XCTAssertFalse(WindowDrag.approaches(smaller, from: frame,
+                                             observed: CGRect(x: 15, y: 50, width: 539, height: 740)))
+    }
+
     func testShortSwipeCommitsOnceAtLift() {
         let size = CGSize(width: 300, height: 300)
         let view = Viewport(bounds: size, content: size)
@@ -193,6 +260,28 @@ final class ControlTests: XCTestCase {
             XCTAssertFalse(WindowDrag.approaches(target, from: current, observed: target.offsetBy(dx: -1, dy: 0)))
             XCTAssertFalse(WindowDrag.approaches(target, from: current, observed: observed.insetBy(dx: 1, dy: 0)))
             current = observed
+        }
+    }
+
+    func testRefusedDropRetainsFirstCheckAndReleasesOnce() {
+        for failure: InputFailure in [.dragAnchor, .dragDestination, .windowWrite, .windowSettle, .deadline] {
+            let stream = UUID(), sink = RecordingInput()
+            let gate = ControlSession(stream: stream, sink: sink)
+            func send(_ action: RemoteAction, _ sequence: UInt64) -> Bool {
+                gate.receive(ControlPacket(stream: stream, grant: gate.id, sequence: sequence,
+                                           sent: Date(), action: action))
+            }
+            XCTAssertTrue(send(.begin(.zero), 1))
+            for index in 2...10 { XCTAssertTrue(send(.move(.zero), UInt64(index))) }
+            sink.rejectNext = failure
+            XCTAssertFalse(send(.drop(.zero), 11))
+            XCTAssertFalse(send(.drop(.zero), 11))
+            XCTAssertEqual(gate.rejection, failure)
+            XCTAssertEqual(gate.sequence, 10)
+            XCTAssertFalse(gate.active)
+            XCTAssertTrue(gate.releasedDrag)
+            XCTAssertEqual(sink.releases, 1)
+            XCTAssertFalse(sink.actions.contains(.drop(.zero)))
         }
     }
 
@@ -303,6 +392,26 @@ final class ControlTests: XCTestCase {
         try files.moveItem(at: file, to: moved)
         try files.createSymbolicLink(at: file, withDestinationURL: moved)
         XCTAssertFalse(DesktopInput.ScratchDocument.localScratch(file))
+    }
+
+    func testDocumentRequiresExactSurfaceAndOnlySmallTitleControls() {
+        let frame = CGRect(x: 50, y: 40, width: 900, height: 650)
+        func surface(_ bounds: CGRect, layer: Int = 0) -> [String: Any] {
+            [kCGWindowBounds as String: bounds.dictionaryRepresentation, kCGWindowLayer as String: layer]
+        }
+        let document = surface(frame)
+        let controls = surface(CGRect(x: 66, y: 56, width: 66, height: 20))
+        XCTAssertNil(DesktopInput.surfaceIssue([document], frame: frame))
+        XCTAssertNil(DesktopInput.surfaceIssue([controls, document], frame: frame))
+        XCTAssertEqual(DesktopInput.surfaceIssue([controls], frame: frame), "No matching window frame.")
+        XCTAssertEqual(DesktopInput.surfaceIssue([document, [:]], frame: frame), "Missing surface bounds.")
+        XCTAssertEqual(DesktopInput.surfaceIssue([surface(frame, layer: 1)], frame: frame), "Unexpected window layer.")
+        for extra in [document, surface(frame.offsetBy(dx: 1, dy: 0)),
+                      surface(CGRect(x: 50, y: 40, width: 80, height: 20)),
+                      surface(CGRect(x: 50, y: 40, width: 66, height: 30)),
+                      surface(CGRect(x: 66, y: 61, width: 66, height: 20))] {
+            XCTAssertEqual(DesktopInput.surfaceIssue([document, extra], frame: frame), "Unexpected window surface.")
+        }
     }
 
     func testGrantRequiresOriginalVisibleWindowAndGeometry() {
@@ -428,6 +537,35 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(text.valid(dragging: true))
         let packet = ControlPacket(stream: UUID(), grant: UUID(), sequence: 1, sent: Date(), action: text)
         XCTAssertLessThan(try JSONEncoder().encode(Message.input(packet)).count, 1024)
+    }
+
+    func testOutsideClickStillRequiresAValidPacketAndStableTarget() {
+        let stream = UUID()
+        let frame = CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
+        for failure in [InputFailure.outOfOrder, .unavailable, .late, .invalidAction, .outsideBounds] {
+            let sink = RecordingInput()
+            let session = ControlSession(stream: stream, sink: sink, selectedFrame: frame)
+            var packet = ControlPacket(stream: stream, grant: session.id, sequence: 1,
+                                       sent: Date(), action: .click(.zero))
+            switch failure {
+            case .outOfOrder:
+                XCTAssertTrue(session.receive(packet))
+                XCTAssertTrue(session.ignoredOutside)
+            case .unavailable: sink.available = false
+            case .late: break
+            case .invalidAction:
+                packet = ControlPacket(stream: stream, grant: session.id, sequence: 1,
+                                        sent: Date(), action: .click(CGPoint(x: -1, y: 0)))
+            default:
+                sink.rejectNext = .outsideBounds
+                packet = ControlPacket(stream: stream, grant: session.id, sequence: 1,
+                                        sent: Date(), action: .click(CGPoint(x: 0.5, y: 0.5)))
+            }
+            XCTAssertFalse(session.receive(packet, now: Date().addingTimeInterval(failure == .late ? 2 : 0)))
+            XCTAssertEqual(session.rejection, failure)
+            XCTAssertFalse(session.active)
+            XCTAssertTrue(sink.actions.isEmpty)
+        }
     }
 
     func testPointerRefusalsRemainDistinct() {
