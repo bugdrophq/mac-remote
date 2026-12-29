@@ -1459,6 +1459,23 @@ private extension XCTestCase {
                 XCTAssertTrue(abs(line.x - rect.minX - 9.5 * pitch) < 6)
                 XCTAssertTrue(line.y > rect.minY + 0.1 * rect.height && line.y < rect.minY + 0.2 * rect.height)
                 XCTAssertTrue(rect.insetBy(dx: 15, dy: 15).contains(a) && rect.insetBy(dx: 15, dy: 15).contains(b))
+                func recordLine(_ phase: String) throws {
+                    check()
+                    XCTAssertEqual(screen, surface.frame)
+                    let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+                    let upright = CIImage(cgImage: image).oriented(try XCTUnwrap(editorBacking))
+                    let band = CGRect(x: rect.minX, y: line.y - 12, width: 21 * pitch, height: 24)
+                    XCTAssertTrue(rect.contains(band))
+                    let roi = CGRect(x: band.minX, y: screen.height - band.maxY, width: band.width, height: band.height)
+                    let pixels = roi.applying(.init(scaleX: upright.extent.width / screen.width,
+                                                    y: upright.extent.height / screen.height))
+                    let crop = try XCTUnwrap(CIContext().createCGImage(upright, from: pixels))
+                    let sample = XCTAttachment(image: UIImage(cgImage: crop))
+                    sample.name = "Selection " + phase
+                    sample.lifetime = .keepAlways
+                    add(sample)
+                }
+                try recordLine("before")
                 check()
                 XCTAssertEqual(screen, surface.frame)
                 let origin = app.coordinate(withNormalizedOffset: .zero)
@@ -1469,6 +1486,7 @@ private extension XCTestCase {
                 let count = try XCTUnwrap((live.value as? String)?.split(separator: " ").dropFirst().first.flatMap { Int($0) })
                 XCTAssertGreaterThanOrEqual(count, 3)
                 receipt(count)
+                try recordLine("after")
                 print("Span gesture complete. Check selection on Mac and phone. Stop sharing.")
                 return
             }
