@@ -790,16 +790,26 @@ final class ControlTests: XCTestCase {
 
     func testDropUsesLiftPointWithoutAnIntermediateMove() throws {
         let drag = DragRelease()
-        let end = CGPoint(x: 700, y: 300)
-        let (down, _) = try XCTUnwrap(DesktopInput.pointerEvents(at: .zero, dragging: false))
-        let (move, up) = try XCTUnwrap(DesktopInput.pointerEvents(at: end, dragging: true))
+        let frame = CGRect(x: 242, y: 106, width: 610, height: 860)
+        let start = CGPoint(x: 345, y: 227), end = CGPoint(x: 700, y: 300)
+        let (down, initialUp) = try XCTUnwrap(DesktopInput.pointerEvents(window: 12345, frame: frame,
+                                                                        at: start, dragging: false))
+        let (move, up) = try XCTUnwrap(DesktopInput.pointerEvents(window: 12345, frame: frame,
+                                                                 at: end, dragging: true))
+        XCTAssertNil(DesktopInput.pointerEvents(window: 0, frame: frame, at: start, dragging: false))
+        XCTAssertNil(DesktopInput.pointerEvents(window: 12345, frame: frame, at: .zero, dragging: true))
         var posted: [CGEvent] = []
         XCTAssertTrue(drag.post(.begin(.zero), event: { posted.append(down) },
                                 release: { XCTFail("Released at the initial position") }))
         XCTAssertTrue(drag.post(.drop(CGPoint(x: 0.7, y: 0.3)), event: { posted.append(move) },
                                 release: { posted.append(up) }))
         XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
-        XCTAssertEqual(posted.map(\.location), [.zero, end, end])
+        for event in posted + [initialUp] {
+            let native = try XCTUnwrap(NSEvent(cgEvent: event))
+            XCTAssertEqual(native.windowNumber, 12345)
+            let first = event === down || event === initialUp
+            XCTAssertEqual(native.locationInWindow, first ? CGPoint(x: 103, y: 739) : CGPoint(x: 458, y: 666))
+        }
         XCTAssertFalse(drag.finish())
         XCTAssertFalse(drag.post(.drop(end), event: { XCTFail() }, release: { XCTFail() }))
     }

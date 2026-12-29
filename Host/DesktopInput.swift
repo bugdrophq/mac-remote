@@ -975,14 +975,12 @@ final class DesktopInput: InputSink {
         (0.25...0.75).contains(unit.x) && (0.4...0.6).contains(unit.y)
     }
 
-    static func pointerEvents(at point: CGPoint, dragging: Bool) -> (CGEvent, CGEvent)? {
-        let type: CGEventType = dragging ? .leftMouseDragged : .leftMouseDown
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
-                                  mouseButton: .left),
-              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point,
-                               mouseButton: .left) else { return nil }
-        event.setIntegerValueField(.mouseEventClickState, value: 1)
-        up.setIntegerValueField(.mouseEventClickState, value: 1)
+    static func pointerEvents(window: CGWindowID, frame: CGRect, at point: CGPoint,
+                              dragging: Bool) -> (CGEvent, CGEvent)? {
+        guard let event = clickEvent(dragging ? .leftMouseDragged : .leftMouseDown,
+                                     window: window, frame: frame, point: point, count: 1),
+              let up = clickEvent(.leftMouseUp, window: window, frame: frame, point: point, count: 1)
+        else { return nil }
         return (event, up)
     }
 
@@ -1139,7 +1137,11 @@ final class DesktopInput: InputSink {
             case .modifiedClick(_, let mode):
                 return click(mode, at: point, hit: hit, before: deadline)
             case .begin, .move, .drop:
-                guard let (event, up) = Self.pointerEvents(at: point, dragging: dragging) else { return false }
+                guard let number = foreground?.window ?? window,
+                      let (event, up) = Self.pointerEvents(window: number, frame: foreground?.frame ?? bounds,
+                                                          at: point, dragging: dragging),
+                      let current = target(at: point), CFEqual(current, hit),
+                      available, ContinuousClock.now < deadline else { return false }
                 up.flags = []
                 up.setIntegerValueField(.eventSourceUserData, value: marker)
                 guard drag.post(action, event: { post(event, to: pid) },
