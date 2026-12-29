@@ -147,6 +147,10 @@ final class VideoTests: XCTestCase {
         XCTAssertNil(candidate([]))
         XCTAssertNil(candidate([visible]))
         XCTAssertNil(candidate([row(17, frame), hidden]))
+        // Off-Space or minimized documents cannot stand in for the visible one.
+        XCTAssertNil(candidate([row(17, frame), row(18, panel, shown: true)]))
+        XCTAssertNil(candidate([row(17, frame), row(18, frame, shown: true)]))
+        XCTAssertNotEqual(first, candidate([visible, hidden, row(19, panel)]))
         XCTAssertNil(candidate([visible, row(18, frame)]))
         XCTAssertNil(candidate([visible, row(18, panel, shown: true), hidden]))
         XCTAssertNil(candidate([visible, row(19, panel, shown: true), hidden]))
