@@ -80,8 +80,9 @@ enum InputMode: String, Codable {
     var scrolls: Bool { self == .reading || self == .full }
     var edits: Bool { self == .editing || self == .full }
 
-    func permits(_ action: RemoteAction) -> Bool {
+    func permits(_ action: RemoteAction, desktopEditing: Bool = false) -> Bool {
         switch action {
+        case .key(.cut), .key(.copy), .key(.paste), .key(.redo): self == .full && desktopEditing
         case .click: true
         case .scroll: scrolls
         default: edits
@@ -91,6 +92,7 @@ enum InputMode: String, Codable {
 
 enum EditorKey: String, Codable, CaseIterable {
     case selectAll = "Select All", undo = "Undo", enter = "Return", tab = "Tab", escape = "Escape"
+    case cut = "Cut", copy = "Copy", paste = "Paste", redo = "Redo"
     case left = "Left", right = "Right", up = "Up", down = "Down"
 }
 

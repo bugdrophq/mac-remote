@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. A physical Safari address-field tap passed on the ordinary desktop. The reading route also passed, including reverse scrolling and the local link. Continue with editing and the remaining B and C checks.
+**Phase A verified.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. A physical Safari address-field tap passed on the ordinary desktop. The reading route also passed, including reverse scrolling and the local link. The ordinary desktop TextEdit correction, Undo, Redo and two-line keyboard check passed. Selection, clipboard, continuity and the remaining B and C checks are open.
 
 ## Active plan
 
@@ -56,7 +56,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [x] **Address field.** From the known Safari page, tap the toolbar field. Verify focus, the Keyboard option and continued control before typing.
 - [ ] **Navigate.** Enter a harmless local URL, correct a deliberate typo and verify the exact destination before Return. Confirm a different page heading on both devices.
 - [ ] **Cancel.** Begin a second address edit and cancel it. The original page stays put and accepts the next action once.
-- [x] **Read.** Scroll down to a known landmark and back up. Verify direction and visible displacement. Follow a link and confirm its destination.
+- [x] **Read.** Scroll down, reverse to the start, then continue to a known landmark. Verify direction and visible displacement. Follow a link and confirm its destination.
 - [ ] **History.** Use Back, Forward and Reload. Verify the intended page after each and a working action after reload.
 - [ ] **Tabs.** Open a disposable second tab, switch both ways, close just the new tab and check the first page survives.
 - [ ] **Forms.** On a local page, edit a field, pick a dropdown option, toggle a checkbox and press a button. Verify each value and one visible response with no external submission.
@@ -64,9 +64,9 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B2 · Keyboard and editing
 
-- [ ] **Text.** In scratch TextEdit enter a fresh sentence with numbers, punctuation and Unicode. Compare the exact result after correcting a typo.
-- [ ] **Keys.** Insert a line break and tab. Move the caret with arrows and delete one character. Check the surrounding text remains intact.
-- [ ] **Selection.** Select a word, then a longer span. Replace only the selection. Undo and redo with the expected text after each.
+- [x] **Text.** In scratch TextEdit enter a fresh sentence with numbers, punctuation and Unicode. Compare the exact result after correcting a typo.
+- [x] **Keys.** Insert a line break and tab. Move the caret with arrows and delete one character. Check the surrounding text remains intact.
+- [ ] **Selection.** Select a word, then a longer span. Replace only the selection. Undo and redo with the expected text after each. Select All, replacement, Undo and Redo passed in the keyboard test. Word and partial-span selections remain open.
 - [ ] **Clipboard.** From the phone, copy a unique synthetic selection in scratch TextEdit and paste it once. Cut and paste a second selection. Verify source and destination on both screens. Use only the Mac clipboard. Never read or log prior contents. Record only the change count before each copy or cut. Require a new count and an exact match to the expected synthetic selection. Verify the count remains stable through comparison and immediately before paste or cleanup. If it changes unexpectedly, skip the paste and leave the clipboard untouched. During cleanup, clear only the last verified test value if still current and verify removal.
 - [ ] **Continuity.** Switch away and back. Confirm the saved edit survives. Leave a draft unsent and switch or disconnect. Check neither window receives it.
 

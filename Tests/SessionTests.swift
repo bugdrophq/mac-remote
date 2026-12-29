@@ -179,6 +179,55 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor
+    func testLegacyDesktopPeerKeepsControlWithoutEditKeys() async throws {
+        let (host, _, mac, phone, _) = fixture()
+        defer { host.shutdown() }
+        let saved = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        mac.record = saved
+        host.restore()
+        try await until { host.state == .paired }
+        let peer = Channel(phone.network.connect(saved.address, saved.key))
+        defer { peer.close() }
+        var stream: UUID?, grant: UUID?
+        peer.onReady = { [weak peer] in peer?.send(.reconnectScoped(only: nil)) }
+        peer.onMessage = { [weak peer] message in
+            switch message {
+            case .authenticated: peer?.send(.ping)
+            case .viewing(_, let id, _): stream = id
+            case .control(_, let id?, _, _, _, _, let desktop, let keys):
+                XCTAssertEqual(desktop, true)
+                XCTAssertNil(keys)
+                grant = id
+            default: break
+            }
+        }
+        peer.onVideo = { [weak peer] _ in
+            guard let stream else { return XCTFail() }
+            peer?.send(.acceptedFrame(stream))
+            peer?.send(.displayed(stream, inputVersion: 2))
+        }
+        peer.start()
+        try await until { host.state == .connected }
+        let source = SyntheticSource(.display)
+        source.entireDisplayID = CGMainDisplayID()
+        source.selectedFrame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        host.startSharing(source)
+        let frame = try await VideoTests.frame()
+        source.deliver?(frame) {}
+        try await until { host.displayed }
+        host.enableControl(for: try XCTUnwrap(host.controlRequest), desktop: true)
+        try await until { grant != nil }
+        XCTAssertTrue(host.desktopControl)
+        let id = try XCTUnwrap(stream), token = try XCTUnwrap(grant)
+        peer.send(.input(ControlPacket(stream: id, grant: token, sequence: 1, sent: .now, action: .key(.undo))))
+        try await until { source.sink.actions == [.key(.undo)] }
+        peer.send(.input(ControlPacket(stream: id, grant: token, sequence: 2, sent: .now, action: .key(.paste))))
+        try await until { !host.controlEnabled }
+        XCTAssertEqual(source.sink.actions, [.key(.undo)])
+        XCTAssertEqual(host.sharing, .display)
+    }
+
+    @MainActor
     func testMissingVideoReceiptStopsSharingDespiteHeartbeats() async throws {
         let (host, _, mac, phone, _) = fixture()
         defer { host.shutdown() }
@@ -1257,6 +1306,7 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(client.send(.click(dockPoint)))
         try await until { client.outsideTap == 1 }
         XCTAssertFalse(host.desktopControl || client.desktopControl)
+        XCTAssertFalse(client.desktopEditing || client.send(.key(.paste)))
         XCTAssertEqual(activations, 0)
         host.disableControl()
         try await until { client.grant == nil }
@@ -1285,7 +1335,13 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(client.send(.text("fresh")))
         try await until { client.applied == 1 }
         XCTAssertEqual(after.sink.actions, [.text("fresh")])
+        XCTAssertTrue(client.desktopEditing)
+        let shortcuts: [RemoteAction] = [.key(.copy), .key(.cut), .key(.paste), .key(.redo)]
+        for action in shortcuts { XCTAssertTrue(client.send(action)) }
+        try await until { client.applied == 5 }
+        XCTAssertEqual(after.sink.actions, [.text("fresh")] + shortcuts)
         client.restore()
+        XCTAssertFalse(client.desktopEditing || client.send(.key(.paste)))
         try await until { host.sharing == nil }
         XCTAssertFalse(client.desktopControl || host.desktopControl || host.controlEnabled)
         client.reconnect()

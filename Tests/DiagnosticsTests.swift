@@ -17,6 +17,25 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(InputVersion(peer: 1), .outsideTap)
     }
 
+    func testEditKeysAreOptionalForBothDesktopPeers() throws {
+        enum Previous: Codable, Equatable {
+            case displayed(UUID, inputVersion: Int?)
+            case control(UUID, UUID?, desktop: Bool?)
+        }
+        let stream = UUID(), grant = UUID()
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        let ready = Previous.displayed(stream, inputVersion: 2)
+        let allowed = Previous.control(stream, grant, desktop: true)
+        XCTAssertEqual(try decoder.decode(Message.self, from: encoder.encode(ready)),
+                       .displayed(stream, inputVersion: 2))
+        XCTAssertEqual(try decoder.decode(Message.self, from: encoder.encode(allowed)),
+                       .control(stream, grant, desktop: true))
+        let updated = Message.displayed(stream, inputVersion: InputVersion.desktop.rawValue, editKeys: true)
+        let ack = Message.control(stream, grant, mode: .full, desktop: true, editKeys: true)
+        XCTAssertEqual(try decoder.decode(Previous.self, from: encoder.encode(updated)), ready)
+        XCTAssertEqual(try decoder.decode(Previous.self, from: encoder.encode(ack)), allowed)
+    }
+
     func testNoticeDoesNotDecideControl() throws {
         let stream = UUID(), grant = UUID()
         let encoder = JSONEncoder(), decoder = JSONDecoder()
@@ -37,7 +56,7 @@ final class DiagnosticsTests: XCTestCase {
                 fields["control"]?["notice"] = value
                 fields["control"]?["mode"] = "future"
                 let altered = try JSONSerialization.data(withJSONObject: fields)
-                guard case .control(let actual, let authority, _, let notice, let mode, _, _) = try decoder.decode(Message.self, from: altered)
+                guard case .control(let actual, let authority, _, let notice, let mode, _, _, _) = try decoder.decode(Message.self, from: altered)
                 else { return XCTFail() }
                 XCTAssertEqual(mode, .tap)
                 XCTAssertEqual(actual, stream)

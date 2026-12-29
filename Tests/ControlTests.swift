@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import XCTest
 @testable import RemotePair
 
@@ -157,27 +158,64 @@ final class ControlTests: XCTestCase {
         XCTAssertNil(DesktopInput.clickEvent(.leftMouseDown, window: 12, frame: frame, point: .zero, count: 1))
     }
 
+    func testDesktopEditKeysRequireDesktopPermissionAndTheExpectedLayout() throws {
+        let mappings: [(EditorKey, String, Int)] = [
+            (.cut, "x", kVK_ANSI_X), (.copy, "c", kVK_ANSI_C),
+            (.paste, "v", kVK_ANSI_V), (.redo, "z", kVK_ANSI_Z)
+        ]
+        let redo: CGEventFlags = [.maskCommand, .maskShift]
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.redo), character: "z", flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.redo), character: "z", flags: .maskShift))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.redo), character: "z", flags: redo.union(.maskAlternate)))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "z", flags: redo))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.cut), character: "x", flags: redo))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "Z", flags: .maskCommand))
+        for (key, character, code) in mappings {
+            let action = RemoteAction.key(key)
+            let (actualKey, flags) = try XCTUnwrap(DesktopInput.keystroke(action))
+            XCTAssertEqual(actualKey, CGKeyCode(code))
+            XCTAssertTrue(DesktopInput.matchesCommand(action, character: character, flags: flags))
+            XCTAssertFalse(DesktopInput.matchesCommand(action, character: "q", flags: flags))
+            XCTAssertFalse(DesktopInput.matchesCommand(action, character: nil, flags: flags))
+            XCTAssertFalse(InputMode.full.permits(action))
+            for mode: InputMode in [.full, .reading, .editing, .tap] {
+                XCTAssertEqual(mode.permits(action, desktopEditing: true), mode == .full)
+            }
+            let stream = UUID()
+            let sink = RecordingInput()
+            let session = ControlSession(stream: stream, sink: sink)
+            XCTAssertFalse(session.receive(ControlPacket(stream: stream, grant: session.id, sequence: 1,
+                                                          sent: .now, action: action)))
+            XCTAssertEqual(session.rejection, .unsupported)
+            XCTAssertTrue(sink.actions.isEmpty)
+        }
+    }
+
     func testEditorKeysAreBoundedAndNeverLeaveACommandModifier() throws {
-        var codes = Set<UInt16>()
+        var codes = Set<[UInt64]>()
         for key in EditorKey.allCases {
             let action = RemoteAction.key(key)
             XCTAssertFalse(action.valid(dragging: true))
             XCTAssertTrue(action.valid(dragging: false))
             XCTAssertEqual(try JSONDecoder().decode(RemoteAction.self, from: JSONEncoder().encode(action)), action)
             let (code, flags) = try XCTUnwrap(DesktopInput.keystroke(action))
-            XCTAssertTrue(codes.insert(code).inserted)
-            XCTAssertEqual(flags, key == .selectAll || key == .undo ? .maskCommand : [])
+            XCTAssertTrue(codes.insert([UInt64(code), flags.rawValue]).inserted)
+            switch key {
+            case .cut, .copy, .paste, .selectAll, .undo: XCTAssertEqual(flags, .maskCommand)
+            case .redo: XCTAssertEqual(flags, [.maskCommand, .maskShift])
+            default: XCTAssertTrue(flags.isEmpty)
+            }
             XCTAssertTrue(try XCTUnwrap(DesktopInput.keystroke(.text("a"))).1.isEmpty)
             XCTAssertTrue(try XCTUnwrap(DesktopInput.keystroke(.delete)).1.isEmpty)
         }
         XCTAssertNil(DesktopInput.keystroke(.begin(.zero)))
         XCTAssertNil(EditorKey(rawValue: "Quit"))
-        XCTAssertTrue(DesktopInput.matchesCommand(.key(.selectAll), character: "a"))
-        XCTAssertTrue(DesktopInput.matchesCommand(.key(.undo), character: "z"))
-        XCTAssertFalse(DesktopInput.matchesCommand(.key(.selectAll), character: "q"))
-        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "y"))
-        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: nil))
-        XCTAssertFalse(DesktopInput.matchesCommand(.text("a"), character: "a"))
+        XCTAssertTrue(DesktopInput.matchesCommand(.key(.selectAll), character: "a", flags: .maskCommand))
+        XCTAssertTrue(DesktopInput.matchesCommand(.key(.undo), character: "z", flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.selectAll), character: "q", flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "y", flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: nil, flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.text("a"), character: "a", flags: .maskCommand))
     }
 
     func testClickModesNeverPermitInvalidCoordinatesOrInterruptDrags() {

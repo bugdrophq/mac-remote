@@ -292,7 +292,13 @@ private struct DesktopView: View {
                     }
                     .accessibilityHint("Applies to the next tap. Right-click ends control.")
                     Menu("Keys") {
-                        keys([.selectAll, .undo, .enter, .tab, .escape], grant: grant)
+                        // Six rows fit on the landscape phone. Keep Arrows
+                        // visible when the desktop adds the editing submenu.
+                        keys(client.desktopEditing ? [.selectAll, .enter, .tab, .escape]
+                             : [.selectAll, .undo, .enter, .tab, .escape], grant: grant)
+                        if client.desktopEditing {
+                            Menu("Edit on Mac") { keys([.undo, .redo, .cut, .copy, .paste], grant: grant) }
+                        }
                         Menu("Arrows") { keys([.left, .right, .up, .down], grant: grant) }
                     }
                 }
@@ -313,18 +319,24 @@ private struct DesktopView: View {
                 .textInputAutocapitalization(.never)
                 .focused($editing)
                 .accessibilityIdentifier("remoteDraft")
-            Button("Delete") {
+            Button {
                 if client.grant == grant { client.send(.delete) }
+            } label: {
+                Text("Delete").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
-            Button("Send") {
+            Button {
                 if client.grant == grant && client.send(.text(draft)) {
                     draft = ""
                     closePanel()
                 }
+            } label: {
+                Text("Send").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
+            .accessibilityIdentifier("sendDraft")
             .disabled(!RemoteAction.text(draft).valid(dragging: false))
         }
-        .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal).padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
         .padding(6)
         .onAppear { editing = true }
     }

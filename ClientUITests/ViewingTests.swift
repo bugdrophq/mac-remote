@@ -916,7 +916,9 @@ final class ScratchTests: XCTestCase {
     func testClearedDisplayKeyboard() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["CLEARED_DISPLAY_EDITOR"] == "1" && env["SCRATCH_ONLY"] == nil)
-        try correction(display: true)
+        let editing = env["CHECK_EDIT_KEYS"] == "1"
+        if editing && env["ORDINARY_DESKTOP"] != "1" { return XCTFail("Use the ordinary desktop") }
+        try correction(display: true, commands: editing)
     }
 
     // The operator changes focus only between verified disposable windows.
@@ -969,7 +971,7 @@ final class ScratchTests: XCTestCase {
             XCTAssertTrue(field.waitForExistence(timeout: 4))
             let value = field.value as? String ?? ""
             XCTAssertTrue(value.isEmpty || value == "Plain text")
-            XCTAssertTrue(app.buttons["Send"].exists && !app.buttons["Send"].isEnabled)
+            XCTAssertTrue(app.buttons["sendDraft"].exists && !app.buttons["sendDraft"].isEnabled)
             if attempt == 1 {
                 field.tap()
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
@@ -1039,19 +1041,37 @@ final class ScratchTests: XCTestCase {
         XCTAssertFalse(control.exists || app.buttons["Keyboard"].exists)
         print("Scratch view only. Waiting for the session grant.")
         XCTAssertTrue(control.waitForExistence(timeout: 60))
-        try exerciseEditor(app, number: number, display: display, commands: commands, selection: selection)
+        var grant: String?
+        if display && commands {
+            let start = try XCTUnwrap(live.value as? String)
+            XCTAssertTrue(start.hasPrefix("Sent 0 · "))
+            grant = try XCTUnwrap(start.components(separatedBy: " · ").last)
+            XCTAssertFalse(grant == "")
+        }
+        try exerciseEditor(app, number: number, display: display, commands: commands, selection: selection,
+                           desktop: grant != nil, desktopGrant: grant)
         XCTAssertTrue(off.waitForExistence(timeout: 40))
         XCTAssertFalse(control.exists || live.exists || surface.exists || app.buttons["Keyboard"].exists)
         foreground()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+        if let grant {
+            foreground()
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+            app.buttons["Control report"].tap()
+            let grants = try archivePhoneReport(app)
+            let detail = app.staticTexts["controlReport"].label
+            app.buttons["Done"].tap()
+            XCTAssertTrue(grants == [grant])
+            XCTAssertTrue(detail.contains("peer stopped trigger=none actions=13 handled=13 keyboard=13 "))
+        }
     }
 }
 
 private extension XCTestCase {
     func exerciseEditor(_ app: XCUIApplication, number: Int, display: Bool = true, commands: Bool = false,
                         selection: Bool = false, integrated: Bool = false, totalOnly: Bool = false,
-                        desktop: Bool = false) throws {
+                        desktop: Bool = false, desktopGrant: String? = nil) throws {
         let target = display ? "Main display" : "TextEdit"
         let control = app.staticTexts["Control on"], live = app.staticTexts["liveView"]
         let surface = app.otherElements["streamSurface"]
@@ -1062,12 +1082,17 @@ private extension XCTestCase {
         func check() {
             foreground()
             XCTAssertTrue(live.exists && live.label == "Live · " + target && control.exists && surface.exists)
+            if desktop { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
+            if let desktopGrant { XCTAssertTrue((live.value as? String)?.hasSuffix(" · " + desktopGrant) == true) }
         }
         func receipt(_ index: Int) {
             #if DEBUG
             let match = NSPredicate(format: "value == %@", "Acknowledged \(index)")
             let wait = XCTNSPredicateExpectation(predicate: match, object: control)
             XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 4), .completed)
+            if let desktopGrant {
+                XCTAssertTrue(live.value as? String == "Sent \(index) · " + desktopGrant)
+            }
             print("Scratch receipt \(index)")
             #endif
             check()
@@ -1091,10 +1116,34 @@ private extension XCTestCase {
             check()
             XCTAssertTrue(field.isHittable && app.textFields.count == 1)
             field.typeText(text)
-            check()
-            XCTAssertTrue(field.value as? String == text)
-            app.buttons["Send"].tap()
-            receipt(deleting ? 3 : index)
+            // The suggestion row can move the draft bar after typing.
+            // Observe two matching layouts before the single Send tap.
+            let send = app.buttons["sendDraft"]
+            var previous: CGRect?
+            for sample in 1...5 {
+                check()
+                XCTAssertTrue(field.value as? String == text)
+                XCTAssertTrue(send.isEnabled && send.isHittable && send.label == "Send")
+                let keyboard = app.keyboards.firstMatch.frame
+                let bounds = send.frame
+                XCTAssertTrue(bounds.width >= 44 && bounds.height >= 44 && app.frame.contains(bounds))
+                XCTAssertTrue(keyboard.height > 0 && bounds.maxY <= keyboard.minY)
+                if previous == bounds { break }
+                if let previous { print("Draft button moved by \(bounds.minY - previous.minY) points.") }
+                guard sample < 5 else { return XCTFail("Draft layout did not settle") }
+                previous = bounds
+            }
+            send.tap()
+            let sequence = deleting ? 3 : index
+            if let desktopGrant {
+                let sent = NSPredicate(format: "value == %@", "Sent \(sequence) · " + desktopGrant)
+                let dispatch = XCTNSPredicateExpectation(predicate: sent, object: live)
+                if XCTWaiter.wait(for: [dispatch], timeout: 3) != .completed {
+                    print("Draft dispatch missing. Editor open: \(field.exists), button visible: \(send.exists).")
+                    return XCTFail("No verified dispatch after one Send tap")
+                }
+            }
+            receipt(sequence)
             XCTAssertFalse(field.exists)
         }
         func command(_ title: String, index: Int) {
@@ -1102,6 +1151,12 @@ private extension XCTestCase {
             XCTAssertFalse(app.textFields["remoteDraft"].exists)
             app.openControls()
             app.buttons["Keys"].tap()
+            if title == "Redo" || (title == "Undo" && desktopGrant != nil) {
+                let edit = app.buttons["Edit on Mac"]
+                XCTAssertTrue(edit.waitForExistence(timeout: 3))
+                check()
+                edit.tap()
+            }
             if ["Left", "Right", "Up", "Down"].contains(title) {
                 let arrows = app.buttons["Arrows"]
                 XCTAssertTrue(arrows.waitForExistence(timeout: 3))
@@ -1197,15 +1252,16 @@ private extension XCTestCase {
             XCTAssertFalse(app.buttons["Keys"].exists || app.buttons["Keyboard"].exists)
             print("Scratch control ended after right-click. Verify Mac menu and Stop.")
         } else {
-            let draft = "boat \(number) is red"
-            let corrected = "boat \(number) is ready."
+            let name = desktop && commands ? "Café" : "boat"
+            let draft = "\(name) \(number) is red"
+            let corrected = "\(name) \(number) is ready."
             send(draft, deleting: false)
             try verifyText(draft, app: app, surface: surface, enlarge: integrated || desktop, check: check)
             print("Scratch first text verified.")
             if desktop { Thread.sleep(forTimeInterval: 7) }
             send("ady.", deleting: true)
             try verifyText(corrected, app: app, surface: surface, enlarge: integrated || desktop, check: check)
-            if desktop { return }
+            if desktop && !commands { return }
             if commands || integrated {
                 print("Scratch corrected text verified. Check the Mac.")
                 command("Select All", index: 4)
@@ -1216,6 +1272,21 @@ private extension XCTestCase {
                 command("Undo", index: 6)
                 try verifyText(corrected, app: app, surface: surface, enlarge: integrated || desktop, check: check)
                 print("Scratch undo verified. Check the Mac.")
+                if desktop {
+                    command("Redo", index: 7)
+                    try verifyText(replacement, app: app, surface: surface, enlarge: true, check: check)
+                    print("Scratch redo verified. Check the Mac.")
+                    command("Right", index: 8)
+                    command("Return", index: 9)
+                    command("Tab", index: 10)
+                    send("boat 46", deleting: false, index: 11)
+                    command("Left", index: 12)
+                    send("2", deleting: false, index: 13)
+                    try verifyText(replacement, app: app, surface: surface, enlarge: true, check: check)
+                    try verifyText("boat 426", app: app, surface: surface, enlarge: true, check: check)
+                    print("Verify both lines and the tab on the Mac. Stop sharing.")
+                    return
+                }
                 if integrated {
                     try moveOnDisplay(app, text: corrected, check: check)
                     return
