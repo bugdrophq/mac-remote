@@ -30,7 +30,19 @@ xcodebuild -project MacRemote.xcodeproj -scheme RemoteClient -configuration Debu
   -derivedDataPath .local/DerivedData build-for-testing
 ```
 
-Use the same client arguments with `test-without-building` instead of `build-for-testing`. Run `-only-testing:RemoteClientUITests/ScannerTests` with the QR hidden after the owner has handled Camera access. During supervised acceptance only, set `TEST_RUNNER_SUPERVISED_PAIRING=1` on the test command and select `-only-testing:RemoteClientUITests/SupervisedPairingTests`. The operator must independently time detection, compare both displays, cancel twice and supervise the third approval. A passing UI test alone cannot establish those observations. In Debug builds the Mac displays an upper bound from before QR presentation to receipt of the scanned request. A bound above five seconds needs separate optical timing. Keep the owner present for first-use OS prompts. Stop if any unexpected prompt or device appears.
+Use the same client arguments with `test-without-building` instead of `build-for-testing`. Run `-only-testing:RemoteClientUITests/ScannerTests` with the QR hidden after the owner has handled Camera access. For supervised pairing only, use a separate configuration that discards automatic and manual attachments even on failure. Keep the original generated run file for other cases. Stop if preparation fails. Keep the QR hidden until the phone reports readiness.
+
+```sh
+(
+  set -eu
+  run=$(sh docs/prepare-pairing.sh .local/DerivedData/Build/Products/RemoteClient_iphoneos*.xctestrun)
+  TEST_RUNNER_SUPERVISED_PAIRING=1 xcodebuild test-without-building \
+    -xctestrun "$run" -destination "platform=iOS,id=$PHONE_ID" \
+    -only-testing:RemoteClientUITests/SupervisedPairingTests
+)
+```
+
+The operator must independently time detection, compare both displays, cancel twice and supervise the third approval. A passing UI test alone cannot establish those observations. In Debug builds the Mac displays an upper bound from before QR presentation to receipt of the scanned request. A bound above five seconds needs separate optical timing. Keep the owner present for first-use OS prompts. Stop if any unexpected prompt or device appears.
 
 After pairing, run only `SupervisedRevocationTests/testReconnectThenReject` with `TEST_RUNNER_SUPERVISED_REVOCATION=1` during supervised revocation. Then display a new invitation on the host without scanning it. Use `SupervisedRevocationTests/testRetainedKeyRejected` with `TEST_RUNNER_SUPERVISED_REJECTION=1` and verify the Mac stays unpaired with its listener available. A connection error alone does not prove rejection. Keep phone trust until this check finishes. Only after independently verifying revocation and recording rejection, select `SupervisedRevocationTests/testForgetRevokedMac` with `TEST_RUNNER_SUPERVISED_FORGET_REVOKED=1` to forget the old development pairing before an authorized fresh run.
 

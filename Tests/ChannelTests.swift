@@ -6,7 +6,9 @@ final class ChannelTests: XCTestCase {
     func testAuthenticatedRoundTripAndWrongKey() throws {
         let key = Invitation.randomKey()
         let listening = expectation(description: "listening")
-        let listener = try NWListener(using: Channel.parameters(key: key))
+        let parameters = Channel.parameters(key: key)
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
         var accepted = [Channel]()
         var requests = 0
         listener.stateUpdateHandler = { state in

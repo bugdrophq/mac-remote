@@ -24,7 +24,11 @@ final class ScannerTests: XCTestCase {
 // invitation only after the camera is live, and compares both displays in person.
 final class SupervisedPairingTests: XCTestCase {
     func testThreeInvitations() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["SUPERVISED_PAIRING"] == "1")
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["SUPERVISED_PAIRING"] == "1")
+        guard env["PRIVATE_PAIRING_RUN"] == "1" else {
+            return XCTFail("Prepare the private pairing configuration before scanning.")
+        }
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()

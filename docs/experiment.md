@@ -76,3 +76,8 @@ Prove a fresh local Calculator result and return to Pair. With the code hidden, 
 - The repeat passed on its first run in 58.567 seconds. The phone camera was ready before each fresh invitation. Read each phone verification label via physical XCUITest and the Mac label independently via accessibility. Compared only in memory. The conservative bounds from before presentation through the authenticated invitation request were 0.51, 0.46 and 0.46 seconds. All three matched without moving the phone or typing.
 - Cancelled on the Mac after each of the first two matches. Both times the Mac returned to Pair, the phone returned to Scan and the runner verified absence of Reconnect. Only after the third fresh match did the operator click Allow. The host showed a connected phone with control off. The client confirmed an authenticated exchange. Left this new trust saved. No manual comparison or OS intervention during the repeat.
 - Placement now passes 3/3. The earlier inconclusive scan remains in P2c. Recheck after any desk change. Next, validate saved reconnect across the coordinated view-only builds.
+
+### 2026-12-29 · Phase 0 · Pairing review
+
+- Rechecked PR #2 at 9526efa against 2ecc5f5. The application and test sources matched 484eddf. All six local tests passed and the unsigned Mac build and iOS build for testing passed. The previous three physical matches, cancellations, reconnect and revocation remain the hardware evidence.
+- Review found that a failed supervised run could retain automatic attachments. Use a separate generated pairing configuration with both attachment lifetimes set to discard, and require it before the supervised test opens the camera. The synthetic channel test now binds to loopback. No new physical pairing or permission changes.
