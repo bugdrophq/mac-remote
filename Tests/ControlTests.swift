@@ -94,14 +94,22 @@ final class ControlTests: XCTestCase {
     }
 
     func testToolbarFieldAndItsPresentationLabelCanRequestFocus() {
-        for mode in ClickMode.allCases {
-            for role in [kAXStaticTextRole, kAXTextFieldRole, kAXTextAreaRole, kAXButtonRole, kAXGroupRole] {
-                XCTAssertFalse(DesktopInput.needsFieldFocus(mode: mode, role: role, inToolbar: false, alreadyFocused: false))
-                XCTAssertFalse(DesktopInput.needsFieldFocus(mode: mode, role: role, inToolbar: true, alreadyFocused: true))
-                XCTAssertEqual(DesktopInput.needsFieldFocus(mode: mode, role: role, inToolbar: true, alreadyFocused: false),
-                               mode == .single && [kAXTextFieldRole, kAXStaticTextRole].contains(role))
-            }
+        let hit = AXUIElementCreateApplication(12345), other = AXUIElementCreateApplication(12346)
+        for role in [kAXStaticTextRole, kAXTextFieldRole] {
+            XCTAssertEqual(DesktopInput.fieldRoute(role: role, inToolbar: true, hit: hit, focused: other), .focus)
+            XCTAssertEqual(DesktopInput.fieldRoute(role: role, inToolbar: false, hit: hit, focused: other), .posted)
+            XCTAssertNil(DesktopInput.fieldRoute(role: role, inToolbar: nil, hit: hit, focused: other))
+            XCTAssertNil(DesktopInput.fieldRoute(role: role, inToolbar: true, hit: hit, focused: nil))
+            XCTAssertNil(DesktopInput.fieldRoute(role: role, inToolbar: true, hit: hit, focused: kCFBooleanTrue))
         }
+        for role in [kAXTextFieldRole, kAXTextAreaRole, kAXButtonRole, kAXGroupRole] {
+            XCTAssertEqual(DesktopInput.fieldRoute(role: role, inToolbar: true, hit: hit, focused: hit), .posted)
+        }
+        XCTAssertTrue(DesktopInput.matchesPresentation(kAXStaticTextRole, hit: hit, field: other))
+        XCTAssertTrue(DesktopInput.matchesPresentation(kAXTextFieldRole, hit: hit, field: hit))
+        XCTAssertFalse(DesktopInput.matchesPresentation(kAXTextFieldRole, hit: hit, field: other))
+        XCTAssertFalse(DesktopInput.matchesPresentation(kAXButtonRole, hit: hit, field: other))
+        XCTAssertFalse(DesktopInput.matchesPresentation(nil, hit: hit, field: hit))
     }
 
     func testNativeAddressRequiresKnownIdentifierAndExplicitSubroleResult() {

@@ -337,18 +337,6 @@ final class DesktopInput: InputSink {
         return result
     }
 
-    static func ancestor(_ hit: AXUIElement, role: String) -> AXUIElement? {
-        var item = hit
-        for _ in 0..<12 {
-            guard let name = attribute(item, kAXRoleAttribute as CFString) as? String else { return nil }
-            if name == role { return item }
-            guard name != kAXWindowRole, let parent = attribute(item, kAXParentAttribute as CFString),
-                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
-            item = parent as! AXUIElement
-        }
-        return nil
-    }
-
     static func focused(_ ax: AXUIElement) -> AXUIElement? {
         guard let value = attribute(ax, kAXFocusedWindowAttribute as CFString),
               CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
@@ -1187,9 +1175,32 @@ final class DesktopInput: InputSink {
     // address field. Bind only the one overlapping field in the same group.
     static let addressID = "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
 
-    static func needsFieldFocus(mode: ClickMode, role: String, inToolbar: @autoclosure () -> Bool,
-                                alreadyFocused: @autoclosure () -> Bool) -> Bool {
-        mode == .single && [kAXStaticTextRole, kAXTextFieldRole].contains(role) && inToolbar() && !alreadyFocused()
+    // A failed AX lookup cannot authorize either a positional click or a
+    // focus change. Stop at web content, never search it for native fields.
+    private func inToolbar(_ hit: AXUIElement) -> Bool? {
+        var item = hit
+        for _ in 0..<12 {
+            guard let role = Self.attribute(item, kAXRoleAttribute as CFString) as? String else { return nil }
+            if role == kAXToolbarRole { return true }
+            if role == "AXWebArea" || CFEqual(item, front) { return false }
+            guard let parent = Self.attribute(item, kAXParentAttribute as CFString),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            item = parent as! AXUIElement
+        }
+        return nil
+    }
+
+    static func fieldRoute(role: String, inToolbar: @autoclosure () -> Bool?,
+                           hit: AXUIElement, focused: @autoclosure () -> CFTypeRef?) -> Delivery? {
+        guard role == kAXStaticTextRole || role == kAXTextFieldRole else { return .posted }
+        guard let toolbar = inToolbar() else { return nil }
+        guard toolbar else { return .posted }
+        guard let current = focused(), CFGetTypeID(current) == AXUIElementGetTypeID() else { return nil }
+        return role == kAXTextFieldRole && CFEqual(hit, current) ? .posted : .focus
+    }
+
+    static func matchesPresentation(_ role: String?, hit: AXUIElement, field: AXUIElement) -> Bool {
+        role == kAXStaticTextRole || (role == kAXTextFieldRole && CFEqual(hit, field))
     }
 
     static func sameField(_ hit: AXUIElement, _ candidate: CFTypeRef?) -> Bool {
@@ -1254,7 +1265,9 @@ final class DesktopInput: InputSink {
               children.count <= 16, let index = Self.uniqueCover(children.map(Self.windowFrame), at: point)
         else { return nil }
         let field = children[index]
-        guard nativeAddress(field), Self.sameField(group, toolbarGroup(field)) else { return nil }
+        guard Self.matchesPresentation(Self.attribute(hit, kAXRoleAttribute as CFString) as? String,
+                                       hit: hit, field: field),
+              nativeAddress(field), Self.sameField(group, toolbarGroup(field)) else { return nil }
         return field
     }
 
@@ -1283,11 +1296,12 @@ final class DesktopInput: InputSink {
                        before deadline: ContinuousClock.Instant) -> Bool {
         let right = mode == .secondary
         guard let number = foreground?.window ?? window else { return false }
-        guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
-        if nativeSafari, Self.needsFieldFocus(mode: mode, role: role,
-                                inToolbar: Self.ancestor(hit, role: kAXToolbarRole) != nil,
-                                alreadyFocused: Self.sameField(hit, Self.attribute(ax, kAXFocusedUIElementAttribute as CFString))) {
-            return focusField(hit, at: point, before: deadline)
+        if nativeSafari, mode == .single {
+            guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String,
+                  let route = Self.fieldRoute(role: role, inToolbar: inToolbar(hit), hit: hit,
+                                              focused: Self.attribute(ax, kAXFocusedUIElementAttribute as CFString))
+            else { return refuse(.unsafeElement) }
+            if route == .focus { return focusField(hit, at: point, before: deadline) }
         }
         let frame = foreground?.frame ?? bounds
         for count in 1...mode.count {
