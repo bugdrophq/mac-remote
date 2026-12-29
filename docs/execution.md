@@ -126,13 +126,13 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B9 · Integrated everyday use
 
-Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes.
+Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes. The one-Space rehearsal at 735b518 used the same ordinary host and client as the saved-edit pass. It started at the open local article, scrolled, followed a link, moved the editor 100 points left and returned to a working browser link. Opening the page and changing Spaces during this route remain unverified. Full runs are at 0/3.
 
 - [ ] Open the browser, navigate to a local page, scroll and follow a link.
-- [ ] Switch to TextEdit, enter a fresh sentence and correct it.
-- [ ] Compute an independent result in Calculator, return to the editor and insert the result exactly once.
+- [x] Switch to TextEdit, enter a fresh sentence and correct it.
+- [x] Compute an independent result in Calculator, return to the editor and insert the result exactly once.
 - [ ] Move the scratch window, change Spaces, return to the browser and verify the next action works.
-- [ ] Disconnect and reconnect with no inherited view or control. End paired with sharing off. Record every intervention.
+- [x] Disconnect and reconnect with no inherited view or control. End paired with sharing off. Record every intervention.
 
 ### C · Fix and verify
 
