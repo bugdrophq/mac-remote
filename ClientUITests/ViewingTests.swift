@@ -542,11 +542,8 @@ final class ViewingTests: XCTestCase {
             XCTAssertFalse(app.buttons["Keyboard"].exists)
             app.buttons["Done"].tap()
             try inspectCenter("Desktop enlarged")
-            // Keep each inward stroke small enough to inspect the landmark
-            // between gestures. Never use a prior grid to tap after a pinch.
-            surface.pinch(withScale: 0.5, velocity: -0.6)
-            try inspectCenter("Desktop intermediate")
-            surface.pinch(withScale: 0.5, velocity: -0.6)
+            // Repeat the original fast inward pinch across the overlay.
+            surface.pinch(withScale: 0.25, velocity: -1)
             try inspectCenter("Desktop pinched out")
             enlargeDesktop()
             try inspectCenter("Desktop enlarged again")
