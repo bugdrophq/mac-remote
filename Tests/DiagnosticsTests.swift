@@ -59,6 +59,26 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(report.split(separator: "\n").count, 3)
     }
 
+    func testPartialDoubleClickRetainsAttemptWithoutCreditingSuccess() {
+        let stream = UUID()
+        let sink = RecordingInput()
+        let session = ControlSession(stream: stream, sink: sink)
+        let packet = ControlPacket(stream: stream, grant: session.id, sequence: 1, sent: .now,
+                                   action: .modifiedClick(.zero, .double))
+        sink.delivery = .posted
+        sink.rejectNext = .appLookup
+        let handled = session.receive(packet)
+        XCTAssertFalse(handled)
+        let history = ControlHistory()
+        history.begin(.display, switching: false)
+        history.action(packet.action, sequence: 1, delivery: session.delivery, handled: handled)
+        history.finish(ControlNotice(label: 1, reason: .target), origin: .packet, handled: session.sequence)
+        XCTAssertTrue(history.report.contains("attempted=posted"))
+        XCTAssertTrue(history.report.contains("handled=0"))
+        XCTAssertFalse(session.receive(packet))
+        XCTAssertNil(session.delivery)
+    }
+
     func testBoundedMotionAndLifecycleDoNotReplaceIncidents() {
         let history = ControlHistory()
         for label: UInt64 in 1...3 {

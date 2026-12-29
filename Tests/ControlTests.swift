@@ -8,6 +8,7 @@ final class RecordingInput: InputSink {
     var movedWindow: DesktopInput.Foreground?
     var available = true
     var failure: InputFailure?
+    var delivery: Delivery?
     var rejectNext: InputFailure?
     var actions: [RemoteAction] = []
     var releases = 0

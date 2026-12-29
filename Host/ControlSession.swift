@@ -21,6 +21,7 @@ protocol InputSink: AnyObject {
     var inputMode: InputMode { get }
     var available: Bool { get }
     var failure: InputFailure? { get }
+    var delivery: Delivery? { get }
     var interrupted: Bool { get }
     var movedWindow: DesktopInput.Foreground? { get }
     func perform(_ action: RemoteAction, before: ContinuousClock.Instant) -> Bool
@@ -44,7 +45,7 @@ final class ControlSession {
     }
 
     var interrupted: Bool { sink.interrupted }
-    var delivery: Delivery? { (sink as? DesktopInput)?.delivery }
+    private(set) var delivery: Delivery?
     var movedWindow: DesktopInput.Foreground? { sink.movedWindow }
 
     private(set) var rejection: InputFailure?
@@ -66,6 +67,7 @@ final class ControlSession {
     }
 
     func receive(_ packet: ControlPacket, now: Date = Date(), videoDeadline: ContinuousClock.Instant? = nil) -> Bool {
+        delivery = nil
         let age = now.timeIntervalSince(packet.sent)
         guard (-0.5...1.0).contains(age) else { return reject(age < -0.5 ? .clockAhead : .late) }
         let actionDeadline = ContinuousClock.now.advanced(by: .seconds(min(0.5, 1 - age)))
@@ -75,7 +77,10 @@ final class ControlSession {
         guard packet.sequence == sequence + 1 else { return reject(.outOfOrder) }
         guard packet.action.valid(dragging: lastDrag != nil) else { return reject(.invalidAction) }
         guard sink.inputMode.permits(packet.action) else { return reject(.unsupported) }
-        guard sink.perform(packet.action, before: deadline) else { return reject(sink.failure ?? .delivery) }
+        let handled = sink.perform(packet.action, before: deadline)
+        // A multi-click can stop after the first pair of native events.
+        delivery = sink.delivery
+        guard handled else { return reject(sink.failure ?? .delivery) }
         sequence = packet.sequence
         switch packet.action {
         case .begin, .move: lastDrag = .now

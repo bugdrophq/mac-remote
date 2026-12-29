@@ -265,7 +265,7 @@ final class HostModel: ObservableObject {
                 let accepted = control.receive(packet, now: now, videoDeadline: self.receiptDeadline)
                 #if DEBUG
                 self.history.action(packet.action, sequence: packet.sequence, age: now.timeIntervalSince(packet.sent),
-                                    delivery: accepted ? control.delivery : nil)
+                                    delivery: control.delivery, handled: accepted)
                 #endif
                 guard accepted else {
                     #if DEBUG && LOCAL_CALCULATOR_SETUP

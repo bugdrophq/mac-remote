@@ -146,7 +146,8 @@ final class ControlHistory {
         append("grant \(scope?.rawValue ?? "unknown") switch=\(switching)")
     }
 
-    func action(_ action: RemoteAction, sequence: UInt64, age: TimeInterval? = nil, delivery: Delivery? = nil) {
+    func action(_ action: RemoteAction, sequence: UInt64, age: TimeInterval? = nil,
+                delivery: Delivery? = nil, handled: Bool = true) {
         count += 1
         let kind: String
         switch action {
@@ -164,7 +165,7 @@ final class ControlHistory {
         if start != nil { events.removeLast() }
         let span = start.map { "\($0)-" } ?? ""
         let delay = age.map { $0 < -0.5 ? " ahead" : $0 > 1 ? " late" : " timely" } ?? ""
-        let method = delivery.map { " " + $0.rawValue } ?? ""
+        let method = delivery.map { (handled ? " " : " attempted=") + $0.rawValue } ?? ""
         append("\(kind)#\(span)\(sequence)\(delay)\(method)")
         if motion { lastMotion = (kind, start ?? sequence) }
     }
