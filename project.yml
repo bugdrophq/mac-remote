@@ -16,7 +16,7 @@ targets:
   RemoteHost:
     type: application
     platform: macOS
-    sources: [Host, Shared]
+    sources: [Host, Shared, docs/trial.html]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bugdrophq.macremote.host
@@ -40,7 +40,7 @@ targets:
   RemoteClientUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [ClientUITests, Tests/CalculatorPixels.swift]
+    sources: [ClientUITests, Tests/CalculatorPixels.swift, Tests/ReadingPixels.swift]
     dependencies:
       - target: RemoteClient
     settings:

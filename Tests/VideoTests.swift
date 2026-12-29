@@ -44,6 +44,21 @@ final class VideoTests: XCTestCase {
         await fulfillment(of: [done], timeout: 3)
     }
 
+    #if DEBUG
+    func testLocalCalculatorSetupRequiresOneVisibleWindowForOwner() {
+        let window: [String: Any] = [kCGWindowOwnerPID as String: pid_t(17),
+            kCGWindowBounds as String: CGRect(x: 0, y: 0, width: 230, height: 408).dictionaryRepresentation,
+            kCGWindowLayer as String: 0, kCGWindowIsOnscreen as String: true]
+        var hidden = window
+        hidden[kCGWindowIsOnscreen as String] = false
+        XCTAssertTrue(DesktopInput.singleCalculatorWindow([hidden, window], owner: 17))
+        XCTAssertFalse(DesktopInput.singleCalculatorWindow([window], owner: 18))
+        XCTAssertFalse(DesktopInput.singleCalculatorWindow([hidden], owner: 17))
+        XCTAssertFalse(DesktopInput.singleCalculatorWindow([window, window], owner: 17))
+        XCTAssertFalse(DesktopInput.singleCalculatorWindow([], owner: 17))
+    }
+    #endif
+
     func testCalculatorContentWindowOnly() {
         let main = CGSize(width: 230, height: 408)
         let helper = CGSize(width: 66, height: 20)

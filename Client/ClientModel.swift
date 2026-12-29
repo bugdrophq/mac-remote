@@ -13,6 +13,16 @@ final class ClientModel: ObservableObject {
     @Published private(set) var video: AVSampleBufferDisplayLayer?
     @Published private(set) var hasPicture = false
     @Published private(set) var target: CaptureTarget?
+    @Published private(set) var contentSize: CGSize = .zero
+    @Published private(set) var grant: UUID?
+    private var sent: UInt64 = 0
+    #if DEBUG
+    @Published private(set) var applied: UInt64 = 0
+    #else
+    private var applied: UInt64 = 0
+    #endif
+    private var dragging = false
+    private var active = true
     private var streamID: UUID?
     private var waitingSince: ContinuousClock.Instant?
     private var heartbeat: Timer?
@@ -37,6 +47,15 @@ final class ClientModel: ObservableObject {
         } catch { state = .error("Couldn’t read pairing from Keychain.") }
     }
 
+    func resume() { active = true }
+
+    func suspend(background: Bool) {
+        active = false
+        // Cancel active viewing immediately on interruptions such as app
+        // switching. Leave first-use prompts alone while pairing.
+        if background || state == .connected || (state == .connecting && trust != nil) { restore() }
+    }
+
     func scan() {
         guard state == .unpaired else { return }
         state = .scanning
@@ -51,12 +70,12 @@ final class ClientModel: ObservableObject {
         connect(address: invite.address, key: invite.secret, invitation: invite)
     }
 
-    func reconnect(windowOnly: Bool = false) {
-        guard let trust else { return }
-        connect(address: trust.address, key: trust.key, invitation: nil, windowOnly: windowOnly)
+    func reconnect(only: CaptureTarget? = nil) {
+        guard active, let trust else { return }
+        connect(address: trust.address, key: trust.key, invitation: nil, only: only)
     }
 
-    private func connect(address: String, key: Data, invitation: Invitation?, windowOnly: Bool = false) {
+    private func connect(address: String, key: Data, invitation: Invitation?, only: CaptureTarget? = nil) {
         disconnect()
         guard network.links().contains(where: { $0.contains(address) }) else {
             state = .error("Join the same Wi-Fi network as the Mac.")
@@ -67,12 +86,18 @@ final class ClientModel: ObservableObject {
         state = .connecting
         peer = channel
         channel.onReady = { [weak channel] in
-            channel?.send(invitation == nil ? .reconnect(windowOnly: windowOnly) : .request)
+            channel?.send(invitation == nil ? .reconnectScoped(only: only) : .request)
         }
         channel.onVideo = { [weak self, weak channel] data in
-            guard let self, let channel, self.peer === channel, self.state == .connected,
+            guard let self, self.active, let channel, self.peer === channel, self.state == .connected,
                   let video = self.video, let id = self.streamID, self.waitingSince == nil,
                   let sample = try? H264.unpack(data) else { channel?.close(); return }
+            guard let format = sample.formatDescription else { channel.close(); return }
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+            let size = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
+            guard size.width > 0, size.height > 0,
+                  self.contentSize == .zero || self.contentSize == size else { channel.close(); return }
+            if self.contentSize != size { self.contentSize = size }
             let renderer = video.sampleBufferRenderer
             self.waitingSince = .now
             let enqueue = { [weak self, weak channel, weak video] in
@@ -105,18 +130,29 @@ final class ClientModel: ObservableObject {
             case (.connecting, .authenticated) where self.trust != nil:
                 channel.send(.ping)
             case (.connecting, .pong) where self.trust != nil:
+                guard self.active else { self.restore(); return }
                 self.timeout?.cancel()
                 self.state = .connected
                 self.beginHeartbeat(channel)
             case (.connected, .pong):
                 self.lastResponse = .now
             case (.connected, .viewing(let target, let id)) where self.video == nil:
-                guard !windowOnly || target == .calculator else { channel.close(); return }
+                guard self.active, only == nil || target == only else { channel.close(); return }
                 self.target = target
                 self.streamID = id
                 let video = AVSampleBufferDisplayLayer()
                 video.videoGravity = .resizeAspect
                 self.video = video
+            case (.connected, .control(let id, let grant)) where id == self.streamID:
+                guard self.active else { self.restore(); return }
+                self.grant = grant
+                self.sent = 0
+                self.applied = 0
+                self.dragging = false
+            case (.connected, .applied(let id, let count)):
+                guard id == self.grant else { return }
+                guard count == self.applied + 1, count <= self.sent else { channel.close(); return }
+                self.applied = count
             case (.connected, .stopped):
                 self.clearVideo()
             case (_, .denied) where invitation != nil && self.state != .connected:
@@ -159,18 +195,52 @@ final class ClientModel: ObservableObject {
                 guard renderer.status != .failed, !renderer.requiresFlushToResumeDecoding,
                       (self.waitingSince?.duration(to: .now) ?? .zero) < .seconds(5)
                 else { channel.close(); return }
+                let wasLive = self.hasPicture
                 if #available(iOS 17.4, macOS 14.4, *) {
                     self.hasPicture = video.isReadyForDisplay
                 } else {
                     self.hasPicture = renderer.status == .rendering
                 }
+                if !wasLive, self.hasPicture, let id = self.streamID { channel.send(.displayed(id)) }
+                if wasLive && !self.hasPicture { channel.close(); return }
             }
             if self.lastResponse.duration(to: .now) > .seconds(5) { channel.close() }
             else { channel.send(.ping) }
         }
     }
 
+    // UIKit may finish a gesture before SwiftUI observes a replacement grant.
+    var inputHandler: (RemoteAction) -> Bool {
+        { [weak self, grant] action in
+            guard let self, let grant, self.grant == grant else { return false }
+            return self.send(action)
+        }
+    }
+
+    @discardableResult
+    func send(_ action: RemoteAction) -> Bool {
+        guard active, state == .connected, hasPicture, let streamID, let grant, let peer,
+              action.valid(dragging: dragging) else { return false }
+        guard sent - applied < (action.finishesDrag ? 9 : 8) else {
+            switch action {
+            case .move, .scroll: return false
+            default: peer.close(); return false
+            }
+        }
+        sent += 1
+        switch action {
+        case .begin: dragging = true
+        case .end, .drop: dragging = false
+        default: break
+        }
+        peer.send(.input(ControlPacket(stream: streamID, grant: grant, sequence: sent, sent: Date(), action: action)))
+        return true
+    }
+
     private func clearVideo() {
+        contentSize = .zero
+        grant = nil
+        dragging = false
         target = nil
         streamID = nil
         waitingSince = nil

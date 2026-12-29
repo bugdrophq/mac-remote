@@ -6,7 +6,7 @@ The goal is to walk into another room, open the iPhone app, reconnect to an awak
 
 **Start with one Mac, one iPhone, one repository and one Codex session.** The Mac runs Codex, Xcode and the menu bar host. The reference client is a physical iPhone 11. Confirm its local name and model before use. USB supplies power and connects Xcode. The product uses Wi-Fi on the phone and Wi-Fi or Ethernet on the Mac. Use the existing Mac login and built-in apps for testing.
 
-This is a plan. The target Mac, camera positioning, physical UI tests and product have yet to be verified together. Counts and thresholds below are proposed starting points.
+Use the [phase checklist](execution.md) to resume work and the [experiment log](experiment.md) for observed results. The setup guidance and proposed thresholds below are the original baseline.
 
 ## 1. Set up the desk
 

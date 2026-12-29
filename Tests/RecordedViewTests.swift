@@ -1,10 +1,31 @@
 import AVFoundation
+import CoreImage
 import Vision
 import XCTest
 
 // Independent evidence from the physical runner's recording. Does not replace
 // the live XCTest. Use only a private export of a Calculator-only run.
 final class RecordedViewTests: XCTestCase {
+    func testFreshArticleLabelRejectsMissingOrMovedLink() throws {
+        let surface = CGRect(x: 0, y: 115, width: 896, height: 214)
+        let context = CIContext()
+        func link(_ image: CIImage, _ y: Double) throws -> CGPoint? {
+            try ReadingPixels.link(in: image, context: context, screen: CGSize(width: 896, height: 414),
+                                    surface: surface, near: CGPoint(x: 348, y: y))
+        }
+        let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1792, height: 828))
+        XCTAssertNil(try link(black, 303))
+        if let files = ProcessInfo.processInfo.environment["READING_FRAMES"]?.split(separator: ":") {
+            // Two private pairs six seconds apart, then the departure page.
+            XCTAssertEqual(files.count, 5)
+            for (name, y) in zip(files, [313.0, 313, 303, 303, 0]) {
+                let image = try XCTUnwrap(CIImage(contentsOf: URL(fileURLWithPath: String(name))))
+                if y > 0 { XCTAssertNotNil(try link(image, y)) }
+                XCTAssertNil(try link(image, y > 0 ? y - 6 : 303))
+            }
+        }
+    }
+
     func testBlackScreenshotNeverQualifiesAsCalculator() throws {
         let bitmap = try XCTUnwrap(CGContext(data: nil, width: 1792, height: 828, bitsPerComponent: 8,
             bytesPerRow: 1792, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
@@ -13,6 +34,21 @@ final class RecordedViewTests: XCTestCase {
         XCTAssertEqual(frame.litPercent, 0)
         XCTAssertFalse(frame.keypad)
         XCTAssertTrue(frame.answers.isEmpty)
+    }
+
+    func testVisualGridRequiresConsistentKeysInBothRotations() throws {
+        let keys = [7: CGPoint(x: 0.455, y: 0.54), 9: CGPoint(x: 0.515, y: 0.54),
+                    5: CGPoint(x: 0.485, y: 0.605), 6: CGPoint(x: 0.515, y: 0.605)]
+        let grid = try XCTUnwrap(CalculatorPixels.Grid.locate(keys))
+        XCTAssertEqual(grid.origin, keys[7])
+        let rotated = keys.mapValues { CGPoint(x: 1 - $0.x, y: 1 - $0.y) }
+        let recovered = try XCTUnwrap(CalculatorPixels.Grid.locate(rotated))
+        XCTAssertEqual(recovered.origin.x, grid.origin.x, accuracy: 0.0001)
+        XCTAssertEqual(recovered.origin.y, grid.origin.y, accuracy: 0.0001)
+        var ambiguous = keys
+        ambiguous[8] = CGPoint(x: 0.6, y: 0.5)
+        XCTAssertNil(CalculatorPixels.Grid.locate(ambiguous))
+        XCTAssertNil(CalculatorPixels.Grid.locate([7: keys[7]!, 9: keys[9]!]))
     }
 
     private struct Reading {
