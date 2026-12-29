@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A in progress.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. Complete the independent review before publishing Phase A.
+**Phase A verified.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. Next verify the Safari address field on the ordinary desktop and continue through B and C.
 
 ## Active plan
 
@@ -34,7 +34,7 @@ Keep generated test files, directory inventories, clipboard contents and raw evi
 - [x] **A5 Operate.** Share only the approved scope from the Mac. A phone tap in view only must leave Calculator unchanged. Use the separate desktop grant, calculate a fresh result through the phone and verify both screens.
 - [x] **A6 Reports.** After Stop, capture both reports. Check the same grant and counts, including an incident and its triggering gesture where available. Cover a closed report, an open scrolled report, no report and a mismatched report. Preserve evidence before clearing. Verify a mismatched report survives and the intended clear removes the report on each device.
 - [x] **A7 Reset.** Operate Disconnect and Reconnect through the phone UI. Verify no inherited picture or input. Leave paired, sharing and control off. Repeat setup without owner taps, status messages or report transcription.
-- [ ] **A8 Review.** Rehearse a deliberate UI test failure in the disposable workflow and independently verify that the host ends sharing and releases control. Independently review setup, report handling and safeguards. Prove runner exit leaves a usable phone for handoff, or fix that step before D. Restore the verified builds with sharing off if consent or targeting fails.
+- [x] **A8 Review.** Rehearse a deliberate UI test failure in the disposable workflow and independently verify that the host ends sharing and releases control. Independently review setup, report handling and safeguards. Prove runner exit leaves a usable phone for handoff, or fix that step before D. Restore the verified builds with sharing off if consent or targeting fails.
 
 #### Disposable files and assets
 
