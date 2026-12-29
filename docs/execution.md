@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. A physical Safari address-field tap passed on the ordinary desktop. The reading route also passed, including reverse scrolling and the local link. The ordinary desktop TextEdit correction, Undo, Redo and two-line keyboard check passed. Selection, clipboard, continuity and the remaining B and C checks are open.
+**Phase A verified.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. A physical Safari address-field tap passed on the ordinary desktop. The reading route also passed, including reverse scrolling and the local link. The ordinary desktop TextEdit correction, Undo, Redo and two-line keyboard check passed. Word and partial-span selection, replacement, Undo and Redo passed on both screens. Clipboard, saved edit continuity and the remaining B and C checks are open.
 
 ## Active plan
 
@@ -66,7 +66,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 - [x] **Text.** In scratch TextEdit enter a fresh sentence with numbers, punctuation and Unicode. Compare the exact result after correcting a typo.
 - [x] **Keys.** Insert a line break and tab. Move the caret with arrows and delete one character. Check the surrounding text remains intact.
-- [ ] **Selection.** Select a word, then a longer span. Replace only the selection. Undo and redo with the expected text after each. Select All, replacement, Undo and Redo passed in the keyboard test. Double-click word replacement, Undo and Redo also passed. The partial-span drag failed on both screens.
+- [x] **Selection.** Select a word, then a longer span. Replace only the selection. Undo and redo with the expected text after each. Select All, double-click word selection and dragging across two interior words passed, including the unchanged surrounding text.
 - [ ] **Clipboard.** From the phone, copy a unique synthetic selection in scratch TextEdit and paste it once. Cut and paste a second selection. Verify source and destination on both screens. Use only the Mac clipboard. Never read or log prior contents. Record only the change count before each copy or cut. Require a new count and an exact match to the expected synthetic selection. Verify the count remains stable through comparison and immediately before paste or cleanup. If it changes unexpectedly, skip the paste and leave the clipboard untouched. During cleanup, clear only the last verified test value if still current and verify removal.
 - [ ] **Continuity.** Switch away and back. Confirm the saved edit survives. Leave a draft unsent and switch or disconnect. Check neither window receives it. The unsent draft was discarded across suspension and reconnect. Saved edit continuity across windows remains open.
 
