@@ -1387,6 +1387,14 @@ final class DesktopInput: InputSink {
         let identifier: String
         let frame: CGRect
 
+        // A toolbar action can navigate before Safari replies. Give that
+        // single press more than the lookup budget, never a second press.
+        static func replyTimeout(remaining: Duration) -> Float? {
+            guard remaining >= .milliseconds(1) else { return nil }
+            let ms = min(remaining, .milliseconds(300)) / .milliseconds(1)
+            return Float(ms.rounded(.down)) / 1000
+        }
+
         init?(hit: AXUIElement, path: [AXUIElement], identifier: String?, enabled: Bool?,
               actions: [String]?, frame: CGRect?, point: CGPoint) {
             guard !path.isEmpty, let identifier, !identifier.isEmpty, enabled == true,
@@ -1418,9 +1426,13 @@ final class DesktopInput: InputSink {
               toolbarButton(current, path: ancestry, at: point) == initial
         else { return refuse(failure ?? .buttonSetup) }
         guard available, entireDesktop else { return false }
+        guard let timeout = ToolbarButton.replyTimeout(remaining: ContinuousClock.now.duration(to: deadline))
+        else { return refuse(.deadline) }
+        guard AXUIElementSetMessagingTimeout(hit, timeout) == .success else { return refuse(.buttonSetup) }
         guard ContinuousClock.now < deadline else { return refuse(.deadline) }
         delivery = .press
-        return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success || refuse(.buttonPress)
+        let reply = AXUIElementPerformAction(hit, kAXPressAction as CFString)
+        return reply == .success || refuse(reply == .cannotComplete ? .buttonUnconfirmed : .buttonPress)
     }
 
     static func fieldRoute(role: String, inToolbar: @autoclosure () -> Bool?,

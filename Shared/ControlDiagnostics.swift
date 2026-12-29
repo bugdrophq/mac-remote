@@ -8,7 +8,7 @@ enum InputFailure: String {
     case dragAnchor, dragDestination, windowWrite, windowSettle
     case outsideBounds, noWindow, otherWindow, windowLookup, windowMismatch
     case appLookup, elementWindow, unsafeElement, systemLookup, ownerMismatch, elementMismatch
-    case deadline, outsideEditor, outsideArticle, unsupported, notButton, buttonSetup, buttonPress
+    case deadline, outsideEditor, outsideArticle, unsupported, notButton, buttonSetup, buttonPress, buttonUnconfirmed
 }
 
 enum ControlReason: String, Codable {

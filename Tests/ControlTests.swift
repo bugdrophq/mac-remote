@@ -118,6 +118,15 @@ final class ControlTests: XCTestCase {
         XCTAssertNil(candidate(button, frameX: 605))
     }
 
+    func testToolbarReplyBudgetExpiresAndStaysBounded() {
+        let timeout = DesktopInput.ToolbarButton.replyTimeout(remaining:)
+        XCTAssertNil(timeout(.milliseconds(-1)))
+        XCTAssertNil(timeout(.microseconds(999)))
+        XCTAssertEqual(timeout(.milliseconds(1)), 0.001)
+        XCTAssertEqual(timeout(.microseconds(145_999)), 0.145)
+        XCTAssertEqual(timeout(.seconds(1)), 0.3)
+    }
+
     func testToolbarContainersCannotFallbackToAPositionalClick() {
         XCTAssertTrue(DesktopInput.ambiguousToolbarContainer(kAXToolbarRole, inToolbar: false))
         for role in [kAXGroupRole, kAXRadioGroupRole, "AXSegmentedControl"] {
