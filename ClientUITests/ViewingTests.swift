@@ -1302,6 +1302,84 @@ private extension XCTestCase {
 // Opt in only with the bundled trial open in its own browser window. The
 // operator checks the visible page independently before ending each stage.
 final class ReadingTests: XCTestCase {
+    // The operator verifies the isolated Safari window and address field on
+    // the Mac before the grant, then independently checks focus after the tap.
+    func testLocalAddressField() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CHECK_ADDRESS"] == "1")
+        let y = try XCTUnwrap(Int(env["ADDRESS_Y"] ?? ""))
+        guard (48...86).contains(y) else { return XCTFail("Recheck the centered Safari toolbar") }
+        let app = XCUIApplication()
+        launchForMeasurement(app)
+        let live = app.staticTexts["liveView"], surface = app.otherElements["streamSurface"]
+        let control = app.staticTexts["Control on"], off = app.staticTexts["viewOff"]
+        let reconnect = app.buttons["Reconnect"]
+        func foreground() {
+            XCTAssertEqual(app.state, .runningForeground)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+        }
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
+        foreground()
+        if app.frame.width < app.frame.height { XCUIDevice.shared.orientation = .landscapeLeft }
+        foreground()
+        reconnect.tap()
+        XCTAssertTrue(off.waitForExistence(timeout: 10))
+        XCTAssertTrue(live.waitForExistence(timeout: 60))
+        let screen = app.frame
+        let orientation = XCUIDevice.shared.orientation
+        func check() {
+            foreground()
+            XCTAssertEqual(app.frame, screen)
+            XCTAssertEqual(orientation, XCUIDevice.shared.orientation)
+            XCTAssertEqual(live.label, "Live · Main display")
+            XCTAssertEqual(surface.frame, screen)
+        }
+        check()
+        XCTAssertFalse(control.exists)
+        XCTAssertGreaterThan(screen.width / screen.height, 16.0 / 9.0)
+        let title = "The morning ferry"
+        let initial = try verifyText(title, app: app, surface: surface, check: check)
+        print("Local article confirmed. Verify the Safari field on the Mac before desktop approval.")
+        XCTAssertTrue(control.waitForExistence(timeout: 75))
+        check()
+        XCTAssertTrue(app.staticTexts["desktopControl"].exists)
+        let before = try XCTUnwrap(live.value as? String)
+        XCTAssertTrue(before.hasPrefix("Sent 0 · "))
+        let fresh = try verifyText(title, app: app, surface: surface, check: check)
+        XCTAssertLessThan(hypot(initial.x - fresh.x, initial.y - fresh.y), 3)
+        check()
+        XCTAssertTrue(live.value as? String == before && control.exists)
+        // At fit in landscape the centered 1920 x 1080 display fills the height.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: CGFloat(y) / 1080)).tap()
+        let ack = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Acknowledged 1"),
+                                            object: control)
+        let handled = XCTWaiter.wait(for: [ack], timeout: 4) == .completed
+        foreground()
+        var keyboard = false
+        if handled && control.exists && app.staticTexts["desktopControl"].exists &&
+            !app.staticTexts["outsideTap"].exists &&
+            live.value as? String == before.replacingOccurrences(of: "Sent 0", with: "Sent 1") {
+            check()
+            app.openControls()
+            keyboard = app.buttons["Keyboard"].exists && app.buttons["Keyboard"].isHittable
+            app.buttons["Done"].tap()
+        }
+        let continued = control.exists && app.staticTexts["desktopControl"].exists
+        print("Address tap complete. Keyboard available: \(keyboard). Control retained: \(continued). Check focus and Stop.")
+        // Preserve a refusal for comparison even when the grant was lost.
+        XCTAssertTrue(off.waitForExistence(timeout: 45))
+        foreground()
+        XCTAssertFalse(control.exists || live.exists || surface.exists)
+        app.buttons["Disconnect"].tap()
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+        if app.buttons["Control report"].exists {
+            app.buttons["Control report"].tap()
+            try archivePhoneReport(app)
+            app.buttons["Done"].tap()
+        }
+        XCTAssertTrue(handled && keyboard && continued)
+    }
+
     func testScrollAndLink() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["READING_ONLY"] == "1")
         try scrollAndLink(display: false)
