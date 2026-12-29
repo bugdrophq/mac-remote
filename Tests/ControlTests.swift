@@ -93,14 +93,24 @@ final class ControlTests: XCTestCase {
         }
     }
 
-    func testOnlyFirstSingleClickOnTextFieldRequestsFocus() {
+    func testOnlyFirstSingleClickOnToolbarTextFieldRequestsFocus() {
         for mode in ClickMode.allCases {
             for role in [kAXTextFieldRole, kAXTextAreaRole, kAXButtonRole, kAXGroupRole] {
-                XCTAssertFalse(DesktopInput.needsFieldFocus(mode: mode, role: role, alreadyFocused: true))
-                XCTAssertEqual(DesktopInput.needsFieldFocus(mode: mode, role: role, alreadyFocused: false),
+                XCTAssertFalse(DesktopInput.needsFieldFocus(mode: mode, role: role, inToolbar: false, alreadyFocused: false))
+                XCTAssertFalse(DesktopInput.needsFieldFocus(mode: mode, role: role, inToolbar: true, alreadyFocused: true))
+                XCTAssertEqual(DesktopInput.needsFieldFocus(mode: mode, role: role, inToolbar: true, alreadyFocused: false),
                                mode == .single && role == kAXTextFieldRole)
             }
         }
+    }
+
+    func testFieldIdentityRejectsUnavailableOrChangedHitAndFocus() {
+        // Opaque handles only. Do not query any live application.
+        let field = AXUIElementCreateApplication(12345)
+        XCTAssertTrue(DesktopInput.sameField(field, field))
+        XCTAssertFalse(DesktopInput.sameField(field, nil))
+        XCTAssertFalse(DesktopInput.sameField(field, kCFBooleanTrue))
+        XCTAssertFalse(DesktopInput.sameField(field, AXUIElementCreateApplication(12346)))
     }
 
     func testClickCarriesWindowRelativePositionAndCount() throws {

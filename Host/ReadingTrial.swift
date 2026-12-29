@@ -92,18 +92,6 @@ extension DesktopInput {
             return [base, base + "#start", base + "#arrival"].contains(url.absoluteString)
         }
 
-        private static func ancestor(_ hit: AXUIElement, role: String) -> AXUIElement? {
-            var item = hit
-            for _ in 0..<12 {
-                guard let name = attribute(item, kAXRoleAttribute as CFString) as? String else { return nil }
-                if name == role { return item }
-                guard name != kAXWindowRole, let parent = attribute(item, kAXParentAttribute as CFString),
-                      CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
-                item = parent as! AXUIElement
-            }
-            return nil
-        }
-
         private static func area(_ ax: AXUIElement, bounds: CGRect) -> AXUIElement? {
             var item: AXUIElement?
             guard AXUIElementCopyElementAtPosition(ax, Float(bounds.midX), Float(bounds.midY), &item) == .success,
@@ -124,7 +112,7 @@ extension DesktopInput {
             ax = AXUIElementCreateApplication(owner)
             AXUIElementSetMessagingTimeout(ax, 0.1)
             guard let focused = DesktopInput.focused(ax), let area = Self.area(ax, bounds: bounds) else { return nil }
-            guard let scroll = Self.ancestor(area, role: kAXScrollAreaRole),
+            guard let scroll = DesktopInput.ancestor(area, role: kAXScrollAreaRole),
                   let rect = try? Self.articleFrame(scroll, in: bounds) else { return nil }
             scrollArea = scroll
             viewport = rect
@@ -172,7 +160,7 @@ extension DesktopInput {
                         // one content container and no tab controls in this mode.
                         guard status == .attributeUnsupported || status == .noValue, list.count == 1,
                               let child = list.first, attribute(child, kAXRoleAttribute as CFString) as? String == kAXGroupRole,
-                              let bound = Self.ancestor(web, role: kAXTabGroupRole), CFEqual(bound, item)
+                              let bound = DesktopInput.ancestor(web, role: kAXTabGroupRole), CFEqual(bound, item)
                         else { return false }
                     }
                 }
@@ -228,7 +216,7 @@ extension DesktopInput {
             else { return problem("Trial title unavailable.") }
             guard title == "Mac Remote · Local reading trial" || title.hasSuffix(" — Mac Remote · Local reading trial")
             else { return problem("Trial title changed.") }
-            guard let scroll = Self.ancestor(web, role: kAXScrollAreaRole) else { return "Cannot find article scroll area." }
+            guard let scroll = DesktopInput.ancestor(web, role: kAXScrollAreaRole) else { return "Cannot find article scroll area." }
             guard CFEqual(scroll, scrollArea) else { return "Article scroll area replaced." }
             do { _ = try Self.articleFrame(scroll, in: bounds, expected: viewport) }
             catch { return (error as? FrameError ?? .unavailable).rawValue }
@@ -298,7 +286,7 @@ extension DesktopInput {
         #endif
 
         func contains(_ hit: AXUIElement) -> Bool {
-            guard let area = Self.ancestor(hit, role: "AXWebArea") else { return false }
+            guard let area = DesktopInput.ancestor(hit, role: "AXWebArea") else { return false }
             return CFEqual(area, web)
         }
 
@@ -315,7 +303,7 @@ extension DesktopInput {
             lastIssue = "Cannot verify article scrollbar."
             #endif
             var writable = DarwinBoolean(false)
-            guard let parent = Self.ancestor(web, role: kAXScrollAreaRole), CFEqual(parent, scrollArea),
+            guard let parent = DesktopInput.ancestor(web, role: kAXScrollAreaRole), CFEqual(parent, scrollArea),
                   let value = attribute(parent, kAXVerticalScrollBarAttribute as CFString),
                   CFGetTypeID(value) == AXUIElementGetTypeID(),
                   let dimensions = attribute(web, kAXSizeAttribute as CFString),
@@ -343,7 +331,7 @@ extension DesktopInput {
         }
 
         func arrivalLink(_ hit: AXUIElement) -> AXUIElement? {
-            guard contains(hit), let link = Self.ancestor(hit, role: "AXLink"),
+            guard contains(hit), let link = DesktopInput.ancestor(hit, role: "AXLink"),
                   let address = attribute(link, kAXURLAttribute as CFString) as? URL,
                   Self.accepts(address, page: page, link: true) else { return nil }
             return link

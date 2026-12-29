@@ -1380,6 +1380,8 @@ final class ReadingTests: XCTestCase {
         let received = XCTWaiter.wait(for: [ack], timeout: 4) == .completed
         // A receipt alone cannot prove the browser reacted. Require a
         // sustained change in returned video plus independent Mac focus.
+        // The phone draws a local tap marker for 450 ms.
+        if received { Thread.sleep(forTimeInterval: 0.6) }
         var changed = 0
         for _ in 0..<6 {
             guard received, app.state == .runningForeground, !app.alerts.firstMatch.exists,

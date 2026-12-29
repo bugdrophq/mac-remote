@@ -337,6 +337,18 @@ final class DesktopInput: InputSink {
         return result
     }
 
+    static func ancestor(_ hit: AXUIElement, role: String) -> AXUIElement? {
+        var item = hit
+        for _ in 0..<12 {
+            guard let name = attribute(item, kAXRoleAttribute as CFString) as? String else { return nil }
+            if name == role { return item }
+            guard name != kAXWindowRole, let parent = attribute(item, kAXParentAttribute as CFString),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            item = parent as! AXUIElement
+        }
+        return nil
+    }
+
     static func focused(_ ax: AXUIElement) -> AXUIElement? {
         guard let value = attribute(ax, kAXFocusedWindowAttribute as CFString),
               CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
@@ -1170,11 +1182,17 @@ final class DesktopInput: InputSink {
                                  context: nil, eventNumber: 0, clickCount: count, pressure: 1)?.cgEvent
     }
 
-    // A posted mouse pair is not proof that an inactive single-line field
+    // A posted mouse pair is not proof that an inactive toolbar field
     // became the keyboard target. Focus that exact editable hit once. Keep
     // positional clicks for caret placement and multiline selection.
-    static func needsFieldFocus(mode: ClickMode, role: String, alreadyFocused: Bool) -> Bool {
-        mode == .single && role == kAXTextFieldRole && !alreadyFocused
+    static func needsFieldFocus(mode: ClickMode, role: String, inToolbar: @autoclosure () -> Bool,
+                                alreadyFocused: @autoclosure () -> Bool) -> Bool {
+        mode == .single && role == kAXTextFieldRole && inToolbar() && !alreadyFocused()
+    }
+
+    static func sameField(_ hit: AXUIElement, _ candidate: CFTypeRef?) -> Bool {
+        guard let candidate, CFGetTypeID(candidate) == AXUIElementGetTypeID() else { return false }
+        return CFEqual(hit, candidate)
     }
 
     private func focusField(_ hit: AXUIElement, at point: CGPoint, before deadline: ContinuousClock.Instant) -> Bool {
@@ -1183,13 +1201,13 @@ final class DesktopInput: InputSink {
         guard AXUIElementSetMessagingTimeout(hit, 0.1) == .success,
               AXUIElementIsAttributeSettable(hit, key, &writable) == .success, writable.boolValue,
               target(at: nil, field: hit) != nil,
-              let current = target(at: point), CFEqual(current, hit) else { return refuse(failure ?? .unsafeElement) }
+              Self.sameField(hit, target(at: point)) else { return refuse(failure ?? .unsafeElement) }
         guard available else { return false }
         guard ContinuousClock.now < deadline else { return refuse(.deadline) }
         delivery = .focus
         guard AXUIElementSetAttributeValue(hit, key, kCFBooleanTrue) == .success,
               let focused = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
-              CFEqual(focused, hit), target(at: nil, field: focused) != nil else { return refuse(.focus) }
+              Self.sameField(hit, focused), target(at: nil, field: focused) != nil else { return refuse(.focus) }
         return available
     }
 
@@ -1201,8 +1219,8 @@ final class DesktopInput: InputSink {
         guard let number = foreground?.window ?? window else { return false }
         guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
         if Self.needsFieldFocus(mode: mode, role: role,
-                                alreadyFocused: Self.attribute(ax, kAXFocusedUIElementAttribute as CFString)
-                                    .map { CFEqual($0, hit) } == true) {
+                                inToolbar: Self.ancestor(hit, role: kAXToolbarRole) != nil,
+                                alreadyFocused: Self.sameField(hit, Self.attribute(ax, kAXFocusedUIElementAttribute as CFString))) {
             return focusField(hit, at: point, before: deadline)
         }
         let frame = foreground?.frame ?? bounds
