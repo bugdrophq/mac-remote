@@ -93,15 +93,36 @@ final class ControlTests: XCTestCase {
         }
     }
 
-    func testOnlyFirstSingleClickOnToolbarTextFieldRequestsFocus() {
+    func testToolbarFieldAndItsPresentationLabelCanRequestFocus() {
         for mode in ClickMode.allCases {
-            for role in [kAXTextFieldRole, kAXTextAreaRole, kAXButtonRole, kAXGroupRole] {
+            for role in [kAXStaticTextRole, kAXTextFieldRole, kAXTextAreaRole, kAXButtonRole, kAXGroupRole] {
                 XCTAssertFalse(DesktopInput.needsFieldFocus(mode: mode, role: role, inToolbar: false, alreadyFocused: false))
                 XCTAssertFalse(DesktopInput.needsFieldFocus(mode: mode, role: role, inToolbar: true, alreadyFocused: true))
                 XCTAssertEqual(DesktopInput.needsFieldFocus(mode: mode, role: role, inToolbar: true, alreadyFocused: false),
-                               mode == .single && role == kAXTextFieldRole)
+                               mode == .single && [kAXTextFieldRole, kAXStaticTextRole].contains(role))
             }
         }
+    }
+
+    func testNativeAddressRequiresKnownIdentifierAndExplicitSubroleResult() {
+        let address = DesktopInput.addressID
+        XCTAssertTrue(DesktopInput.addressType(identifier: address, status: .attributeUnsupported, subrole: nil))
+        XCTAssertTrue(DesktopInput.addressType(identifier: address, status: .noValue, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: nil, status: .noValue, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: "other", status: .noValue, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: address, status: .cannotComplete, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: address, status: .success, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: address, status: .success, subrole: kAXSecureTextFieldSubrole))
+    }
+
+    func testToolbarLabelRequiresOneUnambiguousCover() {
+        let point = CGPoint(x: 960, y: 69)
+        let field = CGRect(x: 710, y: 51, width: 510, height: 36)
+        let accessory = field.offsetBy(dx: 520, dy: 0)
+        XCTAssertEqual(DesktopInput.uniqueCover([accessory, field], at: point), 1)
+        XCTAssertNil(DesktopInput.uniqueCover([field, field], at: point))
+        XCTAssertNil(DesktopInput.uniqueCover([nil, field], at: point))
+        XCTAssertNil(DesktopInput.uniqueCover([accessory], at: point))
     }
 
     func testFieldIdentityRejectsUnavailableOrChangedHitAndFocus() {
