@@ -559,9 +559,11 @@ final class ViewingTests: XCTestCase {
             XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
             // In the Calculator's tap-only mode a one-finger swipe moves
             // the viewport. This does not test parallel two-finger travel.
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -32)))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -72)))
+            try inspectCenter("Desktop after swipe")
             let moved = try XCTUnwrap(waitForKeypad(app).grid)
-            XCTAssertLessThan(moved.origin.y, before.origin.y - 0.02)
+            // Move far enough that the old center would miss the target.
+            XCTAssertLessThan(moved.origin.y, before.origin.y - max(0.02, before.dy / 2))
             XCTAssertEqual(moved.dx, before.dx, accuracy: 0.003)
             XCTAssertEqual(moved.dy, before.dy, accuracy: 0.005)
             verifySession()
