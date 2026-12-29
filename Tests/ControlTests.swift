@@ -220,6 +220,36 @@ final class ControlTests: XCTestCase {
         XCTAssertNil(start.selection(to: try XCTUnwrap(hit(13, 18, count: 20)), rechecked: start))
     }
 
+    func testListSelectionAndDisclosureRequireStableRowsAndExactReadback() throws {
+        let list = AXUIElementCreateApplication(4), a = AXUIElementCreateApplication(5)
+        let b = AXUIElementCreateApplication(6)
+        func hit(id: String? = "ListView", row: AXUIElement? = nil, x: CGFloat = 5,
+                 selection: [AXUIElement]? = [], disclosure: Bool = false, open: Bool? = nil) -> DesktopInput.ListHit? {
+            DesktopInput.ListHit(row: row ?? a, outline: list, id: id, frame: CGRect(x: x, y: 0, width: 90, height: 20),
+                                 point: CGPoint(x: 25, y: 8), selected: selection, disclosure: disclosure, expanded: open)
+        }
+        let target = try XCTUnwrap(hit())
+        XCTAssertNil(hit(id: "Sidebar"))
+        XCTAssertNil(hit(id: nil))
+        XCTAssertNil(hit(x: 26))
+        XCTAssertNil(hit(selection: nil))
+        XCTAssertNil(hit(disclosure: true))
+        XCTAssertNotEqual(target, hit(row: b))
+        XCTAssertNotEqual(target, hit(x: 6))
+        XCTAssertNotEqual(target, hit(selection: [b]))
+        XCTAssertTrue(target.confirmed(selected: [a], expanded: nil))
+        for wrong in [nil, [], [b], [a, b]] as [[AXUIElement]?] {
+            XCTAssertFalse(target.confirmed(selected: wrong, expanded: nil))
+        }
+        for open in [false, true] {
+            let triangle = try XCTUnwrap(hit(selection: [b], disclosure: true, open: open))
+            XCTAssertTrue(triangle.confirmed(selected: [b], expanded: !open))
+            XCTAssertFalse(triangle.confirmed(selected: [b], expanded: open))
+            XCTAssertFalse(triangle.confirmed(selected: [b], expanded: nil))
+            XCTAssertFalse(triangle.confirmed(selected: [a], expanded: !open))
+        }
+    }
+
     func testClickCarriesWindowRelativePositionAndCount() throws {
         let frame = CGRect(x: 213, y: 77, width: 610, height: 860)
         let point = CGPoint(x: 332, y: 292)
