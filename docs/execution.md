@@ -72,7 +72,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B3 · Mouse and touch
 
-- [ ] **Direct touch.** Compute a fresh Calculator result. Tap small controls and edge targets. Check each intended effect occurs once.
+- [x] **Direct touch.** Verify fresh Calculator results, small controls and edge targets. The ordinary desktop checks covered 801 and 623 across grants, the exposed Finder disclosure near the list edge and the Calculator Dock icon. Checked effects and action counts separately.
 - [x] **Trackpad.** Move the aiming ring without clicking, tap to click and return to Direct touch. Record phone feedback separately from Mac cursor movement.
 - [ ] **Clicks.** Double-click a word, then right-click a harmless selection. Verify the expected selection and context menu. Dismiss the menu and perform another action on the same grant.
 - [ ] **Drag.** Move a disposable selection, release and move again without carrying the selection. Cancel a second drag and verify no drop or stuck button.
@@ -108,7 +108,8 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 #### B7 · Finder and files
 
 - [ ] **Navigate.** Start in a Finder window opened directly to the run folder. Visit its child and return. Verify the expected synthetic names. Keep all navigation and file operations inside that folder.
-- [ ] **Select.** Select one and then multiple test items. Confirm the exact selection without changing other files.
+- [x] **Single selection and disclosure.** Select a file, expand and collapse a neighboring folder in place without losing the selection, then select a different file. Verify selection and contents on both screens.
+- [ ] **Multiple selection.** Select multiple test items. Confirm the exact selection without changing other files.
 - [ ] **Organize.** Create and rename a folder. Move a disposable file into it. Verify it exists once at the destination and no longer at the source.
 - [ ] **Open and save.** Open the test file, edit it, save under a fresh name inside the test folder and reopen to verify text. Cancel another dialog and verify no file was created. Never overwrite an existing file.
 - [ ] **Reconcile.** Compare the final files with the expected moves and saves. Complete the [cleanup checklist](#disposable-files-and-assets) before closing the case.

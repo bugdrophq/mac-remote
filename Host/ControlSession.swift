@@ -5,12 +5,13 @@ extension InputFailure {
         switch self {
         case .outsideBounds, .outsideArticle, .outsideEditor: .outside
         case .noWindow, .otherWindow, .windowLookup, .windowMismatch, .appLookup, .elementWindow,
-             .unsafeElement, .systemLookup, .ownerMismatch, .elementMismatch, .dragAnchor: .target
+             .unsafeElement, .systemLookup, .ownerMismatch, .elementMismatch, .dragAnchor,
+             .listTarget, .listChanged: .target
         case .inactiveApp, .foreground, .focus, .windowRole, .windowChildren, .windowGeometry,
              .articleChanged, .editorChanged: .focus
         case .takeover: .takeover
         case .late, .dragTimeout, .deadline, .windowSettle: .timeout
-        case .monitor, .permission, .locked, .secureInput, .unavailable: .unavailable
+        case .monitor, .permission, .locked, .secureInput, .unavailable, .listWrite, .listUnconfirmed: .unavailable
         case .notButton, .unsupported, .dragDestination: .unsupported
         default: .unknown
         }

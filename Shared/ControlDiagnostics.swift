@@ -9,6 +9,7 @@ enum InputFailure: String {
     case outsideBounds, noWindow, otherWindow, windowLookup, windowMismatch
     case appLookup, elementWindow, unsafeElement, systemLookup, ownerMismatch, elementMismatch
     case deadline, outsideEditor, outsideArticle, unsupported, notButton, buttonSetup, buttonPress, buttonUnconfirmed
+    case listTarget, listChanged, listWrite, listUnconfirmed
 }
 
 enum ControlReason: String, Codable {

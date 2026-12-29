@@ -1637,12 +1637,102 @@ final class DesktopInput: InputSink {
         return available
     }
 
+    // Finder can ignore process-directed clicks in the empty part of a name
+    // cell. Select the actual row, without opening it or reading file names.
+    struct ListHit: Equatable {
+        let row, outline: AXUIElement
+        let frame: CGRect
+        let selected: [AXUIElement]
+        let expanded: Bool?
+
+        init?(row: AXUIElement, outline: AXUIElement, id: String?, frame: CGRect?, point: CGPoint,
+              selected: [AXUIElement]?, disclosure: Bool, expanded: Bool?) {
+            guard id == "ListView", let frame, frame.contains(point), let selected,
+                  !disclosure || expanded != nil else { return nil }
+            self.row = row
+            self.outline = outline
+            self.frame = frame
+            self.selected = selected
+            self.expanded = disclosure ? expanded : nil
+        }
+
+        func confirmed(selected current: [AXUIElement]?, expanded after: Bool?) -> Bool {
+            if let expanded { return current == selected && after == !expanded }
+            return current == [row]
+        }
+    }
+
+    private enum FinderHit: Equatable {
+        case other, list(ListHit)
+    }
+
+    private func listHit(_ hit: AXUIElement, disclosure: Bool, at point: CGPoint) -> FinderHit? {
+        func parent(_ child: AXUIElement, _ role: String? = nil) -> AXUIElement? {
+            guard let raw = Self.attribute(child, kAXParentAttribute as CFString),
+                  CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+            let node = raw as! AXUIElement
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(node, &owner) == .success, owner == app.processIdentifier,
+                  role == nil || Self.attribute(node, kAXRoleAttribute as CFString) as? String == role,
+                  Self.sameField(front, Self.attribute(node, kAXWindowAttribute as CFString))
+            else { return nil }
+            return node
+        }
+        let expected = disclosure ? kAXDisclosureTriangleRole : kAXCellRole
+        guard Self.attribute(hit, kAXRoleAttribute as CFString) as? String == expected,
+              Self.windowFrame(hit)?.contains(point) == true,
+              let cell = disclosure ? parent(hit, kAXCellRole) : hit,
+              let row = parent(cell, kAXRowRole), let outline = parent(row),
+              let role = Self.attribute(outline, kAXRoleAttribute as CFString) as? String else { return nil }
+        guard role == kAXOutlineRole else { return .other }
+        guard let id = Self.attribute(outline, kAXIdentifierAttribute as CFString) as? String, !id.isEmpty
+        else { return nil }
+        guard id == "ListView" else { return .other }
+        return ListHit(row: row, outline: outline, id: id,
+                       frame: Self.windowFrame(row), point: point,
+                       selected: Self.attribute(outline, kAXSelectedRowsAttribute as CFString) as? [AXUIElement],
+                       disclosure: disclosure,
+                       expanded: Self.attribute(row, kAXDisclosingAttribute as CFString) as? Bool).map(FinderHit.list)
+    }
+
+    private func clickList(_ first: ListHit, hit: AXUIElement, at point: CGPoint,
+                           before deadline: ContinuousClock.Instant) -> Bool {
+        let disclosure = first.expanded != nil
+        let item = disclosure ? first.row : first.outline
+        let key = (disclosure ? kAXDisclosingAttribute : kAXSelectedRowsAttribute) as CFString
+        var writable = DarwinBoolean(false)
+        guard AXUIElementSetMessagingTimeout(item, 0.1) == .success,
+              AXUIElementIsAttributeSettable(item, key, &writable) == .success, writable.boolValue
+        else { return refuse(.listTarget) }
+        let value: CFTypeRef
+        if let open = first.expanded { value = open ? kCFBooleanFalse : kCFBooleanTrue }
+        else { value = [first.row] as CFArray }
+        guard Self.sameField(hit, target(at: point)),
+              listHit(hit, disclosure: disclosure, at: point) == .list(first) else { return refuse(failure ?? .listChanged) }
+        guard available, entireDesktop else { return false }
+        guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+        delivery = .selection
+        guard AXUIElementSetAttributeValue(item, key, value) == .success else { return refuse(.listWrite) }
+        let rows = Self.attribute(first.outline, kAXSelectedRowsAttribute as CFString) as? [AXUIElement]
+        let open = Self.attribute(first.row, kAXDisclosingAttribute as CFString) as? Bool
+        return first.confirmed(selected: rows, expanded: open) || refuse(.listUnconfirmed)
+    }
+
     // Complete each down/up pair synchronously. Recheck the exact hit
     // before a second click, since the first may have changed the window.
     private func click(_ mode: ClickMode, at point: CGPoint, hit: AXUIElement,
                        before deadline: ContinuousClock.Instant) -> Bool {
         let right = mode == .secondary
         guard let number = foreground?.window ?? window else { return false }
+        if entireDesktop, foreground != nil, mode == .single, app.bundleIdentifier == "com.apple.finder",
+           app.bundleURL?.path == "/System/Library/CoreServices/Finder.app" {
+            guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
+            if role == kAXCellRole || role == kAXDisclosureTriangleRole {
+                guard let route = listHit(hit, disclosure: role == kAXDisclosureTriangleRole, at: point)
+                else { return refuse(.listTarget) }
+                if case .list(let first) = route { return clickList(first, hit: hit, at: point, before: deadline) }
+            }
+        }
         if nativeSafari, mode == .single {
             guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
             if entireDesktop && Self.ambiguousToolbarContainer(role, inToolbar: toolbarPath(hit).map { !$0.isEmpty }) {
