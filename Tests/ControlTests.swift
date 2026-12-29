@@ -61,7 +61,8 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(permits("com.apple.Safari", reader, 2))
         XCTAssertFalse(permits("com.apple.Safari", origin))
         XCTAssertFalse(permits("MacRemote", getpid()))
-        for app in ["com.apple.SecurityAgent", "com.apple.TCCUIService", "com.apple.CoreServicesUIAgent"] {
+        for app in ["com.apple.SecurityAgent", "com.apple.TCCUIService", "com.apple.CoreServicesUIAgent",
+                    "com.apple.coreservices.uiagent", "com.apple.UserNotificationCenter"] {
             XCTAssertTrue(DesktopInput.protectedSurface(app))
             XCTAssertFalse(permits(app, reader))
         }
@@ -844,6 +845,38 @@ final class ControlTests: XCTestCase {
             XCTAssertEqual(sink.releases, 1)
             XCTAssertEqual(sink.actions, [.begin(.zero)])
             XCTAssertFalse(gate.active)
+        }
+    }
+
+    func testSafetyLossDuringDragRefusesDropAndReleasesOnce() {
+        // Model both a failed eligibility check and a change detected by
+        // the input sink after that check, before it commits the drop.
+        for cause: InputFailure in [.locked, .secureInput, .takeover, .foreground, .elementMismatch, .permission] {
+            for atDelivery in [false, true] {
+                let stream = UUID(), sink = RecordingInput()
+                let control = ControlSession(stream: stream, sink: sink)
+                func packet(_ sequence: UInt64, _ action: RemoteAction) -> ControlPacket {
+                    ControlPacket(stream: stream, grant: control.id, sequence: sequence, sent: .now, action: action)
+                }
+                XCTAssertTrue(control.receive(packet(1, .begin(.zero))))
+                if atDelivery {
+                    sink.rejectNext = cause
+                } else {
+                    sink.available = false
+                    sink.failure = cause
+                }
+                let drop = packet(2, .drop(CGPoint(x: 0.4, y: 0.6)))
+                XCTAssertFalse(control.receive(drop))
+                XCTAssertFalse(control.active)
+                XCTAssertTrue(control.releasedDrag)
+                sink.available = true
+                sink.failure = nil
+                XCTAssertFalse(control.receive(drop))
+                control.stop()
+                XCTAssertEqual(control.rejection, cause)
+                XCTAssertEqual(sink.actions, [.begin(.zero)])
+                XCTAssertEqual(sink.releases, 1)
+            }
         }
     }
 
