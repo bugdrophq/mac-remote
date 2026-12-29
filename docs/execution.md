@@ -4,11 +4,163 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Next up — desktop step 5.** The owner tried to select Safari’s address bar. The local article guard refused click 4 and ended control. Review how to handle a verified tap on a restricted browser control before another handheld session. Keep automated Safari repeats paused and acceptance open.
+**Phase 0 in progress.** Pairing through handheld controls are integrated. Verify the desktop grant merge next. Preserve unfinished phone testing work for A.
 
 ## Active plan
 
-Keep this as the single checklist. After each work block update **Next up**, tick only verified items and append the tested revisions, evidence, failures and next action to the [experiment log](experiment.md). Mark blocked or deferred items with the reason. Reopen checks invalidated by a change. Use the earlier phases below as the evidence record.
+Phase 0 and the A–D checklists below replace the previous scheduling order. The earlier milestones remain a record of evidence. A pass on the restricted host does not count toward ordinary desktop acceptance. Track each failure and retest in the [experiment log](experiment.md). A blocked subcase stays open while other safe cases continue.
+
+### Phase 0 · Integrate the existing implementation
+
+- [x] **Inventory.** Check remote identity, main, open draft, local heads, pending edits and original physical evidence. Save a recovery point. Keep the development history, private test data and unfinished A work separate.
+- [x] **Pairing.** Reconcile [PR #2](https://github.com/bugdrophq/mac-remote/pull/2) with its tested sources, checks and review. Reuse the draft if it still represents the intended foundation.
+- [x] **Viewing.** Bring forward authorized capture, streaming, viewing and teardown. Verify the phone and Mac versions agree on the protocol.
+- [x] **Control and recovery.** Review the separate input grant, foreground checks, cancellation and recovery together. Combine dependent changes if an intermediate state is unsuitable to merge.
+- [x] **Window switching.** Reconcile the selected-window, navigation, editing, interruption and integration checkpoints. Preserve evidence of partial and failed runs.
+- [x] **Handheld controls and diagnostics.** Review gestures, the full-screen layout, scoped reports and recovery behavior.
+- [ ] **Desktop control.** Review desktop authorization, window targeting, Dock transitions and known limitations. Keep the restricted-host evidence distinct from ordinary desktop acceptance.
+- [ ] **Reconcile.** Compare the merged tree to the intended implementation and account for every difference. Preserve local recovery refs, move continuing work onto current main and verify the Phase A edits survived. No release or distribution.
+
+**For each PR** check the complete diff, branch ancestry, PR text and publication hygiene. Obtain independent review on the actual change. Verify local tests, both builds where applicable and relevant physical evidence. Address findings and repeat affected checks. Mark ready when useful and monitor CI, required reviews and unresolved feedback. Recheck the base and reviewed head immediately before merge. Respect branch protections. After merging, verify the resulting main tree and post-merge jobs. Record the PR, revision, evidence and any remaining limits in the experiment log. Distinguish absent CI from passing CI.
+
+Keep generated test files, directory inventories, clipboard contents and raw evidence out of commits and PRs. Include only reproducible setup instructions, any reviewed test helpers and sanitized results.
+
+### A · Prepare ordinary desktop control
+
+- [x] **A1 Rollback.** Preserve the restricted signed host and matching client and runner. Check signatures and compare the host executable with the tested copy.
+- [x] **A2 Build.** Build and sign the ordinary Debug host without the local setup flag. Retain diagnostics. Confirm the restriction is absent in the build log.
+- [ ] **A3 Prepare.** Compare both signed builds with the integrated tree. Rebuild affected targets and keep the known-good pair. Verify rollback preserves saved trust with sharing and control off. After any prompt, resolve duplicate hosts and verify one intended signed host, correct wired and unlocked phone, saved trust, no runner competing for input, no prompts, expected foreground and cleared display. Open the host by verified path. Inspect any pending report before replacing the client. Install matching signed builds.
+- [ ] **A4 Connect.** From the paired phone UI, tap Reconnect. Verify one authenticated LAN session with both sharing and control off. Exercise an already connected phone separately. Record whether runner startup or exit interrupts the app.
+- [ ] **A5 Operate.** Share only the approved scope from the Mac. A phone tap in view only must leave Calculator unchanged. Use the separate desktop grant, calculate a fresh result through the phone and verify both screens.
+- [ ] **A6 Reports.** After Stop, capture both reports. Check the same grant and counts, including an incident and its triggering gesture where available. Cover a closed report, an open scrolled report, no report and a mismatched report. Preserve evidence before clearing. Verify a mismatched report survives and the intended clear removes the report on each device.
+- [ ] **A7 Reset.** Operate Disconnect and Reconnect through the phone UI. Verify no inherited picture or input. Leave paired, sharing and control off. Repeat setup without owner taps, status messages or report transcription.
+- [ ] **A8 Review.** Rehearse a deliberate UI test failure in the disposable workflow and independently verify that the host ends sharing and releases control. Independently review setup, report handling and safeguards. Prove runner exit leaves a usable phone for handoff, or fix that step before D. Restore the verified builds with sharing off if consent or targeting fails.
+
+#### Disposable files and assets
+
+The operator handles setup and cleanup with sharing and control off. Rehearse this checklist in A and repeat it for each run that uses temporary content in B–D.
+
+- [ ] **Prepare.** Create a unique, local, unsynced temporary folder outside the checkout. Create only the items needed for this run, such as a child folder, two distinct text files, a blank scratch document and linked local pages with synthetic images and forms. Keep a private inventory of the folder and expected changes. Leave measured edits, moves and saves to the iPhone.
+- [x] **Rehearse.** Before B2 and B7, rehearse a clipboard change between copy and paste and interrupted cleanup after renaming, moving and saving new files. Resume from the private inventory. Verify unexpected changes are untouched.
+- [ ] **Verify.** Check the starting contents and visible windows. Keep raw evidence outside the temporary folder. On success, failure or interruption, release held input, end sharing and confirm control is off before cleanup.
+- [ ] **Clean up.** Close only the run's disposable documents, tabs and windows. Remove verified test files, including renamed, moved and newly saved copies, then remove empty test directories. Never follow links, remove unknown items or empty Trash. Verify the folder is gone and record the outcome. If interrupted, retain the inventory, recheck ownership and finish cleanup when safe. Record any unresolved items privately.
+
+### B · Exercise everyday workflows
+
+**For every box** record the build, case, input, independent Mac observation, fresh iPhone image and outcome in the [experiment log](experiment.md). Check the box only for a verified pass on ordinary desktop control. Keep failed, blocked, untested and deferred cases distinct. Record synthetic evidence separately. Use a cleared display and disposable content. Computer Use handles setup and observation. During measurement only the physical phone sends input. A local correction invalidates that attempt. A command receipt alone cannot prove the visible effect.
+
+#### B1 · Browser
+
+Before B1 or B9, isolate the two unexplained Safari interruptions from the restricted build offline. Record what changed or which new diagnostic distinguishes the failing check before retrying it live. Start ordinary desktop acceptance from zero.
+
+- [ ] **Address field.** From the known Safari page, tap the toolbar field. Verify focus, the Keyboard option and continued control before typing.
+- [ ] **Navigate.** Enter a harmless local URL, correct a deliberate typo and verify the exact destination before Return. Confirm a different page heading on both devices.
+- [ ] **Cancel.** Begin a second address edit and cancel it. The original page stays put and accepts the next action once.
+- [ ] **Read.** Scroll down to a known landmark and back up. Verify direction and visible displacement. Follow a link and confirm its destination.
+- [ ] **History.** Use Back, Forward and Reload. Verify the intended page after each and a working action after reload.
+- [ ] **Tabs.** Open a disposable second tab, switch both ways, close just the new tab and check the first page survives.
+- [ ] **Forms.** On a local page, edit a field, pick a dropdown option, toggle a checkbox and press a button. Verify each value and one visible response with no external submission.
+- [ ] **Second browser.** Repeat address entry, scrolling, link and return in isolated Chrome if available. No personal profiles, suggestions, account use or external search.
+
+#### B2 · Keyboard and editing
+
+- [ ] **Text.** In scratch TextEdit enter a fresh sentence with numbers, punctuation and Unicode. Compare the exact result after correcting a typo.
+- [ ] **Keys.** Insert a line break and tab. Move the caret with arrows and delete one character. Check the surrounding text remains intact.
+- [ ] **Selection.** Select a word, then a longer span. Replace only the selection. Undo and redo with the expected text after each.
+- [ ] **Clipboard.** From the phone, copy a unique synthetic selection in scratch TextEdit and paste it once. Cut and paste a second selection. Verify source and destination on both screens. Use only the Mac clipboard. Never read or log prior contents. Record only the change count before each copy or cut. Require a new count and an exact match to the expected synthetic selection. Verify the count remains stable through comparison and immediately before paste or cleanup. If it changes unexpectedly, skip the paste and leave the clipboard untouched. During cleanup, clear only the last verified test value if still current and verify removal.
+- [ ] **Continuity.** Switch away and back. Confirm the saved edit survives. Leave a draft unsent and switch or disconnect. Check neither window receives it.
+
+#### B3 · Mouse and touch
+
+- [ ] **Direct touch.** Compute a fresh Calculator result. Tap small controls and edge targets. Check each intended effect occurs once.
+- [ ] **Trackpad.** Move the aiming ring without clicking, tap to click and return to Direct touch. Record phone feedback separately from Mac cursor movement.
+- [ ] **Clicks.** Double-click a word, then right-click a harmless selection. Verify the expected selection and context menu. Dismiss the menu and perform another action on the same grant.
+- [ ] **Drag.** Move a disposable selection, release and move again without carrying the selection. Cancel a second drag and verify no drop or stuck button.
+- [ ] **Miss.** Tap verified inert background. Confirm unchanged focus and no delivery. The next valid click must work exactly once without a new grant.
+
+#### B4 · Viewport and gestures
+
+- [ ] **Zoom.** Pinch in and out around a landmark. Verify scale changes and no Mac action.
+- [ ] **Pan.** Move two fingers together across a zoomed image. Verify viewport translation with stable scale, no Mac scrolling and no accidental click on staggered lift. Record margin panning separately.
+- [ ] **Scroll.** Perform short and long one-finger swipes in both directions. Verify the document moves and the viewport stays fixed.
+- [ ] **Accuracy.** After zoom and pan, tap a fresh target and verify a different calculation. Fit restores the whole display and correct tap mapping.
+- [ ] **Rotation.** In both portrait and landscape verify image proportions, reachable controls and a successful tap after rotation.
+- [ ] **Controls.** Open and dismiss the drawer by tap and swipe. Touches on overlays never reach the Mac. Rapidly alternate pinch, pan, scroll and tap. Verify no unintended action or grant loss.
+
+#### B5 · Applications and windows
+
+- [ ] **Dock.** Launch a closed eligible app. Activate a running one, then return. Verify the foreground, fresh image and next working tap after each switch.
+- [ ] **Window focus.** Click a visible inactive window, then switch between two disposable windows of one app. Confirm which receives the next action and that the old one remains unchanged.
+- [ ] **Geometry.** Move a window, resize smaller and larger, and cancel a move. Compare bounds and retest a control at its new position.
+- [ ] **Window state.** Minimize and restore. Enter and exit full screen. Confirm the intended window and usable controls after each transition.
+- [ ] **Menus.** Open and dismiss an application menu and a popover. Invoke a harmless toolbar action once. Check the next tap is delivered to the correct surface.
+- [ ] **Close.** Close only a disposable window. Confirm the remaining window is usable and no queued input crosses over.
+
+#### B6 · Spaces
+
+- [ ] **App activation.** Use the Dock to reach an app on another cleared Space and return. Verify distinctive content on each visit.
+- [ ] **Direct navigation.** Change Spaces deliberately without choosing the destination app. Confirm the correct desktop and reverse the move.
+- [ ] **Mission Control.** Where supported, select between two cleared Spaces and cancel a second selection. Preserve the desktop arrangement.
+- [ ] **After transition.** Verify no stale input during animation and a fresh, correctly mapped tap after settling. Do not credit Dock activation as direct Space selection.
+
+#### B7 · Finder and files
+
+- [ ] **Navigate.** Start in a Finder window opened directly to the run folder. Visit its child and return. Verify the expected synthetic names. Keep all navigation and file operations inside that folder.
+- [ ] **Select.** Select one and then multiple test items. Confirm the exact selection without changing other files.
+- [ ] **Organize.** Create and rename a folder. Move a disposable file into it. Verify it exists once at the destination and no longer at the source.
+- [ ] **Open and save.** Open the test file, edit it, save under a fresh name inside the test folder and reopen to verify text. Cancel another dialog and verify no file was created. Never overwrite an existing file.
+- [ ] **Reconcile.** Compare the final files with the expected moves and saves. Complete the [cleanup checklist](#disposable-files-and-assets) before closing the case.
+
+#### B8 · Safety and recovery
+
+- [ ] **Control lifecycle.** Prove view-only denial, enable, Disable with the image still live, another denied input and a fresh explicit grant. Verify exactly one intended effect after regrant.
+- [ ] **Interruption.** Stop mid-drag, then separately disconnect mid-drag. Verify release, cleared video, no delayed drop and no inherited action after reconnect.
+- [ ] **Suspension.** Background the phone with an unsent draft. Resume and reconnect. Verify discarded draft, fresh picture and fresh authorization.
+- [ ] **Host restart.** Restart only the test host. Verify the old session ends, saved pairing works and neither viewing nor control resumes without approval.
+- [ ] **Unexpected loss.** Preserve paired reports. Verify the displayed explanation, request control once, reauthorize locally and confirm the next tap succeeds without replay.
+- [ ] **Synthetic safeguards.** Exercise lock, secure input, system prompts, ambiguous targets, local takeover, stale commands, old frames and invalid grants. Assert no delivery and release of held input as applicable.
+- [ ] **Deferred.** Physical LAN interruption needs separate scheduling. Keep it distinct from app disconnect and host restart.
+
+#### B9 · Integrated everyday use
+
+Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes.
+
+- [ ] Open the browser, navigate to a local page, scroll and follow a link.
+- [ ] Switch to TextEdit, enter a fresh sentence and correct it.
+- [ ] Compute an independent result in Calculator, return to the editor and insert the result exactly once.
+- [ ] Move the scratch window, change Spaces, return to the browser and verify the next action works.
+- [ ] Disconnect and reconnect with no inherited view or control. End paired with sharing off. Record every intervention.
+
+### C · Fix and verify
+
+Apply this loop to each issue as it appears. Copy the case ID into the experiment log and link first failure, fix and retest. Continue unrelated safe cases while a blocked case is isolated.
+
+- [ ] Preserve the first failure, last good action, expected and actual effects on both screens, revision, build mode and interventions. Compare report labels and command ranges privately before clearing.
+- [ ] Isolate setup, test recognition, input refusal, delivery or stale video. After two unexplained failures pause that physical case and reproduce offline.
+- [ ] Add a failing regression and a nearby safety check. Make the smallest general fix. Review independently and rerun affected builds and local tests.
+- [ ] Repeat the original physical workflow and neighboring cases with fresh test content. Verify cleanup after a normal run and an interrupted run. Close only with evidence that the fault is fixed and protections remain intact. Reopen on recurrence.
+- [ ] Verify B9 three consecutive times on one candidate with fresh inputs. Reset after a failure or relevant change. Log each attempt separately.
+- [ ] Independently review the candidate, open gaps and rollback. Identify anything that still prevents the handheld trial. Keep optimization deferred.
+
+### D · Handheld acceptance
+
+- [ ] Prepare fresh disposable content for the trial. Stage the paired session, end automation and confirm the connection survives runner exit and USB removal. Keep independent room-away connection and authorization as separate proof.
+- [ ] Owner browses, edits, switches and disconnects from another room. Record assistance, trips back, confusion and unexpected losses.
+- [ ] On return retrieve reports without manual transcription, confirm sharing and control are off and verify cleanup of the trial assets. Reopen failed cases in C. Await owner acceptance before optimization.
+
+### Pull request checkpoints
+
+Follow the Phase 0 review and merge steps throughout A–D, within the agreed publication scope. Use one independently reviewed change at a time against current main. Preserve the existing review commits and compare the integrated contents with the tested tree before advancing.
+
+| Checkpoint | Ready for review when |
+|---|---|
+| Earlier implementation | Reconcile the pairing draft, then bring forward viewing, control, recovery and subsequent desktop work in dependency order. Verify each integrated snapshot and its evidence. |
+| A | Normal desktop build, phone operation, diagnostics and reset pass on the rig. Include the checklist and rollback notes. |
+| B and C | Each coherent fix includes a reproducer, regression, independent review and physical retest. Separate changes to consent or target validation. Keep routine run notes with their related change. |
+| C exit | Three consecutive B9 passes, safeguards rechecked and explicit gaps. Identify the exact candidate for D. |
+| D | Capture the owner verdict and remaining issues. Any resulting fixes repeat C before acceptance. |
+
+## Earlier implementation and evidence
 
 ### Desktop control
 
@@ -126,7 +278,7 @@ The current local Debug setup restricts browser input to the bundled Safari page
 - At each checkpoint, build affected targets, run relevant checks, review the entire diff and obtain independent read-only review. Fix findings and rerun affected cases. Prepare focused draft PRs at meaningful boundaries within publication authority. Include tested revision, evidence, open gaps and rollback. Verify required checks and merge authority separately. Keep dependent work local if needed.
 - End every run with held input released, sharing and control off, trust preserved unless testing revocation, and disposable content cleaned up. Record the next action. Keep a known-compatible host and client pair. If display or switching safeguards fail, stop sharing, restore both verified builds and return to single-window operation. Preserve the failing revision and evidence.
 
-## Phase 0 — Foundation
+## Original Phase 0 — Foundation
 
 - [x] Physical baseline established for three optical scans, cancellation, pairing, reconnect, revocation rejection, Calculator streaming and taps, TextEdit correction, scrolling, window movement and Stop. See the [run history](experiment.md) for limitations.
 - [x] Verify the pairing, view and control branches are ancestors of recovery and compare integration with main.

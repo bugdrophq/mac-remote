@@ -6,7 +6,7 @@ The goal is to walk into another room, open the iPhone app, reconnect to an awak
 
 **Start with one Mac, one iPhone, one repository and one Codex session.** The Mac runs Codex, Xcode and the menu bar host. The reference client is a physical iPhone 11. Confirm its local name and model before use. USB supplies power and connects Xcode. The product uses Wi-Fi on the phone and Wi-Fi or Ethernet on the Mac. Use the existing Mac login and built-in apps for testing.
 
-Resume with the [active checklist](execution.md#active-plan) and use the [experiment log](experiment.md) for observed results. Get early handheld feedback on a safe, useful task while the three-run reliability check remains open. Track independent room-away reconnect separately from a session approved at the desk. The setup guidance and proposed thresholds below are the original baseline.
+Resume with the [active checklist](execution.md#active-plan) and use the [experiment log](experiment.md) for observed results. Start with Phase 0 to integrate the existing work through reviewed pull requests. Use phases A–C for ordinary desktop preparation, physical workflows and fixes. Phase D is the handheld owner trial. Track independent room-away reconnect separately from a session approved at the desk. The setup guidance and proposed thresholds below are the original baseline.
 
 ## 1. Set up the desk
 
@@ -73,7 +73,7 @@ Before each run, confirm that only the intended test window is visible and the p
 - **Browser and drag.** Scroll an innocuous local document to a known heading and click a link. Move a scratch window by its title bar and verify its frame changed. Use only temporary content. Avoid live account sign-ins and synced Notes for unattended runs.
 - **Owner trial.** Take the phone off the tripod and unplug it. From another room on the LAN, reconnect, read a browser page, follow a link, edit text and disconnect. Note the first point where the interface feels awkward. Stop here for owner feedback before performance work.
 
-**MVP boundary.** One awake, unlocked Mac and one iPhone. Defer audio, clipboard, file transfer, dictation, multiple monitors, internet access, remote wake and login. No performance dashboard or additional test app.
+**MVP boundary.** One awake, unlocked Mac and one iPhone. Test copy, cut and paste within the Mac and Finder operations on [disposable files](execution.md#disposable-files-and-assets). Defer cross-device clipboard sync, file transfer between devices, audio, dictation, multiple monitors, internet access, remote wake and login. No performance dashboard or additional test app.
 
 ## 5. Run the work with Codex
 

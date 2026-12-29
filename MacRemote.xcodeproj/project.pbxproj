@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0CEE3C7E52B019A7B6FBFB8D /* DesktopTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFF3D6595193088A74F408D9 /* DesktopTests.swift */; };
 		19F0A34D0F8C1C13B5FE2CEE /* ClientModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F040415B2426AA11D85A39D /* ClientModel.swift */; };
 		1B02EDEE24D3C2469E1C7FA0 /* CalculatorPixels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DBDA22379CBFAE4DB31ABC6 /* CalculatorPixels.swift */; };
 		29DC34B68C6CEB4DE63BEDA0 /* trial.html in Resources */ = {isa = PBXBuildFile; fileRef = 4E3A3E3A7A0CD7C0BDFFE9FE /* trial.html */; };
@@ -71,6 +72,7 @@
 		8EAFF4C9E6182B4C22F8E54E /* Scanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Scanner.swift; sourceTree = "<group>"; };
 		AAB889946784692B9DB1D8DC /* ViewingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewingTests.swift; sourceTree = "<group>"; };
 		B08425FCBD3436A0CC106738 /* TouchSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchSurface.swift; sourceTree = "<group>"; };
+		CFF3D6595193088A74F408D9 /* DesktopTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopTests.swift; sourceTree = "<group>"; };
 		D38115E33D44367AAA25A922 /* RemoteHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RemoteHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F18BD87DD4519B499F2F9063 /* ReadingPixels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingPixels.swift; sourceTree = "<group>"; };
 		F6FBE37F9EA9F5390A1B72B4 /* HostModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostModel.swift; sourceTree = "<group>"; };
@@ -90,6 +92,7 @@
 		31EE3BE761BA9423C7E92115 /* ClientUITests */ = {
 			isa = PBXGroup;
 			children = (
+				CFF3D6595193088A74F408D9 /* DesktopTests.swift */,
 				1530CD12785E4348950DDD44 /* ScannerTests.swift */,
 				AAB889946784692B9DB1D8DC /* ViewingTests.swift */,
 			);
@@ -302,6 +305,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				1B02EDEE24D3C2469E1C7FA0 /* CalculatorPixels.swift in Sources */,
+				0CEE3C7E52B019A7B6FBFB8D /* DesktopTests.swift in Sources */,
 				329161106F575E0403B68305 /* ReadingPixels.swift in Sources */,
 				BE52C43A823EF40600136F8E /* ScannerTests.swift in Sources */,
 				F834FCD1F79885DB4971C5CF /* ViewingTests.swift in Sources */,

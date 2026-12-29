@@ -581,6 +581,18 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(client.controlLoss, .target)
         XCTAssertTrue(source.sink.actions.isEmpty)
         XCTAssertTrue(client.hasPicture)
+        #if DEBUG
+        // An incident remains available while the user is still watching.
+        // A premature reset must not erase either side of the evidence.
+        let macIncident = host.history.incidents
+        let phoneIncident = client.history.incidents
+        XCTAssertEqual(macIncident.count, 1)
+        XCTAssertEqual(phoneIncident.count, 1)
+        host.clearReport()
+        client.clearReport()
+        XCTAssertEqual(host.history.incidents, macIncident)
+        XCTAssertEqual(client.history.incidents, phoneIncident)
+        #endif
         source.sink.failure = nil
         host.enableControl(for: try XCTUnwrap(host.controlRequest))
         try await until { client.grant != nil }
@@ -621,6 +633,15 @@ final class SessionTests: XCTestCase {
         if ProcessInfo.processInfo.environment["REVIEW_FIXTURE"] == "1" {
             print("BEGIN FIXTURE\nMac\n" + host.history.report + "\nPhone\n" + client.history.report + "\nEND FIXTURE")
         }
+        try await until { host.state == .paired }
+        client.reconnect()
+        try await until { client.state == .connected && host.state == .connected }
+        XCTAssertNil(client.video)
+        XCTAssertNil(client.grant)
+        XCTAssertNil(host.sharing)
+        XCTAssertFalse(host.controlEnabled)
+        XCTAssertEqual(client.history.incidents, phoneRows)
+        XCTAssertEqual(host.history.incidents, macRows)
         host.clearReport()
         client.clearReport()
         XCTAssertFalse(host.history.hasReport || client.history.hasReport)

@@ -226,7 +226,12 @@ final class ViewingTests: XCTestCase {
             }
         }
         let swipe = env["CHECK_SWIPE"] == "1"
+        let ordinary = env["ORDINARY_DESKTOP"] == "1"
         let dock = env["CHECK_DOCK"]
+        if ordinary {
+            guard display && !roundTrip && ["roundtrip", "handoff", "route", nil].contains(dock)
+            else { return XCTFail("Expected an ordinary desktop workflow") }
+        }
         let handoff = dock == "handoff"
         let disconnectLive = dock == "route" || handoff
         if let dock {
@@ -246,6 +251,7 @@ final class ViewingTests: XCTestCase {
         XCTAssertTrue(digits.allSatisfy { (7...9).contains($0) })
         var expected = String(a * b)
         let app = XCUIApplication()
+        if ordinary { XCTAssertEqual(app.state, .notRunning) }
         launchForMeasurement(app)
         if disconnectLive {
             addTeardownBlock {
@@ -375,12 +381,13 @@ final class ViewingTests: XCTestCase {
             }
             print("View-only keypad verified. Waiting for the session grant.")
             XCTAssertTrue(enabled.waitForExistence(timeout: 120))
-            if dock == "roundtrip" || handoff { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
+            if (ordinary && !miss) || dock == "roundtrip" || handoff { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
             if integrated { app.checkControls(next: "Safari", keyboard: false) }
             XCTAssertEqual(surface.frame, initialSurface)
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
             if display { enlargeDesktop() }
         }
+        let startLabel = (live.value as? String)?.components(separatedBy: " · ").last
         let initial = try waitForKeypad(app)
         XCTAssertTrue(initial.answers.isEmpty)
         let zoomed = !display && env["ZOOM_PAN"] == "1"
@@ -771,6 +778,33 @@ final class ViewingTests: XCTestCase {
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
         XCTAssertFalse(surface.exists || enabled.exists)
+        if ordinary && dock == nil {
+            let label = try XCTUnwrap(startLabel)
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+            app.buttons["Control report"].tap()
+            let labels = try archivePhoneReport(app)
+            XCTAssertTrue(labels == [label])
+            let expected = miss ? "actions=6 handled=5 ignored=1" : "actions=5 handled=5"
+            let detail = app.staticTexts["controlReport"]
+            XCTAssertTrue(detail.label.contains("peer stopped trigger=none " + expected))
+            app.buttons["Done"].tap()
+            XCTAssertTrue(detail.waitForNonExistence(timeout: 4))
+            app.buttons["Control report"].tap()
+            XCTAssertTrue(try archivePhoneReport(app) == labels)
+            app.buttons["Clear report"].tap()
+            XCTAssertTrue(detail.waitForNonExistence(timeout: 4))
+            XCTAssertFalse(app.buttons["Control report"].exists)
+            XCTAssertTrue(reconnect.isHittable)
+            reconnect.tap()
+            XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 10))
+            XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
+            XCTAssertEqual(app.state, .runningForeground)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            app.buttons["Disconnect"].tap()
+            XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+            print("Verified phone report, clear, fresh reconnect and reset.")
+            return
+        }
         if miss {
             let report = app.buttons["Control report"]
             XCTAssertTrue(report.waitForExistence(timeout: 5))
@@ -1379,7 +1413,9 @@ private extension XCTestCase {
         XCTAssertTrue(initial.count == 1 && initial[first] != nil)
         if connected == nil { print("Reading departure verified. Waiting for session grant.") }
         XCTAssertTrue(control.waitForExistence(timeout: 60))
-        app.checkControls(next: connected == nil || dockRotation != nil ? nil : "TextEdit", keyboard: false)
+        let ordinary = ProcessInfo.processInfo.environment["ORDINARY_DESKTOP"] == "1"
+        if ordinary { XCTAssertTrue(display && app.staticTexts["desktopControl"].exists) }
+        app.checkControls(next: connected == nil || dockRotation != nil ? nil : "TextEdit", keyboard: ordinary)
         var page = try read()
         let departure = try XCTUnwrap(page[first])
         XCTAssertEqual(departure.y, try XCTUnwrap(initial[first]).y, accuracy: 3)
