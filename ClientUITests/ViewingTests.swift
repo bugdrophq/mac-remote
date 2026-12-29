@@ -263,6 +263,11 @@ final class ViewingTests: XCTestCase {
         if desktopMiss && !ordinary { return XCTFail("This miss requires ordinary desktop control") }
         let miss = desktopMiss || env["CHECK_OUTSIDE"] == "1"
         let regrant = env["CHECK_REGRANT"] == "1"
+        let trackpad = env["CHECK_TRACKPAD"] == "1"
+        let desktopAim = display && trackpad
+        if desktopAim && (!ordinary || dock != nil || miss || regrant || env["CHECK_INTERRUPTED_REPORT"] != nil) {
+            return XCTFail("Use a separate ordinary desktop calculation for Trackpad")
+        }
         var pinnedDesktopLabel: String?
         if regrant && (!ordinary || dock != nil || miss || env["CHECK_INTERRUPTED_REPORT"] != nil) {
             return XCTFail("Use a standalone ordinary desktop calculation for Disable and regrant")
@@ -278,6 +283,7 @@ final class ViewingTests: XCTestCase {
         let digits = [a, b / 10, b % 10]
         XCTAssertTrue(digits.allSatisfy { (7...9).contains($0) })
         if regrant { XCTAssertNotEqual(a, 7, "Distinguish the new first digit from the denied taps") }
+        if desktopAim { XCTAssertEqual(a, 7, "Use the leftmost key away from the original pointer") }
         var expected = String(a * b)
         let app = XCUIApplication()
         launchForMeasurement(app)
@@ -343,6 +349,21 @@ final class ViewingTests: XCTestCase {
                 XCTAssertTrue(app.staticTexts["desktopControl"].exists &&
                               (live.value as? String)?.hasSuffix(" · " + pinnedDesktopLabel) == true)
             }
+        }
+        // Keep just the central keypad area for independent ring comparison.
+        // The screen buffer can be portrait even with a landscape interface.
+        func inspectAim(_ label: String) throws {
+            verifySession()
+            let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+            verifySession()
+            let side = CGFloat(min(image.width, image.height)) * 0.64
+            let rect = CGRect(x: (CGFloat(image.width) - side) / 2, y: (CGFloat(image.height) - side) / 2,
+                              width: side, height: side)
+            let patch = try XCTUnwrap(image.cropping(to: rect))
+            let evidence = XCTAttachment(image: UIImage(cgImage: patch))
+            evidence.name = label
+            evidence.lifetime = .keepAlways
+            add(evidence)
         }
         enum DockItem: Int { case safari, calculator, editor }
         func chooseDockItem(_ item: DockItem) throws {
@@ -453,6 +474,11 @@ final class ViewingTests: XCTestCase {
             if display { enlargeDesktop() }
         }
         let startLabel = (live.value as? String)?.components(separatedBy: " · ").last
+        if desktopAim {
+            let label = try XCTUnwrap(startLabel)
+            XCTAssertTrue(!label.isEmpty && live.value as? String == "Sent 0 · " + label)
+            pinnedDesktopLabel = label
+        }
         if regrant { XCTAssertTrue(pinnedDesktopLabel != nil && pinnedDesktopLabel == startLabel) }
         let initial = try waitForKeypad(app)
         XCTAssertTrue(initial.answers.isEmpty)
@@ -536,8 +562,8 @@ final class ViewingTests: XCTestCase {
             #if DEBUG
             XCTAssertEqual(enabled.value as? String, "Acknowledged \(index + (miss ? 1 : 0))")
             #endif
-            if index == 0 && env["CHECK_TRACKPAD"] == "1" {
-                guard !display && !zoomed else { return XCTFail("Use a fitted Calculator-only view") }
+            if index == 0 && trackpad {
+                guard !zoomed else { return XCTFail("Use a separate run for margin pan") }
                 inspectCalculator("Fitted view")
                 surface.twoFingerTap()
                 verifySession()
@@ -548,8 +574,8 @@ final class ViewingTests: XCTestCase {
                 inspectCalculator("Trackpad drawer")
                 app.buttons["Done"].tap()
                 verifySession()
-                // Slide in the empty left margin. Only a tap at the relative
-                // pointer position can deliver the optically located first key.
+                if desktopAim { try inspectAim("Ring before aiming") }
+                // Slide left of Calculator. Only the relative pointer should hit the key.
                 let start = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
                 let delta = CGVector(dx: point.x - frame.midX, dy: point.y - frame.midY)
                 let finish = start.withOffset(delta)
@@ -560,6 +586,13 @@ final class ViewingTests: XCTestCase {
                 XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
                 #endif
                 inspectCalculator("Aimed trackpad")
+                if desktopAim {
+                    try inspectAim("Ring after aiming")
+                    print("Trackpad aimed. Verify zero before the phone taps.")
+                    Thread.sleep(forTimeInterval: 9)
+                    verifySession()
+                    XCTAssertTrue(live.value as? String == "Sent 0 · " + (pinnedDesktopLabel ?? ""))
+                }
                 start.tap()
             } else {
                 app.coordinate(withNormalizedOffset: CGVector(dx: location.x, dy: location.y)).tap()
@@ -570,7 +603,7 @@ final class ViewingTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [receipt], timeout: 3), .completed)
             print("Host acknowledged tap \(index + 1)")
             #endif
-            if index == 0 && env["CHECK_TRACKPAD"] == "1" {
+            if index == 0 && trackpad {
                 app.openControls()
                 app.buttons["Direct touch"].tap()
                 XCTAssertTrue(app.buttons["Direct touch"].isSelected)
@@ -856,6 +889,11 @@ final class ViewingTests: XCTestCase {
             let detail = app.staticTexts["controlReport"]
             XCTAssertTrue(detail.label.contains("peer stopped trigger=none " + expected))
             if miss { XCTAssertTrue(detail.label.contains("ignoredOutside#1")) }
+            if desktopAim {
+                XCTAssertTrue(detail.label.contains("trackpad aim"))
+                XCTAssertTrue(detail.label.contains("trackpad tap"))
+                XCTAssertTrue(detail.label.contains("direct tap"))
+            }
             app.buttons["Done"].tap()
             XCTAssertTrue(detail.waitForNonExistence(timeout: 4))
             // Keep the incident available for independent comparison with
