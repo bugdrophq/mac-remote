@@ -40,12 +40,12 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     private var trial: DesktopInput.ReadingTrial?
     private var captureBinding: DesktopInput?
     #if DEBUG
-    var readingTiming: ReadingTiming?
+    var pointerTiming: PointerTiming?
     #endif
     private var contentValid: Bool {
         #if DEBUG
         let start = ContinuousClock.now
-        defer { readingTiming?.checked(start.duration(to: .now)) }
+        defer { pointerTiming?.checked(start.duration(to: .now)) }
         #endif
         // The capture binding already revalidates its retained
         // reading trial. Do not traverse the same AX tree twice per check.
@@ -361,7 +361,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
             return
         }
         #if DEBUG
-        readingTiming?.sample()
+        pointerTiming?.sample()
         #endif
         guard Self.unlocked, contentValid else { invalidContent("Window or focus changed."); return }
         if trial != nil {
@@ -406,7 +406,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
             content = page
         } else { content = image }
         #if DEBUG
-        readingTiming?.encode()
+        pointerTiming?.encode()
         #endif
         encoder.encode(content, time: sample.presentationTimeStamp) { [weak self] bytes in
             DispatchQueue.main.async {
