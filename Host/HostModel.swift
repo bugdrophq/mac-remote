@@ -665,10 +665,8 @@ final class HostModel: ObservableObject {
             // Require the exact destination on consecutive observations.
             guard arrived else { arrived = true; return }
             if self.source == nil {
-                if !moving {
-                    guard self.navigation.valid(to) else { self.stopSharing(.switchFailed); return }
-                }
-                if !desktop || !moving { self.pinnedCapture = to }
+                guard self.navigation.valid(to) else { self.stopSharing(.switchFailed); return }
+                self.pinnedCapture = to
                 if desktop { self.startCapture(self.navigation.desktopCapture(to, displayID), on: displayID) }
                 else { self.startCapture(self.navigation.capture(to)) }
             } else if self.displayed {
@@ -694,10 +692,12 @@ final class HostModel: ObservableObject {
             return
         }
         if let dock {
-            guard let sent, dock.press({
+            // Capture teardown invalidated the stream timer. The original
+            // input and video deadlines still apply at the actual Dock press.
+            guard let sent, let pressDeadline = old.outsideDeadline, dock.press({
                 navigation.current() == from && navigation.displayID() == displayID &&
                 CGDisplayBounds(displayID) == display && (-0.5...1).contains(-sent.timeIntervalSinceNow) &&
-                !old.interrupted && transferToken == token
+                !old.interrupted && transferToken == token && ContinuousClock.now < pressDeadline
             }) else {
                 stopSharing(.switchFailed)
                 return

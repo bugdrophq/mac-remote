@@ -712,10 +712,11 @@ final class SessionTests: XCTestCase {
     @MainActor
     func testDesktopResizeAfterCancellationNeedsFreshGrantAndPicture() async throws {
         try await exerciseGeometryChange(resize: true)
+        try await exerciseGeometryChange(resize: true, loseInventory: true)
     }
 
     @MainActor
-    private func exerciseGeometryChange(resize: Bool) async throws {
+    private func exerciseGeometryChange(resize: Bool, loseInventory: Bool = false) async throws {
         let before = SyntheticSource(.display), after = SyntheticSource(.display)
         let original = try XCTUnwrap(before.focus)
         let translation = original.translated(to: original.frame.offsetBy(dx: 123, dy: 0), scratch: nil)
@@ -735,7 +736,8 @@ final class SessionTests: XCTestCase {
             source.selectedFrame = CGRect(x: 0, y: 0, width: 0.5, height: 0.5)
         }
         after.focus = moved
-        let navigation = HostModel.Navigation(current: { moved }, valid: { _ in true },
+        var unambiguous = true
+        let navigation = HostModel.Navigation(current: { moved }, valid: { _ in unambiguous },
             activate: { _ in XCTFail("Move must never activate an app"); return false },
             capture: { focus in XCTAssertEqual(focus, moved); return after },
             desktopCapture: { focus, _ in XCTAssertTrue(resize); XCTAssertEqual(focus, moved); return after })
@@ -772,6 +774,15 @@ final class SessionTests: XCTestCase {
         try await until { after.deliver != nil }
         XCTAssertNil(client.grant)
         XCTAssertFalse(host.controlEnabled || client.hasPicture)
+        if loseInventory {
+            unambiguous = false
+            after.deliver?(frame) {}
+            try await until { host.sharing == nil && !client.hasPicture }
+            XCTAssertFalse(host.controlEnabled)
+            XCTAssertNil(client.grant)
+            XCTAssertTrue(after.sink.actions.isEmpty)
+            return
+        }
         after.deliver?(frame) {}
         try await until { client.grant != nil }
         XCTAssertNotEqual(old, client.grant)
@@ -1061,8 +1072,8 @@ final class SessionTests: XCTestCase {
 
     @MainActor
     func testDesktopSwitchRefusesChangesBeforeAndAfterPress() async throws {
-        enum Change { case takeover, focus, display, pressFailed, wrongDestination, changedAfterPress, ambiguous, changedBeforeFrame }
-        for change in [Change.takeover, .focus, .display, .pressFailed, .wrongDestination, .changedAfterPress, .ambiguous, .changedBeforeFrame] {
+        enum Change { case takeover, focus, display, slowLookup, pressFailed, wrongDestination, changedAfterPress, ambiguous, changedBeforeFrame }
+        for change in [Change.takeover, .focus, .display, .slowLookup, .pressFailed, .wrongDestination, .changedAfterPress, .ambiguous, .changedBeforeFrame] {
             let source = SyntheticSource(.display)
             source.entireDisplayID = CGMainDisplayID()
             source.selectedFrame = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
@@ -1084,6 +1095,7 @@ final class SessionTests: XCTestCase {
             }, dockAction: { _, _ in
                 DesktopInput.DockAction(destination: b) { valid in
                     switch change {
+                    case .slowLookup: Thread.sleep(forTimeInterval: 0.55)
                     case .takeover: source.sink.interrupted = true
                     case .focus: current = b
                     case .display: display &+= 1
@@ -1113,7 +1125,7 @@ final class SessionTests: XCTestCase {
             try await until { client.desktopControl }
             XCTAssertTrue(client.send(.click(.zero)))
             try await until { host.sharing == nil && client.video == nil && !client.switching }
-            XCTAssertEqual(presses, [.takeover, .focus, .display].contains(change) ? 0 : 1)
+            XCTAssertEqual(presses, [.takeover, .focus, .display, .slowLookup].contains(change) ? 0 : 1)
             XCTAssertFalse(host.desktopControl || host.controlEnabled || client.desktopControl)
             XCTAssertTrue(source.sink.actions.isEmpty)
         }

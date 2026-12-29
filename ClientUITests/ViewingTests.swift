@@ -235,7 +235,7 @@ final class ViewingTests: XCTestCase {
         }
         let miss = env["CHECK_OUTSIDE"] == "1"
         let startsInEditor = dock == "editor" || dock == "route"
-        if miss && (!display || roundTrip) { return XCTFail("Use the centered display Calculator only") }
+        if miss && (!display || roundTrip || dock != nil) { return XCTFail("Use the centered display Calculator only") }
         if swipe && (!roundTrip || integrated || !display) { return XCTFail("Use the two-window route") }
         let diagnostics = env["CHECK_DIAGNOSTICS"]
         if diagnostics != nil && display { return XCTFail("Use only the isolated Calculator window") }
@@ -392,6 +392,7 @@ final class ViewingTests: XCTestCase {
         } else { reference = baseline }
         if miss {
             // The operator verifies a clear strip of desktop to the left of Calculator.
+            XCTAssertFalse(app.staticTexts["desktopControl"].exists)
             verifySession()
             let stamp = try XCTUnwrap(live.value as? String)
             XCTAssertTrue(stamp.hasPrefix("Sent 0 · "))
@@ -399,6 +400,8 @@ final class ViewingTests: XCTestCase {
             XCTAssertTrue((0.1...0.42).contains(x))
             app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: reference.origin.y)).tap()
             XCTAssertTrue(app.staticTexts["outsideTap"].waitForExistence(timeout: 3))
+            XCTAssertEqual(app.staticTexts["outsideTap"].label, "Outside the selected window")
+            XCTAssertFalse(app.staticTexts["desktopControl"].exists)
             verifySession()
             XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
             XCTAssertEqual(live.value as? String, stamp.replacingOccurrences(of: "Sent 0", with: "Sent 1"))

@@ -37,7 +37,8 @@ final class ControlSession {
     let label = UInt64.random(in: .min ... .max)
     private(set) var sequence: UInt64 = 0
     private let selectedFrame: CGRect?
-    private(set) var ignoredOutside = false
+    private(set) var outsideDeadline: ContinuousClock.Instant?
+    var ignoredOutside: Bool { outsideDeadline != nil }
     private var lastDrag: ContinuousClock.Instant?
     private(set) var active = true
 
@@ -71,6 +72,7 @@ final class ControlSession {
 
     func receive(_ packet: ControlPacket, now: Date = Date(), videoDeadline: ContinuousClock.Instant? = nil) -> Bool {
         delivery = nil
+        outsideDeadline = nil
         let age = now.timeIntervalSince(packet.sent)
         guard (-0.5...1.0).contains(age) else { return reject(age < -0.5 ? .clockAhead : .late) }
         let actionDeadline = ContinuousClock.now.advanced(by: .seconds(min(0.5, 1 - age)))
@@ -80,13 +82,12 @@ final class ControlSession {
         guard packet.sequence == sequence + 1 else { return reject(.outOfOrder) }
         guard packet.action.valid(dragging: lastDrag != nil) else { return reject(.invalidAction) }
         guard sink.inputMode.permits(packet.action) else { return reject(.unsupported) }
-        ignoredOutside = false
         if case .click(let point) = packet.action, let frame = selectedFrame, !frame.contains(point) {
             // The display sink verified the exact pinned foreground and display
             // geometry in ineligible(). No hit test or delivery has taken place.
             guard !frame.isEmpty, CGRect(x: 0, y: 0, width: 1, height: 1).contains(frame),
                   !sink.interrupted, ContinuousClock.now < deadline else { return reject(.unavailable) }
-            ignoredOutside = true
+            outsideDeadline = deadline
             sequence = packet.sequence
             return true
         }
