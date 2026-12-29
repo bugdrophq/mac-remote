@@ -109,7 +109,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 - [ ] **Navigate.** Start in a Finder window opened directly to the run folder. Visit its child and return. Verify the expected synthetic names. Keep all navigation and file operations inside that folder.
 - [x] **Single selection and disclosure.** Select a file, expand and collapse a neighboring folder in place without losing the selection, then select a different file. Verify selection and contents on both screens.
-- [ ] **Multiple selection.** Select multiple test items. Confirm the exact selection without changing other files.
+- [x] **Multiple selection.** The phone selected all three top-level items with the child folder collapsed, then selected one file again. Both screens matched. Verified unchanged inventory and contents.
 - [ ] **Organize.** Create and rename a folder. Move a disposable file into it. Verify it exists once at the destination and no longer at the source.
 - [ ] **Open and save.** Open the test file, edit it, save under a fresh name inside the test folder and reopen to verify text. Cancel another dialog and verify no file was created. Never overwrite an existing file.
 - [ ] **Reconcile.** Compare the final files with the expected moves and saves. Complete the [cleanup checklist](#disposable-files-and-assets) before closing the case.
@@ -126,13 +126,13 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B9 · Integrated everyday use
 
-Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes. The one-Space rehearsal at 735b518 used the same ordinary host and client as the saved-edit pass. It started at the open local article, scrolled, followed a link, moved the editor 100 points left and returned to a working browser link. Opening the page and changing Spaces during this route remain unverified. Full runs are at 0/3.
+Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes. The one-Space rehearsal at 735b518 used the same ordinary host and client as the saved-edit pass. It started at the open local article, scrolled, followed a link, moved the editor 100 points left and returned to a working browser link. Opening the page and changing Spaces during this route remain unverified. That run also passed correction, calculation, insertion and reconnect. Reset for the Finder keyboard change at 17aad21. Full runs are at 0/3.
 
 - [ ] Open the browser, navigate to a local page, scroll and follow a link.
-- [x] Switch to TextEdit, enter a fresh sentence and correct it.
-- [x] Compute an independent result in Calculator, return to the editor and insert the result exactly once.
+- [ ] Switch to TextEdit, enter a fresh sentence and correct it.
+- [ ] Compute an independent result in Calculator, return to the editor and insert the result exactly once.
 - [ ] Move the scratch window, change Spaces, return to the browser and verify the next action works.
-- [x] Disconnect and reconnect with no inherited view or control. End paired with sharing off. Record every intervention.
+- [ ] Disconnect and reconnect with no inherited view or control. End paired with sharing off. Record every intervention.
 
 ### C · Fix and verify
 
