@@ -46,6 +46,33 @@ private extension XCUIApplication {
         XCTAssertTrue(buttons["Done"].waitForExistence(timeout: 3))
     }
 
+    func sendDraft(_ text: String, field: XCUIElement, check: () -> Void) {
+        let app = self
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        check()
+        XCTAssertTrue(field.isHittable && app.textFields.count == 1)
+        field.typeText(text)
+        // The suggestion row can move the draft bar after typing.
+        // Observe two matching layouts before the single Send tap.
+        let send = app.buttons["sendDraft"]
+        var previous: CGRect?
+        for sample in 1...5 {
+            check()
+            XCTAssertTrue(field.value as? String == text)
+            XCTAssertTrue(send.isEnabled && send.isHittable && send.label == "Send")
+            let keyboard = app.keyboards.firstMatch.frame
+            let bounds = send.frame
+            XCTAssertTrue(bounds.width >= 44 && bounds.height >= 44 && app.frame.contains(bounds))
+            XCTAssertTrue(keyboard.height > 0 && bounds.maxY <= keyboard.minY)
+            if previous == bounds { break }
+            if let previous { print("Draft button moved by \(bounds.minY - previous.minY) points.") }
+            guard sample < 5 else { return XCTFail("Draft layout did not settle") }
+            previous = bounds
+        }
+        send.tap()
+    }
+
     func checkControls(next: String? = nil, keyboard: Bool) {
         openControls()
         if let next { XCTAssertTrue(buttons["Switch to " + next].isHittable) }
@@ -1376,35 +1403,13 @@ private extension XCTestCase {
                 receipt(2)
             }
             check()
-            field.tap()
-            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
-            check()
-            XCTAssertTrue(field.isHittable && app.textFields.count == 1)
-            field.typeText(text)
-            // The suggestion row can move the draft bar after typing.
-            // Observe two matching layouts before the single Send tap.
-            let send = app.buttons["sendDraft"]
-            var previous: CGRect?
-            for sample in 1...5 {
-                check()
-                XCTAssertTrue(field.value as? String == text)
-                XCTAssertTrue(send.isEnabled && send.isHittable && send.label == "Send")
-                let keyboard = app.keyboards.firstMatch.frame
-                let bounds = send.frame
-                XCTAssertTrue(bounds.width >= 44 && bounds.height >= 44 && app.frame.contains(bounds))
-                XCTAssertTrue(keyboard.height > 0 && bounds.maxY <= keyboard.minY)
-                if previous == bounds { break }
-                if let previous { print("Draft button moved by \(bounds.minY - previous.minY) points.") }
-                guard sample < 5 else { return XCTFail("Draft layout did not settle") }
-                previous = bounds
-            }
-            send.tap()
+            app.sendDraft(text, field: field, check: check)
             let sequence = deleting ? 3 : index
             if let desktopGrant {
                 let sent = NSPredicate(format: "value == %@", "Sent \(sequence) · " + desktopGrant)
                 let dispatch = XCTNSPredicateExpectation(predicate: sent, object: live)
                 if XCTWaiter.wait(for: [dispatch], timeout: 3) != .completed {
-                    print("Draft dispatch missing. Editor open: \(field.exists), button visible: \(send.exists).")
+                    print("Draft dispatch missing. Editor open: \(field.exists), button visible: \(app.buttons["sendDraft"].exists).")
                     return XCTFail("No verified dispatch after one Send tap")
                 }
             }
@@ -1758,7 +1763,29 @@ final class ReadingTests: XCTestCase {
     func testLocalAddressField() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CHECK_ADDRESS"] == "1")
+        try localToolbar(history: false)
+    }
+
+    func testLocalHistory() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CHECK_HISTORY"] == "1")
+        try localToolbar(history: true)
+    }
+
+    private func localToolbar(history: Bool) throws {
+        let env = ProcessInfo.processInfo.environment
         let y = try XCTUnwrap(Int(env["ADDRESS_Y"] ?? ""))
+        let route = env["LOCAL_ROUTE"]
+        if history {
+            guard y == 69, route == nil, env["CHECK_ADDRESS"] == nil else {
+                return XCTFail("Use the isolated history fixture")
+            }
+        }
+        if let route {
+            guard route.utf8.count == 8, route.utf8.allSatisfy({ (48...57).contains($0) }) else {
+                return XCTFail("Expected an eight-digit local fixture")
+            }
+        }
         guard (48...86).contains(y) else { return XCTFail("Recheck the centered Safari toolbar") }
         let app = XCUIApplication()
         launchForMeasurement(app)
@@ -1788,7 +1815,7 @@ final class ReadingTests: XCTestCase {
         check()
         XCTAssertFalse(control.exists)
         XCTAssertGreaterThan(screen.width / screen.height, 16.0 / 9.0)
-        let title = "The morning ferry"
+        let title = history ? "Bluebird Pier" : "The morning ferry"
         let initial = try verifyText(title, app: app, surface: surface, check: check)
         print("Local article confirmed. Verify the Safari field on the Mac before desktop approval.")
         XCTAssertTrue(control.waitForExistence(timeout: 75))
@@ -1802,6 +1829,23 @@ final class ReadingTests: XCTestCase {
         let fresh = try verifyText(title, app: app, surface: surface, onMatch: { backing = $0 }, check: check)
         XCTAssertLessThan(hypot(initial.x - fresh.x, initial.y - fresh.y), 3)
         let upright = try XCTUnwrap(backing)
+        if history {
+            try historyRoundTrip(app, backing: upright, grant: grant, check: check)
+            print("History verified. Stop sharing.")
+            XCTAssertTrue(off.waitForExistence(timeout: 45))
+            foreground()
+            XCTAssertFalse(control.exists || live.exists || surface.exists)
+            app.buttons["Disconnect"].tap()
+            XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+            foreground()
+            app.buttons["Control report"].tap()
+            let grants = try archivePhoneReport(app)
+            XCTAssertTrue(grants == [grant])
+            XCTAssertTrue(app.staticTexts["controlReport"].label.contains(
+                "peer stopped trigger=none actions=5 handled=5 keyboard=0 "))
+            app.buttons["Done"].tap()
+            return
+        }
         let context = CIContext()
         let baseline = addressStrip(y: y, orientation: upright, context: context)
         XCTAssertFalse(baseline.isEmpty)
@@ -1829,7 +1873,73 @@ final class ReadingTests: XCTestCase {
         }
         let continued = control.exists && app.staticTexts["desktopControl"].exists &&
             live.value as? String == before.replacingOccurrences(of: "Sent 0", with: "Sent 1")
-        print("Address tap complete. Control retained: \(continued). Toolbar changed: \(changed == 2). Check Mac focus and Stop.")
+        var finalGrant = grant
+        if let route, received && continued && changed == 2 {
+            print("Address tap confirmed. Check Mac field before correction.")
+            Thread.sleep(forTimeInterval: 12)
+            func current(_ count: Int) {
+                check()
+                XCTAssertTrue(control.exists && app.staticTexts["desktopControl"].exists)
+                XCTAssertTrue(live.value as? String == "Sent \(count) · " + finalGrant)
+            }
+            func handled(_ count: Int) {
+                let delivered = NSPredicate(format: "value == %@", "Acknowledged \(count)")
+                let wait = XCTNSPredicateExpectation(predicate: delivered, object: control)
+                XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 4), .completed)
+                current(count)
+                print("Address receipt \(count)")
+            }
+            func key(_ title: String, after count: Int) {
+                current(count)
+                app.openControls()
+                app.buttons["Keys"].tap()
+                let button = app.buttons[title]
+                XCTAssertTrue(button.waitForExistence(timeout: 3) && button.isHittable)
+                current(count)
+                button.tap()
+                handled(count + 1)
+            }
+            func draft(_ text: String, after count: Int, correcting: Bool = false) {
+                current(count)
+                app.openControls()
+                app.buttons["Keyboard"].tap()
+                let field = app.textFields["remoteDraft"]
+                XCTAssertTrue(field.waitForExistence(timeout: 3))
+                var index = count
+                if correcting {
+                    current(index)
+                    app.buttons["Delete"].tap()
+                    index += 1
+                    handled(index)
+                }
+                current(index)
+                app.sendDraft(text, field: field) { current(index) }
+                handled(index + 1)
+            }
+            key("Select All", after: 1)
+            draft("file:///private/tmp/mr" + route + "/port.htmx", after: 2)
+            print("Address typo sent. Inspect the local target.")
+            Thread.sleep(forTimeInterval: 10)
+            draft("l", after: 3, correcting: true)
+            print("Address corrected. Disable Control and check the exact file URL before granting again.")
+            let loss = app.staticTexts["controlLoss"]
+            XCTAssertTrue(loss.waitForExistence(timeout: 45))
+            check()
+            XCTAssertTrue(!control.exists && loss.label == "Control was turned off on the Mac.")
+            print("Address disabled. Recheck the field on the Mac. Stop on any mismatch.")
+            XCTAssertTrue(control.waitForExistence(timeout: 60))
+            let next = try XCTUnwrap(live.value as? String)
+            finalGrant = try XCTUnwrap(next.components(separatedBy: " · ").last)
+            XCTAssertTrue(!finalGrant.isEmpty && finalGrant != grant && !loss.exists)
+            current(0)
+            print("Address regranted. Final independent destination check before Return.")
+            Thread.sleep(forTimeInterval: 12)
+            key("Return", after: 0)
+            try verifyText("Bluebird Pier", app: app, surface: surface) { current(1) }
+            print("Address destination verified. Stop sharing.")
+        } else {
+            print("Address tap complete. Control retained: \(continued). Toolbar changed: \(changed == 2). Check Mac focus and Stop.")
+        }
         // Defer the verdict until the incident is safe. If the operator misses
         // Stop, prefer the normal Disconnect UI over emergency termination.
         let stopped = off.waitForExistence(timeout: 45)
@@ -1849,9 +1959,74 @@ final class ReadingTests: XCTestCase {
         let grants = try archivePhoneReport(app)
         let detail = app.staticTexts["controlReport"].label
         app.buttons["Done"].tap()
-        XCTAssertTrue(grants == [grant])
-        XCTAssertTrue(detail.contains("peer stopped trigger=none actions=1 handled=1 keyboard=0 "))
+        if route == nil {
+            XCTAssertTrue(grants == [grant])
+            XCTAssertTrue(detail.contains("peer stopped trigger=none actions=1 handled=1 keyboard=0 "))
+        } else {
+            XCTAssertTrue(grants == [finalGrant] && finalGrant != grant)
+            XCTAssertTrue(detail.contains("peer stopped trigger=none actions=1 handled=1 keyboard=1 "))
+        }
         XCTAssertTrue(stopped && received && continued && changed == 2)
+    }
+
+    // The operator verifies one local tab with exactly one known Back step.
+    // Never issue a second Back unless the intervening Forward was verified.
+    private func historyRoundTrip(_ app: XCUIApplication, backing: CGImagePropertyOrientation,
+                                  grant: String, check: () -> Void) throws {
+        let surface = app.otherElements["streamSurface"], live = app.staticTexts["liveView"]
+        let control = app.staticTexts["Control on"], screen = app.frame
+        let scale = screen.height / 1080
+        let context = CIContext()
+        func current(_ count: Int) {
+            check()
+            XCTAssertTrue(control.exists && app.staticTexts["desktopControl"].exists)
+            XCTAssertTrue(live.value as? String == "Sent \(count) · " + grant)
+        }
+        func edition(after index: Int, differentFrom previous: String? = nil) throws -> String {
+            for _ in 0..<5 {
+                current(index)
+                let pixels = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+                let upright = CIImage(cgImage: pixels).oriented(backing)
+                let fit = upright.extent.height / 1080
+                let rect = CGRect(x: upright.extent.midX - 550 * fit, y: upright.extent.height - 330 * fit,
+                                  width: 250 * fit, height: 60 * fit)
+                let crop = upright.cropped(to: rect).transformed(by: .init(scaleX: 2, y: 2))
+                let image = try XCTUnwrap(context.createCGImage(crop, from: crop.extent))
+                let request = VNRecognizeTextRequest()
+                request.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: image).perform([request])
+                let lines = request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+                if lines.count == 1, let label = lines.first, label != previous,
+                   label.range(of: "^Edition [2-8][0-9]{3}$", options: .regularExpression) != nil {
+                    try verifyText(label, app: app, surface: surface, enlarge: true) { current(index) }
+                    print("History verified", label)
+                    return label
+                }
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            XCTFail("No confirmed edition")
+            throw CocoaError(.fileReadUnknown)
+        }
+        func tap(_ x: CGFloat, sequence: Int, heading: String) throws {
+            current(sequence - 1)
+            let point = CGVector(dx: (screen.midX + (x - 960) * scale) / screen.width, dy: 69 / 1080)
+            app.coordinate(withNormalizedOffset: point).tap()
+            let match = NSPredicate(format: "value == %@", "Acknowledged \(sequence)")
+            let ack = XCTNSPredicateExpectation(predicate: match, object: control)
+            XCTAssertEqual(XCTWaiter.wait(for: [ack], timeout: 4), .completed)
+            try verifyText(heading, app: app, surface: surface) { current(sequence) }
+            print("History step", sequence, "verified", heading)
+            Thread.sleep(forTimeInterval: 7)
+        }
+        let local = "Bluebird Pier", start = "The morning ferry"
+        _ = try edition(after: 0)
+        try tap(585, sequence: 1, heading: start)
+        try tap(622, sequence: 2, heading: local)
+        let before = try edition(after: 2)
+        try tap(1214, sequence: 3, heading: local)
+        _ = try edition(after: 3, differentFrom: before)
+        try tap(585, sequence: 4, heading: start)
+        try tap(622, sequence: 5, heading: local)
     }
 
     func testScrollAndLink() throws {

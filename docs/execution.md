@@ -54,10 +54,10 @@ The operator handles setup and cleanup with sharing and control off. Rehearse th
 Before B1 or B9, isolate the two unexplained Safari interruptions from the restricted build offline. Record what changed or which new diagnostic distinguishes the failing check before retrying it live. Start ordinary desktop acceptance from zero.
 
 - [x] **Address field.** From the known Safari page, tap the toolbar field. Verify focus, the Keyboard option and continued control before typing.
-- [ ] **Navigate.** Enter a harmless local URL, correct a deliberate typo and verify the exact destination before Return. Confirm a different page heading on both devices.
+- [x] **Navigate.** Enter a harmless local URL, correct a deliberate typo and verify the exact destination before Return. Confirm a different page heading on both devices.
 - [ ] **Cancel.** Begin a second address edit and cancel it. The original page stays put and accepts the next action once.
 - [x] **Read.** Scroll down, reverse to the start, then continue to a known landmark. Verify direction and visible displacement. Follow a link and confirm its destination.
-- [ ] **History.** Use Back, Forward and Reload. Verify the intended page after each and a working action after reload.
+- [x] **History.** Use Back, Forward and Reload. Verify the intended page after each and a working action after reload.
 - [ ] **Tabs.** Open a disposable second tab, switch both ways, close just the new tab and check the first page survives.
 - [ ] **Forms.** On a local page, edit a field, pick a dropdown option, toggle a checkbox and press a button. Verify each value and one visible response with no external submission.
 - [ ] **Second browser.** Repeat address entry, scrolling, link and return in isolated Chrome if available. No personal profiles, suggestions, account use or external search.

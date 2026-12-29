@@ -94,6 +94,51 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testToolbarPressRequiresTheSameEnabledButtonAndNativeAncestry() throws {
+        let button = AXUIElementCreateApplication(12345), other = AXUIElementCreateApplication(12346)
+        let bar = AXUIElementCreateApplication(12347)
+        func candidate(_ hit: AXUIElement, parent: AXUIElement? = nil, frameX: CGFloat = 568,
+                       enabled: Bool? = true, press: Bool = true, identifier: String = "BackButton",
+                       web: Bool = false) -> DesktopInput.ToolbarButton? {
+            DesktopInput.ToolbarButton(hit: hit, path: web ? [] : [parent ?? other, bar],
+                identifier: identifier, enabled: enabled, actions: press ? [kAXPressAction] : [],
+                frame: CGRect(x: frameX, y: 53, width: 36, height: 32), point: CGPoint(x: 585, y: 69))
+        }
+        let initial = try XCTUnwrap(candidate(button))
+        XCTAssertEqual(initial, candidate(button))
+        XCTAssertNotEqual(initial, candidate(other))
+        XCTAssertNotEqual(initial, candidate(button, parent: bar))
+        XCTAssertNotEqual(initial, candidate(button, frameX: 569))
+        XCTAssertNotEqual(initial, candidate(button, identifier: "ForwardButton"))
+        XCTAssertNil(candidate(button, enabled: false))
+        XCTAssertNil(candidate(button, enabled: nil))
+        XCTAssertNil(candidate(button, press: false))
+        XCTAssertNil(candidate(button, identifier: ""))
+        XCTAssertNil(candidate(button, web: true))
+        XCTAssertNil(candidate(button, frameX: 605))
+    }
+
+    func testToolbarReplyBudgetExpiresAndStaysBounded() {
+        let timeout = DesktopInput.ToolbarButton.replyTimeout(remaining:)
+        XCTAssertNil(timeout(.milliseconds(-1)))
+        XCTAssertNil(timeout(.microseconds(999)))
+        XCTAssertEqual(timeout(.milliseconds(1)), 0.001)
+        XCTAssertEqual(timeout(.microseconds(145_999)), 0.145)
+        XCTAssertEqual(timeout(.seconds(1)), 0.3)
+    }
+
+    func testToolbarContainersCannotFallbackToAPositionalClick() {
+        XCTAssertTrue(DesktopInput.ambiguousToolbarContainer(kAXToolbarRole, inToolbar: false))
+        for role in [kAXGroupRole, kAXRadioGroupRole, "AXSegmentedControl"] {
+            XCTAssertTrue(DesktopInput.ambiguousToolbarContainer(role, inToolbar: true))
+            XCTAssertTrue(DesktopInput.ambiguousToolbarContainer(role, inToolbar: nil))
+            XCTAssertFalse(DesktopInput.ambiguousToolbarContainer(role, inToolbar: false))
+        }
+        for role in [kAXButtonRole, kAXStaticTextRole, kAXTextFieldRole, "AXLink"] {
+            XCTAssertFalse(DesktopInput.ambiguousToolbarContainer(role, inToolbar: true))
+        }
+    }
+
     func testToolbarFieldAndItsPresentationLabelCanRequestFocus() {
         let hit = AXUIElementCreateApplication(12345), other = AXUIElementCreateApplication(12346)
         for role in [kAXStaticTextRole, kAXTextFieldRole] {

@@ -1358,19 +1358,81 @@ final class DesktopInput: InputSink {
     // address field. Bind only the one overlapping field in the same group.
     static let addressID = "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
 
-    // A failed AX lookup cannot authorize either a positional click or a
-    // focus change. Stop at web content, never search it for native fields.
-    private func inToolbar(_ hit: AXUIElement) -> Bool? {
+    // Empty means outside the toolbar. A failed lookup is different and
+    // cannot authorize a native press. Never walk out of a web area.
+    private func toolbarPath(_ hit: AXUIElement) -> [AXUIElement]? {
         var item = hit
+        var path: [AXUIElement] = []
         for _ in 0..<12 {
             guard let role = Self.attribute(item, kAXRoleAttribute as CFString) as? String else { return nil }
-            if role == kAXToolbarRole { return true }
-            if role == "AXWebArea" || CFEqual(item, front) { return false }
+            if role == "AXWebArea" || CFEqual(item, front) { return [] }
             guard let parent = Self.attribute(item, kAXParentAttribute as CFString),
                   CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            if role == kAXToolbarRole { return CFEqual(parent, front) ? path : nil }
             item = parent as! AXUIElement
+            path.append(item)
         }
         return nil
+    }
+
+    static func ambiguousToolbarContainer(_ role: String, inToolbar: @autoclosure () -> Bool?) -> Bool {
+        if role == kAXToolbarRole { return true }
+        guard [kAXGroupRole, kAXRadioGroupRole, "AXSegmentedControl"].contains(role) else { return false }
+        return inToolbar() != false
+    }
+
+    struct ToolbarButton: Equatable {
+        let hit: AXUIElement
+        let path: [AXUIElement]
+        let identifier: String
+        let frame: CGRect
+
+        // A toolbar action can navigate before Safari replies. Give that
+        // single press more than the lookup budget, never a second press.
+        static func replyTimeout(remaining: Duration) -> Float? {
+            guard remaining >= .milliseconds(1) else { return nil }
+            let ms = min(remaining, .milliseconds(300)) / .milliseconds(1)
+            return Float(ms.rounded(.down)) / 1000
+        }
+
+        init?(hit: AXUIElement, path: [AXUIElement], identifier: String?, enabled: Bool?,
+              actions: [String]?, frame: CGRect?, point: CGPoint) {
+            guard !path.isEmpty, let identifier, !identifier.isEmpty, enabled == true,
+                  actions?.contains(kAXPressAction) == true, let frame, frame.contains(point)
+            else { return nil }
+            self.hit = hit
+            self.path = path
+            self.identifier = identifier
+            self.frame = frame
+        }
+    }
+
+    private func toolbarButton(_ hit: AXUIElement, path: [AXUIElement], at point: CGPoint) -> ToolbarButton? {
+        var actions: CFArray?
+        guard Self.attribute(hit, kAXRoleAttribute as CFString) as? String == kAXButtonRole,
+              AXUIElementCopyActionNames(hit, &actions) == .success else { return nil }
+        return ToolbarButton(hit: hit, path: path,
+            identifier: Self.attribute(hit, kAXIdentifierAttribute as CFString) as? String,
+            enabled: Self.attribute(hit, kAXEnabledAttribute as CFString) as? Bool,
+            actions: actions as? [String], frame: Self.windowFrame(hit), point: point)
+    }
+
+    private func pressToolbarButton(_ hit: AXUIElement, path: [AXUIElement], at point: CGPoint,
+                                    before deadline: ContinuousClock.Instant) -> Bool {
+        guard let initial = toolbarButton(hit, path: path, at: point),
+              AXUIElementSetMessagingTimeout(hit, 0.1) == .success,
+              let current = target(at: point), CFEqual(current, hit),
+              let ancestry = toolbarPath(current),
+              toolbarButton(current, path: ancestry, at: point) == initial
+        else { return refuse(failure ?? .buttonSetup) }
+        guard available, entireDesktop else { return false }
+        guard let timeout = ToolbarButton.replyTimeout(remaining: ContinuousClock.now.duration(to: deadline))
+        else { return refuse(.deadline) }
+        guard AXUIElementSetMessagingTimeout(hit, timeout) == .success else { return refuse(.buttonSetup) }
+        guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+        delivery = .press
+        let reply = AXUIElementPerformAction(hit, kAXPressAction as CFString)
+        return reply == .success || refuse(reply == .cannotComplete ? .buttonUnconfirmed : .buttonPress)
     }
 
     static func fieldRoute(role: String, inToolbar: @autoclosure () -> Bool?,
@@ -1481,6 +1543,13 @@ final class DesktopInput: InputSink {
         guard let number = foreground?.window ?? window else { return false }
         if nativeSafari, mode == .single {
             guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
+            if entireDesktop && Self.ambiguousToolbarContainer(role, inToolbar: toolbarPath(hit).map { !$0.isEmpty }) {
+                return refuse(.notButton)
+            }
+            if entireDesktop && role == kAXButtonRole {
+                guard let path = toolbarPath(hit) else { return refuse(.buttonSetup) }
+                if !path.isEmpty { return pressToolbarButton(hit, path: path, at: point, before: deadline) }
+            }
             var parentRole: String?
             if role == kAXStaticTextRole, let parent = Self.attribute(hit, kAXParentAttribute as CFString),
                CFGetTypeID(parent) == AXUIElementGetTypeID() {
@@ -1488,7 +1557,7 @@ final class DesktopInput: InputSink {
             }
             guard let link = WebLink.candidate(role: role, parent: parentRole) else { return refuse(.unsafeElement) }
             if link { return pressWebLink(hit, at: point, before: deadline) }
-            guard let route = Self.fieldRoute(role: role, inToolbar: inToolbar(hit), hit: hit,
+            guard let route = Self.fieldRoute(role: role, inToolbar: toolbarPath(hit).map { !$0.isEmpty }, hit: hit,
                                               focused: Self.attribute(ax, kAXFocusedUIElementAttribute as CFString))
             else { return refuse(.unsafeElement) }
             if route == .focus { return focusField(hit, at: point, before: deadline) }
