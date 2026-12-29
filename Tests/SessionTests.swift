@@ -1007,7 +1007,14 @@ final class SessionTests: XCTestCase {
         host.enableControl(for: offer)
         switch outcome {
         case .stop: host.stopSharing()
-        case .disconnect: client.restore()
+        case .disconnect:
+            XCTAssertTrue(client.switching)
+            XCTAssertNil(client.video)
+            client.restore()
+            try await until { host.state == .paired }
+            XCTAssertFalse(client.switching || client.hasPicture || host.controlEnabled)
+            XCTAssertNil(client.video)
+            XCTAssertNil(client.grant)
         case .takeover: first.sink.interrupted = true
         case .invalidPair:
             try await until { second.deliver != nil }

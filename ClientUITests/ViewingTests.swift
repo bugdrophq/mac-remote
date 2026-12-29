@@ -1,17 +1,36 @@
 import XCTest
 import Vision
 
+// During a switch the phone removes the old video before the next grant.
+// Check one hierarchy snapshot so a new surface cannot escape a series of queries.
+private let activeStream = NSPredicate(format: "identifier IN %@ OR label == %@",
+                                       ["liveView", "waitingView", "streamSurface"], "Switching windows…")
+
+final class CleanupTests: XCTestCase {
+    func testTransitionRequiresCleanupButIdleAndReportDoNot() {
+        for id in ["liveView", "waitingView", "streamSurface"] {
+            XCTAssertTrue(activeStream.evaluate(with: ["identifier": id, "label": ""]))
+        }
+        XCTAssertTrue(activeStream.evaluate(with: ["identifier": "", "label": "Switching windows…"]))
+        for id in ["authenticated", "viewOff", "controlReport"] {
+            XCTAssertFalse(activeStream.evaluate(with: ["identifier": id, "label": ""]))
+        }
+    }
+}
+
 private extension XCTestCase {
     func launchForMeasurement(_ app: XCUIApplication) {
         continueAfterFailure = false
+        if ProcessInfo.processInfo.environment["ORDINARY_DESKTOP"] == "1" {
+            XCTAssertEqual(app.state, .notRunning)
+        }
         app.launch()
         addTeardownBlock { [weak self] in
             // Limit emergency cleanup to the client launched by this test.
             // No coordinate fallback, alert handling or foreground takeover.
             guard (self?.testRun?.totalFailureCount ?? 0) > 0, app.state == .runningForeground,
                   !app.alerts.firstMatch.exists,
-                  app.staticTexts["liveView"].exists || app.staticTexts["waitingView"].exists ||
-                  app.otherElements["streamSurface"].exists else { return }
+                  app.descendants(matching: .any).matching(activeStream).firstMatch.exists else { return }
             app.terminate()
             XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
         }
@@ -253,16 +272,7 @@ final class ViewingTests: XCTestCase {
         XCTAssertTrue(digits.allSatisfy { (7...9).contains($0) })
         var expected = String(a * b)
         let app = XCUIApplication()
-        if ordinary { XCTAssertEqual(app.state, .notRunning) }
         launchForMeasurement(app)
-        if disconnectLive {
-            addTeardownBlock {
-                if app.state == .runningForeground, !app.alerts.firstMatch.exists,
-                   app.staticTexts["liveView"].exists || app.staticTexts["authenticated"].exists {
-                    app.terminate()
-                }
-            }
-        }
         let reconnect = app.buttons[display ? "Reconnect" : "windowOnly"]
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         if app.frame.width < app.frame.height {
@@ -800,8 +810,14 @@ final class ViewingTests: XCTestCase {
             XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.alerts.firstMatch.exists)
-            app.buttons["Disconnect"].tap()
-            XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+            if env["CHECK_INTERRUPTED_REPORT"] == "1" {
+                print("Report retained. Restart only the idle Mac host.")
+                XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 60))
+                XCTAssertFalse(surface.exists || live.exists || enabled.exists)
+            } else {
+                app.buttons["Disconnect"].tap()
+                XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+            }
             XCTAssertTrue(app.buttons["Control report"].exists)
             print("Archived phone report and verified a fresh reconnect with the report preserved.")
             return

@@ -11,14 +11,14 @@ final class DesktopTests: XCTestCase {
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
-    private func checkIdle(allowInterruptedReport: Bool = false) {
+    private func checkIdle(allowInterrupted: Bool = false) {
         checkForeground()
         XCTAssertFalse(app.staticTexts["liveView"].exists || app.staticTexts["waitingView"].exists)
         XCTAssertFalse(app.staticTexts["Control on"].exists || app.otherElements["streamSurface"].exists)
         if app.staticTexts["authenticated"].exists {
             XCTAssertTrue(app.staticTexts["viewOff"].exists && app.buttons["Disconnect"].isHittable)
-        } else if allowInterruptedReport && app.buttons["Back"].isHittable {
-            XCTAssertTrue(app.buttons["Control report"].exists)
+        } else if allowInterrupted && app.buttons["Back"].exists {
+            XCTAssertTrue(app.buttons["Back"].isHittable && app.buttons["Forget Mac"].exists)
         } else {
             XCTAssertTrue(app.buttons["Reconnect"].isHittable)
         }
@@ -46,12 +46,21 @@ final class DesktopTests: XCTestCase {
     // The first operation on a returned phone must not activate or relaunch it.
     func testExistingSession() throws {
         let operation = env["DESK_SESSION"] ?? ""
-        try XCTSkipUnless(["inspect", "archive", "clear", "disconnect", "reconnect"].contains(operation))
+        try XCTSkipUnless(["inspect", "archive", "clear", "disconnect", "reconnect", "back"].contains(operation))
         continueAfterFailure = false
         checkForeground()
         let detail = app.staticTexts["controlReport"]
         let report = app.buttons["Control report"]
-        let reading = operation == "archive" || operation == "inspect"
+        let interrupted = ["inspect", "archive", "clear", "back"].contains(operation)
+        if operation == "back" {
+            checkIdle(allowInterrupted: true)
+            XCTAssertFalse(detail.exists || report.exists)
+            XCTAssertTrue(app.buttons["Back"].isHittable)
+            app.buttons["Back"].tap()
+            XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 5))
+            checkIdle()
+            return
+        }
         if operation == "archive", env["DESK_SCROLL"] == "1" {
             // Rehearse returning to an open report partway through reading it.
             let scroll = app.scrollViews.containing(.staticText, identifier: "controlReport").firstMatch
@@ -63,7 +72,7 @@ final class DesktopTests: XCTestCase {
             print("Report scrolled before retrieval.")
         }
         if !detail.exists {
-            checkIdle(allowInterruptedReport: reading)
+            checkIdle(allowInterrupted: interrupted)
             if !report.exists {
                 XCTAssertFalse(operation == "archive" || operation == "clear")
                 print("No report available.")
@@ -92,7 +101,7 @@ final class DesktopTests: XCTestCase {
             XCTAssertTrue(report.exists)
             XCTAssertTrue(operation == "inspect" || operation == "archive", "Review the preserved report before reset.")
         }
-        checkIdle(allowInterruptedReport: reading)
+        checkIdle(allowInterrupted: interrupted)
     }
 
     // Only use with the preceding client's evidence already accounted for.
