@@ -27,7 +27,7 @@ final class HostModel: ObservableObject {
     typealias Focus = DesktopInput.Foreground
     struct Navigation {
         var current: () -> Focus? = { Focus.current(on: CGDisplayBounds(CGMainDisplayID())) }
-        var valid: (Focus) -> Bool = { $0.soleApplication != nil }
+        var valid: (Focus) -> Bool = { $0.validDestination }
         var activate: (Focus) -> Bool = { $0.soleApplication?.activate(options: []) == true }
         var awaitingSpace: (Focus) -> Bool = { $0.awaitingSpace }
         var sliding: (Focus, Focus, CGRect) -> Bool = { $0.slidingFrom($1, on: $2) }
@@ -322,10 +322,10 @@ final class HostModel: ObservableObject {
                 if let moved = control.movedWindow {
                     guard case .drop = packet.action, self.sharing == .display,
                           let from = self.approvedFocus,
-                          moved.isTranslation(of: from) || self.desktopControl && moved.isResize(of: from),
-                          !control.interrupted, self.navigation.current() == moved,
-                          self.navigation.valid(moved) else { self.stopSharing(.switchFailed); return }
-                    self.transition(control, from: from, to: moved, moving: true)
+                          let destination = moved.afterDrop(from: from, desktop: self.desktopControl),
+                          !control.interrupted, self.navigation.current() == destination,
+                          self.navigation.valid(destination) else { self.stopSharing(.switchFailed); return }
+                    self.transition(control, from: from, to: destination, moving: true)
                 } else if packet.action.clickMode == .secondary {
                     // A context menu is outside the approved window.
                     self.endControl(.context, trigger: packet.sequence)

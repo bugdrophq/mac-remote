@@ -360,6 +360,24 @@ final class DesktopInput: InputSink {
         private(set) var article: ReadingTrial?
         // Carry the original scratch binding through switches and verified moves.
         var scratch: ScratchDocument?
+        private(set) var continuingWindow = false
+
+        // A desktop drag changes the bounds of the already focused window.
+        // It must never activate the application or pick a sibling window.
+        func afterDrop(from source: Self, desktop: Bool) -> Self? {
+            guard isTranslation(of: source) || desktop && isResize(of: source) else { return nil }
+            var destination = self
+            #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+            destination.continuingWindow = desktop
+            #endif
+            return destination
+        }
+
+        var validDestination: Bool {
+            guard continuingWindow else { return soleApplication != nil }
+            return Self.current(on: CGDisplayBounds(CGMainDisplayID())) == self &&
+                attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false
+        }
 
         func isTranslation(of source: Self) -> Bool {
             name == source.name && owner == source.owner && window == source.window &&

@@ -232,7 +232,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                         // on the same path as filtered window switches.
                         self.failureReason = "Couldn’t validate the desktop destination."
                         guard self.expectedDisplayID == display.displayID, self.originalFocus == destination,
-                              self.requiredFocus == nil, destination.soleApplication != nil,
+                              self.requiredFocus == nil, destination.validDestination,
                               let input = DesktopInput(window: nil, owner: nil, bounds: bounds,
                                                        document: nil, trial: nil, foreground: destination, captureOnly: true),
                               input.captureValid else { failed(); return }

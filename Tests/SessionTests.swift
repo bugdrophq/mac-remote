@@ -835,10 +835,12 @@ final class SessionTests: XCTestCase {
     func testDesktopResizeAfterCancellationNeedsFreshGrantAndPicture() async throws {
         try await exerciseGeometryChange(resize: true)
         try await exerciseGeometryChange(resize: true, loseInventory: true)
+        try await exerciseGeometryChange(resize: true, changeFocus: true)
     }
 
     @MainActor
-    private func exerciseGeometryChange(resize: Bool, loseInventory: Bool = false) async throws {
+    private func exerciseGeometryChange(resize: Bool, loseInventory: Bool = false,
+                                        changeFocus: Bool = false) async throws {
         let before = SyntheticSource(.display), after = SyntheticSource(.display)
         let original = try XCTUnwrap(before.focus)
         let translation = original.translated(to: original.frame.offsetBy(dx: 123, dy: 0), scratch: nil)
@@ -852,6 +854,13 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(resized.isTranslation(of: original))
         XCTAssertFalse(resized.isResize(of: translation))
         XCTAssertFalse(resized.isResize(of: SyntheticSource.makeFocus(2)))
+        let sibling = SyntheticSource.makeFocus(2).translated(to: resized.frame, scratch: nil)
+        XCTAssertNil(sibling.afterDrop(from: original, desktop: true))
+        XCTAssertNil(resized.afterDrop(from: original, desktop: false))
+        XCTAssertTrue(translation.afterDrop(from: original, desktop: false)?.continuingWindow == false)
+        #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+        XCTAssertTrue(translation.afterDrop(from: original, desktop: true)?.continuingWindow == true)
+        #endif
         let moved = resize ? resized : translation
         for source in [before, after] {
             source.entireDisplayID = CGMainDisplayID()
@@ -859,7 +868,14 @@ final class SessionTests: XCTestCase {
         }
         after.focus = moved
         var unambiguous = true
-        let navigation = HostModel.Navigation(current: { moved }, valid: { _ in unambiguous },
+        var current = moved
+        let navigation = HostModel.Navigation(current: { current }, valid: { candidate in
+            #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+            // Only a same-window desktop change can continue with a sibling.
+            if resize && !candidate.continuingWindow { return false }
+            #endif
+            return unambiguous
+        },
             activate: { _ in XCTFail("Move must never activate an app"); return false },
             capture: { focus in XCTAssertEqual(focus, moved); return after },
             desktopCapture: { focus, _ in XCTAssertTrue(resize); XCTAssertEqual(focus, moved); return after })
@@ -896,8 +912,9 @@ final class SessionTests: XCTestCase {
         try await until { after.deliver != nil }
         XCTAssertNil(client.grant)
         XCTAssertFalse(host.controlEnabled || client.hasPicture)
-        if loseInventory {
-            unambiguous = false
+        if loseInventory || changeFocus {
+            if changeFocus { current = sibling }
+            if loseInventory { unambiguous = false }
             after.deliver?(frame) {}
             try await until { host.sharing == nil && !client.hasPicture }
             XCTAssertFalse(host.controlEnabled)
