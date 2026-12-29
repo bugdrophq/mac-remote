@@ -2918,3 +2918,123 @@ private extension ViewingTests {
         throw CocoaError(.fileReadCorruptFile)
     }
 }
+
+// Calibrated dark list view on the cleared display. The operator checks the
+// disposable directory, file identities and selection independently on macOS.
+final class FileListTests: XCTestCase {
+    func testDisposableList() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CHECK_FILE_LIST"] == "1")
+        let app = XCUIApplication()
+        launchForMeasurement(app)
+        let connect = app.buttons["Reconnect"], off = app.staticTexts["viewOff"]
+        let live = app.staticTexts["liveView"], control = app.staticTexts["Control on"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let screen = app.frame
+        XCTAssertTrue(screen.width == 896 && screen.height == 414 && !app.alerts.firstMatch.exists)
+        connect.tap()
+        XCTAssertTrue(off.waitForExistence(timeout: 10))
+        XCTAssertTrue(live.waitForExistence(timeout: 70))
+        let fit = screen.height / 1080
+        var grant: String?, orientation: CGImagePropertyOrientation?
+        func check(_ n: Int) {
+            XCTAssertTrue(app.state == .runningForeground && !app.alerts.firstMatch.exists)
+            XCTAssertTrue(screen == app.frame && app.otherElements["streamSurface"].frame == screen)
+            XCTAssertTrue(live.label == "Live · Main display" && XCUIDevice.shared.orientation == .landscapeLeft)
+            XCTAssertEqual(control.exists, grant != nil)
+            XCTAssertEqual(app.staticTexts["desktopControl"].exists, grant != nil)
+            if let grant {
+                XCTAssertTrue(live.value as? String == "Sent \(n) · " + grant)
+                XCTAssertTrue(control.value as? String == "Acknowledged \(n)")
+            }
+        }
+        let context = CIContext()
+        // Two independent frames with exact names in order, a disclosure
+        // affordance and a matching selected row. No fallback to a nearby row.
+        func verify(_ count: Int, expanded: Bool, selected: Int?) throws {
+            let names = ["Cedar.txt", "Juniper"] + (expanded ? ["Pier.txt"] : []) + ["Maple.txt"]
+            for _ in 0..<2 {
+                check(count)
+                let shot = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+                check(count)
+                let directions: [CGImagePropertyOrientation] = shot.width > shot.height ? [.up, .down] : [.left, .right]
+                var matched = false
+                for direction in directions where orientation == nil || orientation == direction {
+                    let image = CIImage(cgImage: shot).oriented(direction)
+                    let scale = 1080 / image.extent.height
+                    let source = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                    let left = (source.extent.midX - 960).rounded()
+                    let region = CGRect(x: left + 544, y: 744, width: 127, height: 90)
+                    let patch = source.cropped(to: region).transformed(by: .init(scaleX: 3, y: 3))
+                    let pixels = try XCTUnwrap(context.createCGImage(patch, from: patch.extent))
+                    let request = VNRecognizeTextRequest()
+                    request.usesLanguageCorrection = false
+                    try VNImageRequestHandler(cgImage: pixels).perform([request])
+                    let hits = (request.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+                    guard hits.compactMap({ $0.topCandidates(1).first?.string }) == names else { continue }
+                    for (i, hit) in hits.enumerated() {
+                        let y = 336 - hit.boundingBox.midY * region.height
+                        XCTAssertEqual(y, CGFloat(258 + 22 * i), accuracy: 4)
+                    }
+                    func sample(_ x: Int, _ y: Int, _ width: Int) -> [UInt8] {
+                        let crop = CGRect(x: left + CGFloat(x), y: CGFloat(1080 - y - 5), width: CGFloat(width), height: 10)
+                        var values = [UInt8](repeating: 0, count: width * 10)
+                        context.render(source, toBitmap: &values, rowBytes: width, bounds: crop,
+                                       format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
+                        return values
+                    }
+                    let indicator = sample(515, 280, 9)
+                    XCTAssertGreaterThan(indicator.filter { $0 > 95 }.count, 3)
+                    if let selected {
+                        for i in names.indices {
+                            let band = sample(740, 258 + i * 22, 80)
+                            let luma = band.reduce(0) { $0 + Int($1) } / band.count
+                            if selected == i { XCTAssertGreaterThan(luma, 70) }
+                            else { XCTAssertLessThan(luma, 65) }
+                        }
+                    }
+                    orientation = direction
+                    matched = true
+                    break
+                }
+                XCTAssertTrue(matched, "Verify the Finder list names and positions")
+            }
+        }
+        try verify(0, expanded: false, selected: -1)
+        print("List verified in view only. Check untouched folder before granting.")
+        XCTAssertTrue(control.waitForExistence(timeout: 60))
+        let value = try XCTUnwrap(live.value as? String)
+        grant = String(value.dropFirst("Sent 0 · ".count))
+        XCTAssertTrue(value.hasPrefix("Sent 0 · ") && grant != "")
+        // Single tap in the empty part of the Name column, or on the
+        // disclosure triangle. No file opens or file operations.
+        func tap(_ n: Int, _ x: CGFloat, _ y: CGFloat, expanded: Bool, selected: Int?) throws {
+            try verify(n, expanded: expanded, selected: selected)
+            check(n)
+            let point = CGVector(dx: 0.5 + (x - 960) * fit / screen.width, dy: y / 1080)
+            app.coordinate(withNormalizedOffset: point).tap()
+            let ack = NSPredicate(format: "value == %@", "Acknowledged \(n + 1)")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ack, object: control)],
+                                          timeout: 4), .completed)
+            check(n + 1)
+            print("List action \(n + 1) acknowledged. Verify Mac selection and expansion.")
+            Thread.sleep(forTimeInterval: 8)
+        }
+        try tap(0, 740, 258, expanded: false, selected: -1)
+        try tap(1, 520, 280, expanded: false, selected: 0)
+        try tap(2, 520, 280, expanded: true, selected: nil)
+        try tap(3, 740, 302, expanded: false, selected: nil)
+        try verify(4, expanded: false, selected: 2)
+        print("List selection complete. Stop sharing.")
+        XCTAssertTrue(off.waitForExistence(timeout: 35))
+        XCTAssertFalse(control.exists || live.exists || app.otherElements["streamSurface"].exists)
+        app.buttons["Disconnect"].tap()
+        XCTAssertTrue(connect.waitForExistence(timeout: 6))
+        app.buttons["Control report"].tap()
+        let labels = try archivePhoneReport(app)
+        XCTAssertTrue(labels == [try XCTUnwrap(grant)])
+        XCTAssertTrue(app.staticTexts["controlReport"].label.contains("peer stopped trigger=none actions=4 handled=4 keyboard=0 "))
+        app.buttons["Done"].tap()
+    }
+}
