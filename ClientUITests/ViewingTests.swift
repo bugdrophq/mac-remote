@@ -2191,6 +2191,7 @@ private extension XCTestCase {
         XCTAssertLessThan(departure.y, bottom.y)
         // Preserve the phone report before failing a visual assertion.
         // Unexpected targets and alerts still use emergency teardown.
+        var ends = [1, 2]
         func finishReading(count: Int) throws {
             let stopped = off.waitForExistence(timeout: 35)
             foreground()
@@ -2215,9 +2216,13 @@ private extension XCTestCase {
                 if lengths {
                     let gestures = detail.split(separator: "\n").filter { $0.contains("commands=") }
                     XCTAssertEqual(gestures.count, 4)
-                    for line in gestures {
+                    XCTAssertEqual(ends.count, 4)
+                    XCTAssertEqual(ends.last, count)
+                    var start = 1
+                    for (line, end) in zip(gestures, ends) {
                         XCTAssertTrue(line.contains("direct scroll ended fingers=1 overlay=false wide ") &&
-                                      line.contains(" fit image ") && !line.contains("commands=none"))
+                                      line.contains(" fit image ") && line.hasSuffix("commands=\(start)-\(end)"))
+                        start = end + 1
                     }
                 }
             }
@@ -2290,7 +2295,10 @@ private extension XCTestCase {
                     return XCTFail("Reverse swipe did not restore the heading")
                 }
                 print("Reading returned to departure. Check the Mac.")
-                if lengths { XCTAssertEqual(heading.x, departure.x, accuracy: 3) }
+                if lengths {
+                    XCTAssertEqual(heading.x, departure.x, accuracy: 3)
+                    print("Reading short residual in display points", (departure.y - heading.y) * 1080 / frame.height)
+                }
                 Thread.sleep(forTimeInterval: 6)
                 if lengths {
                     // Cross the 120-point in-flight threshold. One gesture
@@ -2316,6 +2324,7 @@ private extension XCTestCase {
                         print("Reading long displacement in display points", (origin.y - moved.y) * 1080 / frame.height)
                         XCTAssertTrue(live.value as? String == sent)
                         print("Reading long swipe", returning ? "restored" : "advanced", total, "acknowledged")
+                        ends.append(total)
                         scrollCount = total
                         Thread.sleep(forTimeInterval: 7)
                     }
