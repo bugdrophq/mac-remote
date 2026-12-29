@@ -30,7 +30,7 @@ xcodebuild -project MacRemote.xcodeproj -scheme RemoteClient -configuration Debu
   -derivedDataPath .local/DerivedData build-for-testing
 ```
 
-Use the same client arguments with `test-without-building` instead of `build-for-testing`. Run `-only-testing:RemoteClientUITests/ScannerTests` with the QR hidden after the owner has handled Camera access. For supervised pairing only, use a separate configuration that discards automatic and manual attachments even on failure. Keep the original generated run file for other cases. Stop if preparation fails. Keep the QR hidden until the phone reports readiness.
+Use the same client arguments with `test-without-building` instead of `build-for-testing`. Run `-only-testing:RemoteClientUITests/ScannerTests` with the QR hidden after the owner has handled Camera access. For supervised pairing only, use a separate configuration that discards automatic captures even on failure. Never add manual attachments to pairing tests. Xcode can keep explicit attachments despite the retention setting. Keep the original generated run file for other cases. Stop if preparation fails. Keep the QR hidden until the phone reports readiness.
 
 ```sh
 (
