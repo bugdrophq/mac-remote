@@ -94,6 +94,30 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testToolbarPressRequiresTheSameEnabledButtonAndNativeAncestry() throws {
+        let button = AXUIElementCreateApplication(12345), other = AXUIElementCreateApplication(12346)
+        let bar = AXUIElementCreateApplication(12347)
+        func candidate(_ hit: AXUIElement, parent: AXUIElement? = nil, frameX: CGFloat = 568,
+                       enabled: Bool? = true, press: Bool = true, identifier: String = "BackButton",
+                       web: Bool = false) -> DesktopInput.ToolbarButton? {
+            DesktopInput.ToolbarButton(hit: hit, path: web ? [] : [parent ?? other, bar],
+                identifier: identifier, enabled: enabled, actions: press ? [kAXPressAction] : [],
+                frame: CGRect(x: frameX, y: 53, width: 36, height: 32), point: CGPoint(x: 585, y: 69))
+        }
+        let initial = try XCTUnwrap(candidate(button))
+        XCTAssertEqual(initial, candidate(button))
+        XCTAssertNotEqual(initial, candidate(other))
+        XCTAssertNotEqual(initial, candidate(button, parent: bar))
+        XCTAssertNotEqual(initial, candidate(button, frameX: 569))
+        XCTAssertNotEqual(initial, candidate(button, identifier: "ForwardButton"))
+        XCTAssertNil(candidate(button, enabled: false))
+        XCTAssertNil(candidate(button, enabled: nil))
+        XCTAssertNil(candidate(button, press: false))
+        XCTAssertNil(candidate(button, identifier: ""))
+        XCTAssertNil(candidate(button, web: true))
+        XCTAssertNil(candidate(button, frameX: 605))
+    }
+
     func testToolbarFieldAndItsPresentationLabelCanRequestFocus() {
         let hit = AXUIElementCreateApplication(12345), other = AXUIElementCreateApplication(12346)
         for role in [kAXStaticTextRole, kAXTextFieldRole] {
