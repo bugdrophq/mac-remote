@@ -868,7 +868,8 @@ final class DesktopInput: InputSink {
         // subrole. A query failure or an unidentified text field is unsafe.
         guard result == .attributeUnsupported || result == .noValue else { return false }
         if role == kAXTextAreaRole { return app.bundleIdentifier == "com.apple.TextEdit" }
-        return role != kAXTextFieldRole && role != kAXComboBoxRole
+        if role == kAXTextFieldRole { return nativeAddress(element) }
+        return role != kAXComboBoxRole
     }
 
     // Quartz uses a top-left origin. AppKit measures from the bottom of the primary display.
@@ -1170,12 +1171,138 @@ final class DesktopInput: InputSink {
                                  context: nil, eventNumber: 0, clickCount: count, pressure: 1)?.cgEvent
     }
 
+    // Safari can return a static label for the point above its native
+    // address field. Bind only the one overlapping field in the same group.
+    static let addressID = "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
+
+    // A failed AX lookup cannot authorize either a positional click or a
+    // focus change. Stop at web content, never search it for native fields.
+    private func inToolbar(_ hit: AXUIElement) -> Bool? {
+        var item = hit
+        for _ in 0..<12 {
+            guard let role = Self.attribute(item, kAXRoleAttribute as CFString) as? String else { return nil }
+            if role == kAXToolbarRole { return true }
+            if role == "AXWebArea" || CFEqual(item, front) { return false }
+            guard let parent = Self.attribute(item, kAXParentAttribute as CFString),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            item = parent as! AXUIElement
+        }
+        return nil
+    }
+
+    static func fieldRoute(role: String, inToolbar: @autoclosure () -> Bool?,
+                           hit: AXUIElement, focused: @autoclosure () -> CFTypeRef?) -> Delivery? {
+        guard role == kAXStaticTextRole || role == kAXTextFieldRole else { return .posted }
+        guard let toolbar = inToolbar() else { return nil }
+        guard toolbar else { return .posted }
+        guard let current = focused(), CFGetTypeID(current) == AXUIElementGetTypeID() else { return nil }
+        return role == kAXTextFieldRole && CFEqual(hit, current) ? .posted : .focus
+    }
+
+    static func matchesPresentation(_ role: String?, hit: AXUIElement, field: AXUIElement) -> Bool {
+        role == kAXStaticTextRole || (role == kAXTextFieldRole && CFEqual(hit, field))
+    }
+
+    static func sameField(_ hit: AXUIElement, _ candidate: CFTypeRef?) -> Bool {
+        guard let candidate, CFGetTypeID(candidate) == AXUIElementGetTypeID() else { return false }
+        return CFEqual(hit, candidate)
+    }
+
+    private var nativeSafari: Bool {
+        guard foreground != nil, trial == nil, document == nil, app.bundleIdentifier == "com.apple.Safari",
+              let path = app.bundleURL?.path else { return false }
+        return path == "/Applications/Safari.app" || path.hasPrefix("/System/") && path.hasSuffix("/Safari.app")
+    }
+
+    private func toolbarGroup(_ item: AXUIElement) -> AXUIElement? {
+        func parent(_ child: AXUIElement, role: String) -> AXUIElement? {
+            guard let value = Self.attribute(child, kAXParentAttribute as CFString),
+                  CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            let element = value as! AXUIElement
+            return Self.attribute(element, kAXRoleAttribute as CFString) as? String == role ? element : nil
+        }
+        guard let group = parent(item, role: kAXGroupRole), let bar = parent(group, role: kAXToolbarRole),
+              Self.sameField(front, Self.attribute(bar, kAXParentAttribute as CFString)) else { return nil }
+        return group
+    }
+
+    static func addressType(identifier: String?, status: AXError, subrole: String?) -> Bool {
+        guard identifier == addressID else { return false }
+        switch status {
+        case .success: return subrole?.isEmpty == false && subrole != kAXSecureTextFieldSubrole
+        case .attributeUnsupported, .noValue: return subrole == nil
+        default: return false
+        }
+    }
+
+    private func nativeAddress(_ field: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        guard nativeSafari, AXUIElementGetPid(field, &pid) == .success, pid == app.processIdentifier,
+              Self.attribute(field, kAXRoleAttribute as CFString) as? String == kAXTextFieldRole,
+              Self.sameField(front, Self.attribute(field, kAXWindowAttribute as CFString)),
+              toolbarGroup(field) != nil else { return false }
+        var subrole: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+        return Self.addressType(identifier: Self.attribute(field, kAXIdentifierAttribute as CFString) as? String,
+                                status: status, subrole: subrole as? String)
+    }
+
+    static func uniqueCover(_ frames: [CGRect?], at point: CGPoint) -> Int? {
+        var index: Int?
+        for (i, frame) in frames.enumerated() {
+            guard let frame else { return nil }
+            if frame.contains(point) {
+                guard index == nil else { return nil }
+                index = i
+            }
+        }
+        return index
+    }
+
+    private func fieldUnderLabel(_ hit: AXUIElement, at point: CGPoint) -> AXUIElement? {
+        guard Self.windowFrame(hit)?.contains(point) == true, let group = toolbarGroup(hit),
+              let children = Self.attribute(group, kAXChildrenAttribute as CFString) as? [AXUIElement],
+              children.count <= 16, let index = Self.uniqueCover(children.map(Self.windowFrame), at: point)
+        else { return nil }
+        let field = children[index]
+        guard Self.matchesPresentation(Self.attribute(hit, kAXRoleAttribute as CFString) as? String,
+                                       hit: hit, field: field),
+              nativeAddress(field), Self.sameField(group, toolbarGroup(field)) else { return nil }
+        return field
+    }
+
+    private func focusField(_ hit: AXUIElement, at point: CGPoint, before deadline: ContinuousClock.Instant) -> Bool {
+        let key = kAXFocusedAttribute as CFString
+        var writable = DarwinBoolean(false)
+        guard let field = fieldUnderLabel(hit, at: point), let frame = Self.windowFrame(field),
+              AXUIElementSetMessagingTimeout(field, 0.1) == .success,
+              AXUIElementIsAttributeSettable(field, key, &writable) == .success, writable.boolValue,
+              target(at: nil, field: field) != nil,
+              Self.sameField(hit, target(at: point)), Self.sameField(field, fieldUnderLabel(hit, at: point)),
+              Self.windowFrame(field) == frame else { return refuse(failure ?? .unsafeElement) }
+        guard available else { return false }
+        guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+        delivery = .focus
+        guard AXUIElementSetAttributeValue(field, key, kCFBooleanTrue) == .success,
+              let focused = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
+              Self.sameField(field, focused), nativeAddress(field),
+              target(at: nil, field: focused) != nil else { return refuse(.focus) }
+        return available
+    }
+
     // Complete each down/up pair synchronously. Recheck the exact hit
     // before a second click, since the first may have changed the window.
     private func click(_ mode: ClickMode, at point: CGPoint, hit: AXUIElement,
                        before deadline: ContinuousClock.Instant) -> Bool {
         let right = mode == .secondary
         guard let number = foreground?.window ?? window else { return false }
+        if nativeSafari, mode == .single {
+            guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String,
+                  let route = Self.fieldRoute(role: role, inToolbar: inToolbar(hit), hit: hit,
+                                              focused: Self.attribute(ax, kAXFocusedUIElementAttribute as CFString))
+            else { return refuse(.unsafeElement) }
+            if route == .focus { return focusField(hit, at: point, before: deadline) }
+        }
         let frame = foreground?.frame ?? bounds
         for count in 1...mode.count {
             if mode != .single {

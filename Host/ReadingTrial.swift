@@ -150,7 +150,7 @@ extension DesktopInput {
                     return CFEqual(item, web)
                 }
                 if role == kAXTextFieldRole,
-                   attribute(item, kAXIdentifierAttribute as CFString) as? String == "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" {
+                   attribute(item, kAXIdentifierAttribute as CFString) as? String == DesktopInput.addressID {
                     guard !verifiedAddress, let text = attribute(item, kAXValueAttribute as CFString) as? String,
                           let url = URL(string: text), Self.accepts(url, page: page) else { return false }
                     verifiedAddress = true

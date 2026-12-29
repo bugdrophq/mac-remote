@@ -93,6 +93,55 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testToolbarFieldAndItsPresentationLabelCanRequestFocus() {
+        let hit = AXUIElementCreateApplication(12345), other = AXUIElementCreateApplication(12346)
+        for role in [kAXStaticTextRole, kAXTextFieldRole] {
+            XCTAssertEqual(DesktopInput.fieldRoute(role: role, inToolbar: true, hit: hit, focused: other), .focus)
+            XCTAssertEqual(DesktopInput.fieldRoute(role: role, inToolbar: false, hit: hit, focused: other), .posted)
+            XCTAssertNil(DesktopInput.fieldRoute(role: role, inToolbar: nil, hit: hit, focused: other))
+            XCTAssertNil(DesktopInput.fieldRoute(role: role, inToolbar: true, hit: hit, focused: nil))
+            XCTAssertNil(DesktopInput.fieldRoute(role: role, inToolbar: true, hit: hit, focused: kCFBooleanTrue))
+        }
+        for role in [kAXTextFieldRole, kAXTextAreaRole, kAXButtonRole, kAXGroupRole] {
+            XCTAssertEqual(DesktopInput.fieldRoute(role: role, inToolbar: true, hit: hit, focused: hit), .posted)
+        }
+        XCTAssertTrue(DesktopInput.matchesPresentation(kAXStaticTextRole, hit: hit, field: other))
+        XCTAssertTrue(DesktopInput.matchesPresentation(kAXTextFieldRole, hit: hit, field: hit))
+        XCTAssertFalse(DesktopInput.matchesPresentation(kAXTextFieldRole, hit: hit, field: other))
+        XCTAssertFalse(DesktopInput.matchesPresentation(kAXButtonRole, hit: hit, field: other))
+        XCTAssertFalse(DesktopInput.matchesPresentation(nil, hit: hit, field: hit))
+    }
+
+    func testNativeAddressRequiresKnownIdentifierAndExplicitSubroleResult() {
+        let address = DesktopInput.addressID
+        XCTAssertTrue(DesktopInput.addressType(identifier: address, status: .attributeUnsupported, subrole: nil))
+        XCTAssertTrue(DesktopInput.addressType(identifier: address, status: .noValue, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: nil, status: .noValue, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: "other", status: .noValue, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: address, status: .cannotComplete, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: address, status: .success, subrole: nil))
+        XCTAssertFalse(DesktopInput.addressType(identifier: address, status: .success, subrole: kAXSecureTextFieldSubrole))
+    }
+
+    func testToolbarLabelRequiresOneUnambiguousCover() {
+        let point = CGPoint(x: 960, y: 69)
+        let field = CGRect(x: 710, y: 51, width: 510, height: 36)
+        let accessory = field.offsetBy(dx: 520, dy: 0)
+        XCTAssertEqual(DesktopInput.uniqueCover([accessory, field], at: point), 1)
+        XCTAssertNil(DesktopInput.uniqueCover([field, field], at: point))
+        XCTAssertNil(DesktopInput.uniqueCover([nil, field], at: point))
+        XCTAssertNil(DesktopInput.uniqueCover([accessory], at: point))
+    }
+
+    func testFieldIdentityRejectsUnavailableOrChangedHitAndFocus() {
+        // Opaque handles only. Do not query any live application.
+        let field = AXUIElementCreateApplication(12345)
+        XCTAssertTrue(DesktopInput.sameField(field, field))
+        XCTAssertFalse(DesktopInput.sameField(field, nil))
+        XCTAssertFalse(DesktopInput.sameField(field, kCFBooleanTrue))
+        XCTAssertFalse(DesktopInput.sameField(field, AXUIElementCreateApplication(12346)))
+    }
+
     func testClickCarriesWindowRelativePositionAndCount() throws {
         let frame = CGRect(x: 213, y: 77, width: 610, height: 860)
         let point = CGPoint(x: 332, y: 292)
