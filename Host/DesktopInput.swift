@@ -1151,7 +1151,8 @@ final class DesktopInput: InputSink {
               CFEqual(initial, focused), !IsSecureEventInputEnabled(), app.isActive,
               ContinuousClock.now < deadline else { return false }
         if flags.contains(.maskCommand) {
-            let mapped = NSEvent(cgEvent: down)?.characters(byApplyingModifiers: .command)
+            let modifiers: NSEvent.ModifierFlags = flags.contains(.maskShift) ? [.command, .shift] : .command
+            let mapped = NSEvent(cgEvent: down)?.characters(byApplyingModifiers: modifiers)
             guard Self.matchesCommand(action, character: mapped) else { return false }
         }
         // Command applies to this event pair only. Never hold a modifier
@@ -1419,6 +1420,10 @@ final class DesktopInput: InputSink {
         switch action {
         case .key(.selectAll): return character == "a"
         case .key(.undo): return character == "z"
+        case .key(.redo): return character == "Z"
+        case .key(.cut): return character == "x"
+        case .key(.copy): return character == "c"
+        case .key(.paste): return character == "v"
         default: return false
         }
     }
@@ -1429,6 +1434,10 @@ final class DesktopInput: InputSink {
         case .delete: return (CGKeyCode(kVK_Delete), [])
         case .key(.selectAll): return (CGKeyCode(kVK_ANSI_A), .maskCommand)
         case .key(.undo): return (CGKeyCode(kVK_ANSI_Z), .maskCommand)
+        case .key(.redo): return (CGKeyCode(kVK_ANSI_Z), [.maskCommand, .maskShift])
+        case .key(.cut): return (CGKeyCode(kVK_ANSI_X), .maskCommand)
+        case .key(.copy): return (CGKeyCode(kVK_ANSI_C), .maskCommand)
+        case .key(.paste): return (CGKeyCode(kVK_ANSI_V), .maskCommand)
         case .key(.enter): return (CGKeyCode(kVK_Return), [])
         case .key(.escape): return (CGKeyCode(kVK_Escape), [])
         case .key(.tab): return (CGKeyCode(kVK_Tab), [])

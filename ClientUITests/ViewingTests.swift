@@ -916,7 +916,9 @@ final class ScratchTests: XCTestCase {
     func testClearedDisplayKeyboard() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["CLEARED_DISPLAY_EDITOR"] == "1" && env["SCRATCH_ONLY"] == nil)
-        try correction(display: true)
+        let editing = env["CHECK_EDIT_KEYS"] == "1"
+        if editing && env["ORDINARY_DESKTOP"] != "1" { return XCTFail("Use the ordinary desktop") }
+        try correction(display: true, commands: editing)
     }
 
     // The operator changes focus only between verified disposable windows.
@@ -1039,7 +1041,8 @@ final class ScratchTests: XCTestCase {
         XCTAssertFalse(control.exists || app.buttons["Keyboard"].exists)
         print("Scratch view only. Waiting for the session grant.")
         XCTAssertTrue(control.waitForExistence(timeout: 60))
-        try exerciseEditor(app, number: number, display: display, commands: commands, selection: selection)
+        try exerciseEditor(app, number: number, display: display, commands: commands, selection: selection,
+                           desktop: display && commands)
         XCTAssertTrue(off.waitForExistence(timeout: 40))
         XCTAssertFalse(control.exists || live.exists || surface.exists || app.buttons["Keyboard"].exists)
         foreground()
@@ -1062,6 +1065,7 @@ private extension XCTestCase {
         func check() {
             foreground()
             XCTAssertTrue(live.exists && live.label == "Live · " + target && control.exists && surface.exists)
+            if desktop { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
         }
         func receipt(_ index: Int) {
             #if DEBUG
@@ -1102,6 +1106,12 @@ private extension XCTestCase {
             XCTAssertFalse(app.textFields["remoteDraft"].exists)
             app.openControls()
             app.buttons["Keys"].tap()
+            if title == "Redo" {
+                let edit = app.buttons["Edit on Mac"]
+                XCTAssertTrue(edit.waitForExistence(timeout: 3))
+                check()
+                edit.tap()
+            }
             if ["Left", "Right", "Up", "Down"].contains(title) {
                 let arrows = app.buttons["Arrows"]
                 XCTAssertTrue(arrows.waitForExistence(timeout: 3))
@@ -1197,15 +1207,16 @@ private extension XCTestCase {
             XCTAssertFalse(app.buttons["Keys"].exists || app.buttons["Keyboard"].exists)
             print("Scratch control ended after right-click. Verify Mac menu and Stop.")
         } else {
-            let draft = "boat \(number) is red"
-            let corrected = "boat \(number) is ready."
+            let name = desktop && commands ? "Café" : "boat"
+            let draft = "\(name) \(number) is red"
+            let corrected = "\(name) \(number) is ready."
             send(draft, deleting: false)
             try verifyText(draft, app: app, surface: surface, enlarge: integrated || desktop, check: check)
             print("Scratch first text verified.")
             if desktop { Thread.sleep(forTimeInterval: 7) }
             send("ady.", deleting: true)
             try verifyText(corrected, app: app, surface: surface, enlarge: integrated || desktop, check: check)
-            if desktop { return }
+            if desktop && !commands { return }
             if commands || integrated {
                 print("Scratch corrected text verified. Check the Mac.")
                 command("Select All", index: 4)
@@ -1216,6 +1227,21 @@ private extension XCTestCase {
                 command("Undo", index: 6)
                 try verifyText(corrected, app: app, surface: surface, enlarge: integrated || desktop, check: check)
                 print("Scratch undo verified. Check the Mac.")
+                if desktop {
+                    command("Redo", index: 7)
+                    try verifyText(replacement, app: app, surface: surface, enlarge: true, check: check)
+                    print("Scratch redo verified. Check the Mac.")
+                    command("Right", index: 8)
+                    command("Return", index: 9)
+                    command("Tab", index: 10)
+                    send("boat 46", deleting: false, index: 11)
+                    command("Left", index: 12)
+                    send("2", deleting: false, index: 13)
+                    try verifyText(replacement, app: app, surface: surface, enlarge: true, check: check)
+                    try verifyText("boat 426", app: app, surface: surface, enlarge: true, check: check)
+                    print("Verify both lines and the tab on the Mac. Stop sharing.")
+                    return
+                }
                 if integrated {
                     try moveOnDisplay(app, text: corrected, check: check)
                     return

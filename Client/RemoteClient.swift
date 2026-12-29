@@ -293,6 +293,9 @@ private struct DesktopView: View {
                     .accessibilityHint("Applies to the next tap. Right-click ends control.")
                     Menu("Keys") {
                         keys([.selectAll, .undo, .enter, .tab, .escape], grant: grant)
+                        if client.desktopEditing {
+                            Menu("Edit on Mac") { keys([.cut, .copy, .paste, .redo], grant: grant) }
+                        }
                         Menu("Arrows") { keys([.left, .right, .up, .down], grant: grant) }
                     }
                 }

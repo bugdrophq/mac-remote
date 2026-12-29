@@ -26,6 +26,7 @@ final class ClientModel: ObservableObject {
     @Published private(set) var controlLoss: ControlReason?
     @Published private(set) var outsideTap: UInt64?
     @Published private(set) var desktopControl = false
+    private(set) var desktopEditing = false
     private var label: UInt64?
     private var requestedSwitch: UUID?
     #if DEBUG
@@ -189,7 +190,7 @@ final class ClientModel: ObservableObject {
                 self.video = video
             case (.connected, .requestClosed(let id)):
                 if self.controlAsk == .pending(id) { self.controlAsk = .closed }
-            case (.connected, .control(let id, let grant, let alternate, let notice, let mode, let requestID, let desktop))
+            case (.connected, .control(let id, let grant, let alternate, let notice, let mode, let requestID, let desktop, let editKeys))
                 where id == self.streamID:
                 guard self.active else { self.restore(); return }
                 if desktop == true && (grant == nil || self.target != .display || only != nil || alternate != nil) {
@@ -210,6 +211,7 @@ final class ClientModel: ObservableObject {
                 }
                 self.alternate = grant == nil ? nil : alternate
                 self.desktopControl = desktop == true
+                self.desktopEditing = self.desktopControl && mode == .full && editKeys == true
                 self.resetClick()
                 self.controlAsk = grant == nil ? requestID.map(ControlAsk.available) ?? .unavailable : .unavailable
                 self.inputMode = grant == nil ? .tap : mode ?? .tap
@@ -294,7 +296,9 @@ final class ClientModel: ObservableObject {
                 if ready != self.hasPicture {
                     self.hasPicture = ready
                     guard ready else { channel.close(); return }
-                    if let id = self.streamID { channel.send(.displayed(id, inputVersion: InputVersion.desktop.rawValue)) }
+                    if let id = self.streamID {
+                        channel.send(.displayed(id, inputVersion: InputVersion.desktop.rawValue, editKeys: true))
+                    }
                 }
             }
             if self.lastResponse.duration(to: .now) > .seconds(5) { channel.close() }
@@ -329,7 +333,7 @@ final class ClientModel: ObservableObject {
     @discardableResult
     func send(_ action: RemoteAction) -> Bool {
         guard active, state == .connected, hasPicture, let streamID, let grant, let peer,
-              inputMode.permits(action), action.valid(dragging: dragging) else { return false }
+              inputMode.permits(action, desktopEditing: desktopEditing), action.valid(dragging: dragging) else { return false }
         guard sent - applied < (action.finishesDrag ? 9 : 8) else {
             switch action {
             case .move, .scroll:
@@ -389,6 +393,7 @@ final class ClientModel: ObservableObject {
         requestedSwitch = nil
         outsideTap = nil
         desktopControl = false
+        desktopEditing = false
         inputMode = .tap
         controlAsk = .unavailable
     }

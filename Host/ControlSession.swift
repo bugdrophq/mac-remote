@@ -37,12 +37,14 @@ final class ControlSession {
     let label = UInt64.random(in: .min ... .max)
     private(set) var sequence: UInt64 = 0
     private let selectedFrame: CGRect?
+    private let desktopEditing: Bool
     private(set) var outsideDeadline: ContinuousClock.Instant?
     var ignoredOutside: Bool { outsideDeadline != nil }
     private var lastDrag: ContinuousClock.Instant?
     private(set) var active = true
 
-    init(stream: UUID, sink: InputSink, selectedFrame: CGRect? = nil) {
+    init(stream: UUID, sink: InputSink, selectedFrame: CGRect? = nil, desktopEditing: Bool = false) {
+        self.desktopEditing = desktopEditing
         self.stream = stream
         self.sink = sink
         self.selectedFrame = selectedFrame
@@ -81,7 +83,7 @@ final class ControlSession {
         guard packet.stream == stream, packet.grant == id else { return reject(.wrongGrant) }
         guard packet.sequence == sequence + 1 else { return reject(.outOfOrder) }
         guard packet.action.valid(dragging: lastDrag != nil) else { return reject(.invalidAction) }
-        guard sink.inputMode.permits(packet.action) else { return reject(.unsupported) }
+        guard sink.inputMode.permits(packet.action, desktopEditing: desktopEditing) else { return reject(.unsupported) }
         if case .click(let point) = packet.action, let frame = selectedFrame, !frame.contains(point) {
             // The display sink verified the exact pinned foreground and display
             // geometry in ineligible(). No hit test or delivery has taken place.

@@ -16,6 +16,7 @@ final class HostModel: ObservableObject {
     @Published private(set) var restriction: CaptureTarget?
     @Published private(set) var displayed = false
     private var inputVersion = InputVersion.strict
+    private var peerEditKeys = false
     @Published private(set) var controlledApp: String?
     @Published private(set) var desktopControl = false
     var controlEnabled: Bool { controlledApp != nil }
@@ -255,9 +256,10 @@ final class HostModel: ObservableObject {
                 self.expectHeartbeat(channel)
                 channel.send(.pong)
                 if self.state == .confirming { self.state = .connected }
-            case (.connected, .displayed(let id, let version)):
+            case (.connected, .displayed(let id, let version, let editKeys)):
                 if self.delivered, self.source != nil, self.streamID == id, !self.displayed {
                     self.inputVersion = InputVersion(peer: version)
+                    self.peerEditKeys = editKeys == true
                     self.displayed = true
                 }
             case (.connected, .askForControl(let id)):
@@ -539,7 +541,8 @@ final class HostModel: ObservableObject {
         let frame = inputVersion == .strict ? nil : source?.selectedFrame
         guard !desktop || frame != nil else { return }
         (sink as? DesktopInput)?.allowsResize = desktop
-        let session = ControlSession(stream: streamID, sink: sink, selectedFrame: frame)
+        let editKeys = desktop && peerEditKeys && sink.inputMode == .full
+        let session = ControlSession(stream: streamID, sink: sink, selectedFrame: frame, desktopEditing: editKeys)
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         mouseUpOnStop = false
         #endif
@@ -562,7 +565,7 @@ final class HostModel: ObservableObject {
         #endif
         peer.send(.control(streamID, session.id, alternate: alternate?.name,
                            notice: ControlNotice(label: session.label), mode: sink.inputMode,
-                           desktop: desktop ? true : nil))
+                           desktop: desktop ? true : nil, editKeys: editKeys ? true : nil))
         let check = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
             guard let self, let control = self.control else { timer.invalidate(); return }
             if let reason = control.ineligible() {
@@ -800,6 +803,7 @@ final class HostModel: ObservableObject {
         #endif
         displayed = false
         inputVersion = .strict
+        peerEditKeys = false
         delivered = false
         let old = source
         source = nil
