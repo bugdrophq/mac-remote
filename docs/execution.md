@@ -68,7 +68,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [x] **Keys.** Insert a line break and tab. Move the caret with arrows and delete one character. Check the surrounding text remains intact.
 - [ ] **Selection.** Select a word, then a longer span. Replace only the selection. Undo and redo with the expected text after each. Select All, replacement, Undo and Redo passed in the keyboard test. Word and partial-span selections remain open.
 - [ ] **Clipboard.** From the phone, copy a unique synthetic selection in scratch TextEdit and paste it once. Cut and paste a second selection. Verify source and destination on both screens. Use only the Mac clipboard. Never read or log prior contents. Record only the change count before each copy or cut. Require a new count and an exact match to the expected synthetic selection. Verify the count remains stable through comparison and immediately before paste or cleanup. If it changes unexpectedly, skip the paste and leave the clipboard untouched. During cleanup, clear only the last verified test value if still current and verify removal.
-- [ ] **Continuity.** Switch away and back. Confirm the saved edit survives. Leave a draft unsent and switch or disconnect. Check neither window receives it.
+- [ ] **Continuity.** Switch away and back. Confirm the saved edit survives. Leave a draft unsent and switch or disconnect. Check neither window receives it. The unsent draft was discarded across suspension and reconnect. Saved edit continuity across windows remains open.
 
 #### B3 · Mouse and touch
 
@@ -115,7 +115,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 - [x] **Control lifecycle.** Prove view-only denial, enable, Disable with the image still live, another denied input and a fresh explicit grant. Verify exactly one intended effect after regrant.
 - [ ] **Interruption.** Stop mid-drag, then separately disconnect mid-drag. Verify release, cleared video, no delayed drop and no inherited action after reconnect.
-- [ ] **Suspension.** Background the phone with an unsent draft. Resume and reconnect. Verify discarded draft, fresh picture and fresh authorization.
+- [x] **Suspension.** Background the phone with an unsent draft. Resume and reconnect. Verify discarded draft, fresh picture and fresh authorization.
 - [ ] **Host restart.** Restart only the test host. Verify the old session ends, saved pairing works and neither viewing nor control resumes without approval.
 - [ ] **Unexpected loss.** Preserve paired reports. Verify the displayed explanation, request control once, reauthorize locally and confirm the next tap succeeds without replay.
 - [ ] **Synthetic safeguards.** Exercise lock, secure input, system prompts, ambiguous targets, local takeover, stale commands, old frames and invalid grants. Assert no delivery and release of held input as applicable.
