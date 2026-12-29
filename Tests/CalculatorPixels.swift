@@ -6,8 +6,46 @@ import Vision
 struct CalculatorPixels {
     let answers: Set<String>
     let keypad: Bool
-    let observations: Int
     let litPercent: Int
+    var seven: CGPoint? { grid?.origin }
+    let grid: Grid?
+
+    // Only infer multiplication and equals positions from a verified
+    // basic Calculator layout on the disposable, window-only rig.
+    struct Grid {
+        let origin: CGPoint
+        let dx: CGFloat
+        let dy: CGFloat
+        // Calibrate from at least four visible digit keys. Some phone PNGs
+        // have the opposite backing rotation from the test recording.
+        static func locate(_ keys: [Int: CGPoint]) -> Grid? {
+            guard keys.count >= 4 else { return nil }
+            for inverted in [false, true] {
+                let samples = keys.map { digit, value in
+                    (column: CGFloat((digit - 4) % 3), row: CGFloat(digit < 7 ? 1 : 0),
+                     p: inverted ? CGPoint(x: 1 - value.x, y: 1 - value.y) : value)
+                }
+                guard let left = samples.min(by: { $0.column < $1.column }),
+                      let right = samples.max(by: { $0.column < $1.column }),
+                      let top = samples.first(where: { $0.row == 0 }),
+                      let bottom = samples.first(where: { $0.row == 1 }),
+                      right.column > left.column else { continue }
+                let dx = (right.p.x - left.p.x) / (right.column - left.column)
+                let dy = bottom.p.y - top.p.y
+                let start = CGPoint(x: left.p.x - left.column * dx, y: top.p.y)
+                guard (0.015...0.05).contains(dx), (0.035...0.1).contains(dy),
+                      abs(start.x + 1.5 * dx - 0.5) < 0.012,
+                      samples.allSatisfy({ abs(start.x + dx * $0.column - $0.p.x) < 0.005 &&
+                                           abs(start.y + dy * $0.row - $0.p.y) < 0.008 }) else { continue }
+                return Grid(origin: start, dx: dx, dy: dy)
+            }
+            return nil
+        }
+
+        func point(column: Int, row: Int) -> CGPoint {
+            CGPoint(x: origin.x + CGFloat(column) * dx, y: origin.y + CGFloat(row) * dy)
+        }
+    }
 
     init(_ image: CGImage) throws {
         let w = CGFloat(image.width), h = CGFloat(image.height)
@@ -35,7 +73,23 @@ struct CalculatorPixels {
         let tokens = Set((request.results ?? []).compactMap {
             $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines)
         })
-        observations = tokens.count
+        // Optical location on the calibrated landscape phone, in top-left
+        // normalized coordinates. Resolve rotation from the observed key rows.
+        func key(_ label: String) -> CGPoint? {
+            let hits = (request.results ?? []).filter { $0.topCandidates(1).first?.string == label }
+            guard hits.count == 1, let box = hits.first?.boundingBox else { return nil }
+            return CGPoint(x: 0.35 + box.midX * 0.30, y: 0.35 + (1 - box.midY) * 0.30)
+        }
+        func locate() -> Grid? {
+            var keys = [Int: CGPoint]()
+            for digit in 4...9 { keys[digit] = key(String(digit)) }
+            return Grid.locate(keys)
+        }
+        if let found = locate() { grid = found }
+        else if w < h && tokens.count >= 3 {
+            try VNImageRequestHandler(cgImage: image, orientation: .left).perform([request])
+            grid = locate()
+        } else { grid = nil }
         keypad = tokens.intersection(["4", "5", "6", "7", "8", "9", "%", "AC"]).count >= 3
         answers = tokens.filter { $0.count == 3 && $0.allSatisfy(\.isNumber) }
     }

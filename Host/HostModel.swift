@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import Network
@@ -12,12 +13,31 @@ final class HostModel: ObservableObject {
     @Published private(set) var trust: Trust?
     @Published private(set) var sharing: CaptureTarget?
     @Published private(set) var captureError: String?
-    @Published private(set) var windowOnly = false
+    @Published private(set) var restriction: CaptureTarget?
+    @Published private(set) var displayed = false
+    @Published private(set) var controlEnabled = false
+    #if DEBUG && LOCAL_CALCULATOR_SETUP
+    @Published private(set) var moving = false
+    @Published private(set) var mouseUpOnStop = false
+    #endif
+    struct ControlRequest: Equatable {
+        let target: CaptureTarget
+        let foreground: DesktopInput.Foreground?
+        var label: String { foreground?.name ?? target.rawValue }
+        fileprivate let stream: UUID
+        fileprivate let decision: UUID
+    }
+    private var decision = UUID()
+    private var control: ControlSession?
+    private var controlCheck: Timer?
     private var streamID = UUID()
+    private var delivered = false
     private var resumeEncoder: (() -> Void)?
+    private var receiptTimeout: DispatchWorkItem?
     private var source: VideoSource?
     private var listener: NWListener?
     private var peer: Channel?
+    private var waitingReconnect: NWConnection?
     private var silence: DispatchWorkItem?
     private var expiry: DispatchWorkItem?
     #if DEBUG
@@ -25,13 +45,21 @@ final class HostModel: ObservableObject {
     @Published private(set) var scanBound: Duration?
     #endif
 
+    private var termination: NSObjectProtocol?
     private let store: PairingStore
     private let network: PairingNetwork
 
     init(store: PairingStore = .keychain, network: PairingNetwork = PairingNetwork()) {
         self.store = store
         self.network = network
+        termination = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.shutdown() }
         restore()
+    }
+
+    deinit {
+        if let termination { NotificationCenter.default.removeObserver(termination) }
     }
 
     func restore() {
@@ -91,6 +119,7 @@ final class HostModel: ObservableObject {
                 guard let self, let server, server === self.listener else { return }
                 switch status {
                 case .ready:
+                    guard self.state == .preparing else { return }
                     #if DEBUG
                     if invitation != nil { self.revealStart = .now }
                     #endif
@@ -102,8 +131,14 @@ final class HostModel: ObservableObject {
                 }
             }
             server.newConnectionHandler = { [weak self, weak server] connection in
-                guard let self, let server, server === self.listener, self.peer == nil else {
-                    connection.cancel()
+                guard let self, let server, server === self.listener else { connection.cancel(); return }
+                guard self.peer == nil else {
+                    // The phone may resume before a cancelled handshake has
+                    // drained. Hold at most one unopened connection, and only
+                    // until that handshake closes or starts authentication.
+                    if self.state == .paired, self.waitingReconnect == nil {
+                        self.waitingReconnect = connection
+                    } else { connection.cancel() }
                     return
                 }
                 self.accept(connection)
@@ -132,7 +167,7 @@ final class HostModel: ObservableObject {
                     try self.store.save(pending)
                     self.trust = pending
                     self.expiry?.cancel()
-                    self.windowOnly = false
+                    self.restriction = nil
                     self.state = .confirming
                     self.expectHeartbeat(channel)
                     channel.send(.authenticated)
@@ -140,8 +175,10 @@ final class HostModel: ObservableObject {
                     self.cancel()
                     self.state = .error("Couldn’t save pairing on this Mac. Start again.")
                 }
-            case (.paired, .reconnect(let windowOnly)):
-                self.windowOnly = windowOnly
+            case (.paired, .reconnectScoped(let only)):
+                self.waitingReconnect?.cancel()
+                self.waitingReconnect = nil
+                self.restriction = only
                 self.state = .confirming
                 self.expectHeartbeat(channel)
                 channel.send(.authenticated)
@@ -149,9 +186,26 @@ final class HostModel: ObservableObject {
                 self.expectHeartbeat(channel)
                 channel.send(.pong)
                 if self.state == .confirming { self.state = .connected }
+            case (.connected, .displayed(let id)):
+                if self.delivered, self.source != nil, self.streamID == id { self.displayed = true }
+            case (.connected, .input(let packet)):
+                guard let control = self.control, packet.stream == self.streamID, packet.grant == control.id
+                else { return }
+                guard control.receive(packet) else {
+                    self.disableControl()
+                    return
+                }
+                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                if case .move = packet.action, !self.moving { self.moving = true }
+                if packet.action.finishesDrag { self.moving = false }
+                #endif
+                channel.send(.applied(control.id, packet.sequence))
             case (.connected, .acceptedFrame(let id)):
                 guard self.streamID == id else { return }
+                if self.resumeEncoder != nil { self.delivered = true }
                 let resume = self.resumeEncoder
+                self.receiptTimeout?.cancel()
+                self.receiptTimeout = nil
                 self.resumeEncoder = nil
                 resume?()
             default: channel.close()
@@ -166,8 +220,16 @@ final class HostModel: ObservableObject {
                 self.stop()
                 self.state = .error("Pairing was interrupted. Check the phone, then try again.")
             } else if self.listener == nil { self.restore() }
-            else if self.trust != nil { self.state = .paired }
+            else if self.trust != nil {
+                self.state = .paired
+                if let next = self.waitingReconnect {
+                    self.waitingReconnect = nil
+                    self.accept(next)
+                }
+            }
         }
+        // Bound even a ready transport that never sends a reconnect request.
+        if state == .paired { expectHeartbeat(channel) }
         channel.start()
     }
 
@@ -207,7 +269,7 @@ final class HostModel: ObservableObject {
 
     func startSharing(_ capture: VideoSource) {
         guard state == .connected, trust != nil, let channel = peer, source == nil else { return }
-        guard !windowOnly || capture.target == .calculator else { return }
+        guard restriction == nil || capture.target == restriction else { return }
         captureError = nil
         streamID = UUID()
         source = capture
@@ -218,6 +280,14 @@ final class HostModel: ObservableObject {
                   self.state == .connected else { return }
             guard self.resumeEncoder == nil else { self.stopSharing(); return }
             self.resumeEncoder = sent
+            // Heartbeats prove connectivity, not progress on a changed picture.
+            let timeout = DispatchWorkItem { [weak self, weak capture] in
+                guard let self, let capture, self.source === capture, self.resumeEncoder != nil else { return }
+                self.stopSharing()
+                self.captureError = "The iPhone stopped accepting video. Start sharing again."
+            }
+            self.receiptTimeout = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: timeout)
             channel.sendVideo(data)
         }, failed: { [weak self, weak capture] in
             guard let self, let capture, self.source === capture else { return }
@@ -226,13 +296,70 @@ final class HostModel: ObservableObject {
         })
     }
 
+    var controlRequest: ControlRequest? {
+        guard state == .connected, trust != nil, peer != nil, displayed, delivered,
+              let sharing, source?.target == sharing, control == nil else { return nil }
+        let foreground = source?.foreground
+        guard (sharing == .display) == (foreground != nil) else { return nil }
+        return ControlRequest(target: sharing, foreground: foreground, stream: streamID, decision: decision)
+    }
+
+    // Both UI surfaces capture the exact offer shown to the operator.
+    func enableControl(for request: ControlRequest) {
+        guard controlRequest == request, let peer,
+              let sink = source?.makeInput(for: request.foreground), sink.available, controlRequest == request else { return }
+        decision = UUID()
+        let session = ControlSession(stream: streamID, sink: sink)
+        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        mouseUpOnStop = false
+        #endif
+        control = session
+        controlEnabled = true
+        peer.send(.control(streamID, session.id))
+        let check = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
+            guard let self, let control = self.control else { timer.invalidate(); return }
+            if !control.eligible() { self.disableControl() }
+        }
+        controlCheck = check
+        RunLoop.main.add(check, forMode: .common)
+    }
+
+    func disableControl() {
+        controlCheck?.invalidate()
+        controlCheck = nil
+        guard let control else { return }
+        self.control = nil
+        control.stop()
+        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        moving = false
+        #endif
+        controlEnabled = false
+        peer?.send(.control(streamID, nil))
+    }
+
     func stopSharing() {
+        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        let stopping = moving ? control : nil
+        #endif
+        disableControl()
+        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        if let stopping { mouseUpOnStop = stopping.releasedMouseOnStop }
+        #endif
+        displayed = false
+        delivered = false
         guard let old = source else { return }
         source = nil
+        receiptTimeout?.cancel()
+        receiptTimeout = nil
         resumeEncoder = nil
         sharing = nil
         old.stop()
         peer?.send(.stopped)
+    }
+
+    func shutdown() {
+        stop()
+        if state != .revocationFailed { state = .idle }
     }
 
     func revoke() {
@@ -252,6 +379,8 @@ final class HostModel: ObservableObject {
         stopSharing()
         expiry?.cancel()
         expiry = nil
+        waitingReconnect?.cancel()
+        waitingReconnect = nil
         listener?.cancel()
         listener = nil
         let old = peer

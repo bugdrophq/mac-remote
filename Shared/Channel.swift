@@ -4,6 +4,8 @@ import Security
 
 enum CaptureTarget: String, Codable {
     case calculator = "Calculator"
+    case textEdit = "TextEdit"
+    case reading = "Reading trial"
     case display = "Main display"
 }
 
@@ -13,7 +15,7 @@ enum Message: Codable, Equatable {
     case denied
     case approved(Data)
     case saved
-    case reconnect(windowOnly: Bool)
+    case reconnectScoped(only: CaptureTarget?)
     case authenticated
     case ping
     case pong
@@ -21,6 +23,10 @@ enum Message: Codable, Equatable {
     case viewing(CaptureTarget, UUID)
     case acceptedFrame(UUID)
     case stopped
+    case displayed(UUID)
+    case control(UUID, UUID?)
+    case input(ControlPacket)
+    case applied(UUID, UInt64)
 }
 
 // A new listener is created when the invitation key changes or trust is revoked.

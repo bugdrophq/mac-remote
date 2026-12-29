@@ -1,15 +1,28 @@
 import SwiftUI
 import AVFoundation
 
+// Keep remote keystrokes out of third-party keyboard extensions. This
+// affects this app only and does not alter the device's keyboard settings.
+final class ClientDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     shouldAllowExtensionPointIdentifier identifier: UIApplication.ExtensionPointIdentifier) -> Bool {
+        identifier != .keyboard
+    }
+}
+
 @main
 struct RemoteClient: App {
+    @UIApplicationDelegateAdaptor(ClientDelegate.self) private var delegate
     @StateObject private var client = ClientModel()
+    @FocusState private var editing: Bool
+    @State private var draft = ""
+    @State private var typing = false
     @State private var camera = "Starting camera…"
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            VStack(spacing: 22) {
+            VStack(spacing: typing ? 6 : 22) {
                 if client.state != .scanning && client.video == nil {
                     Image(systemName: "desktopcomputer").font(.system(size: 64)).foregroundStyle(.tint)
                     Text("Mac Remote").font(.largeTitle.bold())
@@ -37,14 +50,45 @@ struct RemoteClient: App {
                 case .paired:
                     Text("Mac paired")
                     Button("Reconnect") { client.reconnect() }.buttonStyle(.borderedProminent)
-                    Button("Reconnect · Window Only") { client.reconnect(windowOnly: true) }
+                    Button("Calculator Only") { client.reconnect(only: .calculator) }
                         .accessibilityIdentifier("windowOnly")
+                    #if DEBUG
+                    Button("Reading Trial Only") { client.reconnect(only: .reading) }
+                        .accessibilityIdentifier("readingOnly")
+                    #endif
+                    Button("TextEdit Only") { client.reconnect(only: .textEdit) }
+                        .accessibilityIdentifier("textEditOnly")
                 case .connected:
-                    Text("Mac connected").accessibilityIdentifier("authenticated")
+                    if !typing { Text("Mac connected").accessibilityIdentifier("authenticated") }
                     if let video = client.video {
-                        Text(client.hasPicture ? "Live · " + (client.target?.rawValue ?? "") : "Waiting for video…")
-                            .accessibilityIdentifier(client.hasPicture ? "liveView" : "waitingView")
-                        StreamSurface(video: video)
+                        // Keep the visible keypad in place when the Mac grants control.
+                        HStack {
+                            Text(client.hasPicture ? "Live · " + (client.target?.rawValue ?? "") : "Waiting for video…")
+                                .accessibilityIdentifier(client.hasPicture ? "liveView" : "waitingView")
+                            if client.grant != nil {
+                                Text("Control on").foregroundStyle(.red)
+                                    #if DEBUG
+                                    .accessibilityValue("Acknowledged \(client.applied)")
+                                    #endif
+                                if client.target == .display || client.target == .textEdit {
+                                    Button(typing ? "Hide Keyboard" : "Keyboard") { typing.toggle() }
+                                }
+                            }
+                        }
+                        if typing && client.grant != nil && (client.target == .display || client.target == .textEdit) {
+                            HStack {
+                                TextField("Plain text", text: $draft)
+                                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                                    .textInputAutocapitalization(.never)
+                                    .focused($editing)
+                                    .accessibilityIdentifier("remoteDraft")
+                                Button("Send") {
+                                    if client.send(.text(draft)) { draft = ""; editing = false; typing = false }
+                                }.disabled(!RemoteAction.text(draft).valid(dragging: false))
+                                Button("Delete") { client.send(.delete) }
+                            }
+                        }
+                        StreamSurface(video: video, size: client.contentSize, grant: client.grant, send: client.send)
                             .background(.black)
                             .accessibilityElement().accessibilityIdentifier("streamSurface")
                     } else {
@@ -60,35 +104,11 @@ struct RemoteClient: App {
                 }
             }
             .controlSize(.large).padding().multilineTextAlignment(.center)
+            .onChange(of: client.grant) { _, _ in draft = ""; typing = false }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { client.restore() }
+                if phase == .active { client.resume() }
+                else { client.suspend(background: phase == .background) }
             }
         }
     }
-}
-
-private struct StreamSurface: UIViewRepresentable {
-    let video: AVSampleBufferDisplayLayer
-
-    final class Surface: UIView {
-        var video: AVSampleBufferDisplayLayer? {
-            didSet {
-                if oldValue === video { return }
-                oldValue?.removeFromSuperlayer()
-                if let video { layer.addSublayer(video) }
-                setNeedsLayout()
-            }
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            video?.frame = bounds
-            CATransaction.commit()
-        }
-    }
-
-    func makeUIView(context: Context) -> Surface { Surface() }
-    func updateUIView(_ view: Surface, context: Context) { view.video = video }
 }

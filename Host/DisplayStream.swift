@@ -4,12 +4,15 @@ import ScreenCaptureKit
 protocol VideoSource: AnyObject {
     var target: CaptureTarget { get }
     var failureReason: String { get }
+    var foreground: DesktopInput.Foreground? { get }
+    func makeInput(for focus: DesktopInput.Foreground?) -> InputSink?
     func start(frame: @escaping (Data, @escaping () -> Void) -> Void, failed: @escaping () -> Void)
     func stop()
 }
 
 extension VideoSource {
     var failureReason: String { "Capture stopped." }
+    var foreground: DesktopInput.Foreground? { nil }
 }
 
 // ScreenCaptureKit and session state are serialized on the main queue. The
@@ -26,7 +29,65 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     private var observations = [NSObjectProtocol]()
     private var sessionCheck: Timer?
 
-    private static var unlocked: Bool {
+    private var articleSize = (width: 0, height: 0)
+    private var trial: DesktopInput.ReadingTrial?
+    private var contentValid: Bool {
+        if let displayID {
+            guard displayID == CGMainDisplayID(), CGDisplayBounds(displayID) == capturedBounds,
+                  originalFocus == nil || foreground != nil else { return false }
+        }
+        return document?.current != false && trial?.current != false
+    }
+    private var document: DesktopInput.ScratchDocument?
+    private var capturedWindow: CGWindowID?
+    private var capturedOwner: pid_t?
+    private var capturedBounds: CGRect?
+
+    private var displayID: CGDirectDisplayID?
+    private var originalFocus: DesktopInput.Foreground?
+    private var focusObserver: AXObserver?
+    var foreground: DesktopInput.Foreground? {
+        guard target == .display, displayID == CGMainDisplayID(), stream != nil,
+              let capturedBounds, let originalFocus,
+              DesktopInput.Foreground.current(on: capturedBounds) == originalFocus else { return nil }
+        return originalFocus
+    }
+
+    // Pin eligibility before the first video frame. Neither an application
+    // switch nor a different window in the same app may inherit its receipt.
+    // Without both observers the stream is view-only.
+    private func watchFocus(on display: CGRect) {
+        guard let focus = DesktopInput.Foreground.current(on: display) else { return }
+        var observer: AXObserver?
+        guard AXObserverCreate(focus.owner, { _, _, _, context in
+            guard let context else { return }
+            Unmanaged<DisplayStream>.fromOpaque(context).takeUnretainedValue().lostFocus()
+        }, &observer) == .success, let observer,
+              AXObserverAddNotification(observer, AXUIElementCreateApplication(focus.owner),
+                  kAXFocusedWindowChangedNotification as CFString,
+                  Unmanaged.passUnretained(self).toOpaque()) == .success else { return }
+        focusObserver = observer
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        observations.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.lostFocus() })
+        if DesktopInput.Foreground.current(on: display) == focus { originalFocus = focus }
+    }
+
+    private func lostFocus() {
+        guard originalFocus != nil else { return }
+        originalFocus = nil
+        failureReason = "Foreground window changed. Share again to allow control."
+        failure?()
+    }
+
+    func makeInput(for focus: DesktopInput.Foreground?) -> InputSink? {
+        guard stream != nil, let capturedBounds, target == .display || capturedWindow != nil else { return nil }
+        return DesktopInput(window: capturedWindow, owner: capturedOwner, bounds: capturedBounds,
+                            document: document, trial: trial, foreground: focus)
+    }
+
+    static var unlocked: Bool {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
         return session["kCGSSessionOnConsoleKey"] as? Bool == true
             && session["CGSSessionScreenIsLocked"] as? Bool != true
@@ -50,7 +111,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
             ) { [weak self] _ in self?.failure?() })
         }
         sessionCheck = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            if !Self.unlocked { self?.failure?() }
+            if !Self.unlocked || self?.contentValid == false { self?.failure?() }
         }
         Task { @MainActor in
             do {
@@ -66,11 +127,47 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                             size: $0.frame.size, layer: $0.windowLayer, visible: $0.isOnScreen)
                     }
                     guard matches.count == 1, let window = matches.first else { failed(); return }
+                    self.capturedWindow = window.windowID
+                    self.capturedOwner = window.owningApplication?.processID
+                    self.capturedBounds = window.frame
+                    filter = SCContentFilter(desktopIndependentWindow: window)
+                case .textEdit:
+                    self.failureReason = "Focus one empty local Scratch.rtf in TextEdit."
+                    let matches = available.windows.filter {
+                        $0.owningApplication?.bundleIdentifier == "com.apple.TextEdit" &&
+                            $0.isOnScreen && $0.windowLayer == 0 && $0.frame.width >= 200 && $0.frame.height >= 120
+                    }
+                    guard matches.count == 1, let window = matches.first, let owner = window.owningApplication,
+                          let document = DesktopInput.ScratchDocument(window: window.windowID,
+                              owner: owner.processID, bounds: window.frame) else { failed(); return }
+                    self.document = document
+                    self.capturedWindow = window.windowID
+                    self.capturedOwner = owner.processID
+                    self.capturedBounds = window.frame
+                    filter = SCContentFilter(desktopIndependentWindow: window)
+                case .reading:
+                    self.failureReason = "Keep just the local reading trial open in Safari."
+                    let matches = available.windows.filter {
+                        $0.owningApplication?.bundleIdentifier == "com.apple.Safari" &&
+                            $0.isOnScreen && $0.windowLayer == 0 && $0.frame.width >= 200 && $0.frame.height >= 120
+                    }
+                    guard matches.count == 1, let window = matches.first, let owner = window.owningApplication,
+                          let trial = DesktopInput.ReadingTrial(window: window.windowID,
+                              owner: owner.processID, bounds: window.frame) else { failed(); return }
+                    if let issue = trial.issue { self.failureReason = issue; failed(); return }
+                    self.trial = trial
+                    self.capturedWindow = window.windowID
+                    self.capturedOwner = owner.processID
+                    self.capturedBounds = window.frame
                     filter = SCContentFilter(desktopIndependentWindow: window)
                 case .display:
                     self.failureReason = "Main display unavailable."
                     guard let display = available.displays.first(where: { $0.displayID == CGMainDisplayID() })
                     else { failed(); return }
+                    let bounds = CGDisplayBounds(display.displayID)
+                    self.displayID = display.displayID
+                    self.capturedBounds = bounds
+                    self.watchFocus(on: bounds)
                     filter = SCContentFilter(display: display, excludingWindows: [])
                 }
                 let size = filter.contentRect.size
@@ -79,13 +176,19 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                 let config = SCStreamConfiguration()
                 config.width = max(2, Int(size.width * scale) / 2 * 2)
                 config.height = max(2, Int(size.height * scale) / 2 * 2)
+                if let trial = self.trial {
+                    config.ignoreShadowsSingleWindow = true
+                    self.articleSize = (Int(trial.viewport.width * scale) / 2 * 2,
+                                        Int(trial.viewport.height * scale) / 2 * 2)
+                }
                 config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
                 config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
                 config.queueDepth = 3
                 config.capturesAudio = false
                 config.showsCursor = self.target == .display
                 self.failureReason = "Couldn’t create the H.264 encoder."
-                self.encoder = try VideoEncoder(width: config.width, height: config.height)
+                self.encoder = try VideoEncoder(width: self.trial == nil ? config.width : self.articleSize.width,
+                                                height: self.trial == nil ? config.height : self.articleSize.height)
                 self.failureReason = "ScreenCaptureKit couldn’t start capture."
                 let stream = SCStream(filter: filter, configuration: config, delegate: self)
                 self.stream = stream
@@ -103,10 +206,40 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                   as? [[SCStreamFrameInfo: Any]])?.first,
               let status = info[.status] as? Int else { return }
         guard status == SCFrameStatus.complete.rawValue else {
-            if status != SCFrameStatus.idle.rawValue && status != SCFrameStatus.started.rawValue { failure?() }
+            if status != SCFrameStatus.idle.rawValue && status != SCFrameStatus.started.rawValue {
+                failureReason = "Screen capture no longer active."
+                failure?()
+            }
             return
         }
-        guard Self.unlocked else { failure?(); return }
+        guard Self.unlocked, contentValid else { failureReason = "Window or focus changed."; failure?(); return }
+        if trial != nil {
+            func rect(_ key: SCStreamFrameInfo) -> CGRect? {
+                if let value = info[key] as? CGRect { return value }
+                guard let data = info[key] as? [String: Any] else { return nil }
+                return CGRect(dictionaryRepresentation: data as CFDictionary)
+            }
+            guard let image = sample.imageBuffer, let capturedBounds,
+                  let screen = rect(.screenRect), let content = rect(.contentRect),
+                  let scale = (info[.scaleFactor] as? NSNumber)?.doubleValue,
+                  let contentScale = (info[.contentScale] as? NSNumber)?.doubleValue else {
+                failureReason = "Missing page geometry."
+                failure?()
+                return
+            }
+            let pixels = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
+            guard DesktopInput.ReadingTrial.validFrame(bounds: capturedBounds, pixels: pixels, screen: screen,
+                    content: content, scale: scale, contentScale: contentScale) else {
+                failureReason = "Page geometry changed."
+                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                failureReason += " Frame " + String(describing: pixels) + " screen " + String(describing: screen)
+                    + " content " + String(describing: content) + " scales " + String(describing: scale)
+                    + " " + String(describing: contentScale)
+                #endif
+                failure?()
+                return
+            }
+        }
         latest = sample
         encodeLatest()
     }
@@ -115,9 +248,16 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         guard !busy, let sample = latest, let image = sample.imageBuffer, let encoder else { return }
         busy = true
         latest = nil
-        encoder.encode(image, time: sample.presentationTimeStamp) { [weak self] bytes in
+        let content: CVPixelBuffer
+        if let trial {
+            guard let page = trial.article(image, width: articleSize.width, height: articleSize.height)
+            else { failure?(); return }
+            content = page
+        } else { content = image }
+        encoder.encode(content, time: sample.presentationTimeStamp) { [weak self] bytes in
             DispatchQueue.main.async {
                 guard let self, let output = self.output else { return }
+                guard self.contentValid else { self.failureReason = "Window changed during encoding."; self.failure?(); return }
                 guard let bytes else { self.failureReason = "Frame encoding failed."; self.failure?(); return }
                 output(bytes) { [weak self] in
                     self?.busy = false
@@ -131,11 +271,22 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         DispatchQueue.main.async { [weak self] in self?.failure?() }
     }
 
-    func stop() {
+    private func removeObservers() {
+        originalFocus = nil
+        if let observer = focusObserver {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+            focusObserver = nil
+        }
         observations.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         observations.removeAll()
         sessionCheck?.invalidate()
         sessionCheck = nil
+    }
+
+    deinit { removeObservers() }
+
+    func stop() {
+        removeObservers()
         output = nil
         failure = nil
         latest = nil

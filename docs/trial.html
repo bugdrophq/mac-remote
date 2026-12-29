@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Mac Remote · Local reading trial</title>
+<style>
+  body { margin: 0; color: #112f33; background: #faf8ee; font: 22px/1.55 system-ui; }
+  section { min-height: 105vh; padding: 10vh 12vw; box-sizing: border-box; }
+  h1, h2 { margin: 0 0 1rem; font: bold clamp(42px, 6vw, 88px)/1.1 Georgia, serif; }
+  p { max-width: 38em; }
+  a { display: inline-block; padding: 14px 24px; color: white; background: #134f4c; border-radius: 8px; }
+  #pier { background: #d4ebdf; }
+  #arrival { background: #fce3ac; }
+</style>
+<section id="start">
+  <h1>The morning ferry</h1>
+  <p>The first boat leaves Cedar Island at 8:15. Two bicycles and a red canoe are waiting by the gate.</p>
+  <p>Scroll to the boarding pier.</p>
+</section>
+<section id="pier">
+  <h2>Boarding pier</h2>
+  <p>The bell rings twice. The crew lifts the ramp.</p>
+  <a href="#arrival">Cross the bay</a>
+</section>
+<section id="arrival">
+  <h2>Juniper Harbor</h2>
+  <p>The ferry has arrived. A green lighthouse stands at the end of the breakwater.</p>
+  <a href="#start">Return to Cedar Island</a>
+</section>
+</html>
