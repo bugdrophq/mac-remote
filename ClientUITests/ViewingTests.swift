@@ -2006,13 +2006,21 @@ final class ReadingTests: XCTestCase {
         try localToolbar(history: true)
     }
 
-    private func localToolbar(history: Bool) throws {
+    func testLocalForm() throws {
         let env = ProcessInfo.processInfo.environment
-        let y = try XCTUnwrap(Int(env["ADDRESS_Y"] ?? ""))
+        try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CHECK_FORM"] == "1")
+        let edition = try XCTUnwrap(Int(env["FORM_EDITION"] ?? ""))
+        XCTAssertTrue((2000...8999).contains(edition))
+        try localToolbar(history: false, ticket: "Edition \(edition)")
+    }
+
+    private func localToolbar(history: Bool, ticket: String? = nil) throws {
+        let env = ProcessInfo.processInfo.environment
+        let y = ticket == nil ? try XCTUnwrap(Int(env["ADDRESS_Y"] ?? "")) : 69
         let route = env["LOCAL_ROUTE"]
-        if history {
+        if history || ticket != nil {
             guard y == 69, route == nil, env["CHECK_ADDRESS"] == nil else {
-                return XCTFail("Use the isolated history fixture")
+                return XCTFail("Use only the isolated pier fixture")
             }
         }
         if let route {
@@ -2049,9 +2057,14 @@ final class ReadingTests: XCTestCase {
         check()
         XCTAssertFalse(control.exists)
         XCTAssertGreaterThan(screen.width / screen.height, 16.0 / 9.0)
-        let title = history ? "Bluebird Pier" : "The morning ferry"
+        let title = history || ticket != nil ? "Bluebird Pier" : "The morning ferry"
         let initial = try verifyText(title, app: app, surface: surface, check: check)
-        print("Local article confirmed. Verify the Safari field on the Mac before desktop approval.")
+        if let ticket {
+            try verifyText(ticket, app: app, surface: surface, enlarge: true, check: check)
+            print("Form verified in view only. Check the empty local form before granting.")
+        } else {
+            print("Local article confirmed. Verify the Safari field on the Mac before desktop approval.")
+        }
         XCTAssertTrue(control.waitForExistence(timeout: 75))
         check()
         XCTAssertTrue(app.staticTexts["desktopControl"].exists)
@@ -2063,9 +2076,14 @@ final class ReadingTests: XCTestCase {
         let fresh = try verifyText(title, app: app, surface: surface, onMatch: { backing = $0 }, check: check)
         XCTAssertLessThan(hypot(initial.x - fresh.x, initial.y - fresh.y), 3)
         let upright = try XCTUnwrap(backing)
-        if history {
-            try historyRoundTrip(app, backing: upright, grant: grant, check: check)
-            print("History verified. Stop sharing.")
+        if history || ticket != nil {
+            if let ticket {
+                try exerciseTicket(app, edition: ticket, backing: upright, grant: grant, check: check)
+                print("Form verified. Stop sharing.")
+            } else {
+                try historyRoundTrip(app, backing: upright, grant: grant, check: check)
+                print("History verified. Stop sharing.")
+            }
             XCTAssertTrue(off.waitForExistence(timeout: 45))
             foreground()
             XCTAssertFalse(control.exists || live.exists || surface.exists)
@@ -2075,8 +2093,9 @@ final class ReadingTests: XCTestCase {
             app.buttons["Control report"].tap()
             let grants = try archivePhoneReport(app)
             XCTAssertTrue(grants == [grant])
+            let count = ticket == nil ? 5 : 2
             XCTAssertTrue(app.staticTexts["controlReport"].label.contains(
-                "peer stopped trigger=none actions=5 handled=5 keyboard=0 "))
+                "peer stopped trigger=none actions=\(count) handled=\(count) keyboard=0 "))
             app.buttons["Done"].tap()
             return
         }
@@ -2201,6 +2220,64 @@ final class ReadingTests: XCTestCase {
             XCTAssertTrue(detail.contains("peer stopped trigger=none actions=1 handled=1 keyboard=1 "))
         }
         XCTAssertTrue(stopped && received && continued && changed == 2)
+    }
+
+    // Only the page body. The operator checks the edition, checkbox
+    // transition and resulting ticket on the Mac independently.
+    private func exerciseTicket(_ app: XCUIApplication, edition: String, backing: CGImagePropertyOrientation,
+                                grant: String, check: () -> Void) throws {
+        let live = app.staticTexts["liveView"], control = app.staticTexts["Control on"]
+        let surface = app.otherElements["streamSurface"], screen = app.frame
+        let context = CIContext()
+        func current(_ n: Int) {
+            check()
+            XCTAssertTrue(!grant.isEmpty && app.staticTexts["desktopControl"].exists)
+            XCTAssertEqual(live.value as? String, "Sent \(n) · " + grant)
+            XCTAssertEqual(control.value as? String, "Acknowledged \(n)")
+        }
+        func receipt(_ n: Int) {
+            let expected = NSPredicate(format: "value == %@", "Acknowledged \(n)")
+            let wait = XCTNSPredicateExpectation(predicate: expected, object: control)
+            XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 4), .completed)
+            current(n)
+            print("Form action \(n) acknowledged. Check Mac.")
+        }
+        func read(_ label: String, _ n: Int) throws -> CGPoint {
+            try verifyText(label, app: app, surface: surface, enlarge: true) { current(n) }
+        }
+        func tap(_ x: CGFloat, _ y: CGFloat, after n: Int) throws {
+            let point = try read(edition, n)
+            let scale = screen.height / 1080
+            XCTAssertEqual(point.x, screen.midX - 444 * scale, accuracy: 5)
+            XCTAssertEqual(point.y, 340 * scale, accuracy: 4)
+            current(n)
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: screen.midX + (x - 960) * scale, dy: y * scale)).tap()
+            receipt(n + 1)
+        }
+        func square(_ n: Int, checked: Bool) throws {
+            for _ in 0..<2 {
+                current(n)
+                let shot = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+                let image = CIImage(cgImage: shot).oriented(backing)
+                let scale = 1080 / image.extent.height
+                let page = image.transformed(by: .init(scaleX: scale, y: scale))
+                let rect = CGRect(x: floor(page.extent.midX) - 526, y: 524, width: 24, height: 24)
+                var bytes = [UInt8](repeating: 0, count: 24 * 24)
+                context.render(page, toBitmap: &bytes, rowBytes: 24, bounds: rect,
+                               format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
+                let dark = bytes.filter { $0 < 180 }.count
+                print("Form checkbox dark pixels", dark)
+                if checked { XCTAssertGreaterThan(dark, 200) } else { XCTAssertLessThan(dark, 40) }
+            }
+        }
+        try square(0, checked: false)
+        try tap(446, 544, after: 0)
+        Thread.sleep(forTimeInterval: 8)
+        try square(1, checked: true)
+        try tap(525, 610, after: 1)
+        _ = try read("/ North / Bicycle", 2)
+        current(2)
     }
 
     // The operator verifies one local tab with exactly one known Back step.

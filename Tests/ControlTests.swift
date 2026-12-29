@@ -547,19 +547,78 @@ final class ControlTests: XCTestCase {
         }
     }
 
-    func testWebLinkRequiresExactHitOrItsDirectStaticLabel() {
-        typealias Link = DesktopInput.WebLink
-        XCTAssertEqual(Link.candidate(role: "AXLink", parent: nil), true)
-        XCTAssertEqual(Link.candidate(role: kAXStaticTextRole, parent: "AXLink"), true)
-        XCTAssertNil(Link.candidate(role: kAXStaticTextRole, parent: nil))
-        XCTAssertEqual(Link.candidate(role: kAXButtonRole, parent: "AXLink"), false)
-        XCTAssertEqual(Link.candidate(role: kAXStaticTextRole, parent: kAXGroupRole), false)
+    func testWebPressRequiresADirectControlAndDesktopGrant() {
+        for role in [kAXCheckBoxRole, kAXButtonRole] {
+            XCTAssertTrue(DesktopInput.WebPress.directControl(role, desktop: true))
+            XCTAssertFalse(DesktopInput.WebPress.directControl(role, desktop: false))
+        }
+        for role in [kAXStaticTextRole, kAXPopUpButtonRole, kAXTextFieldRole, kAXGroupRole] {
+            XCTAssertFalse(DesktopInput.WebPress.directControl(role, desktop: true))
+        }
+    }
+
+    func testSafariControlsDistinguishWebToolbarAndConfirmedWindow() {
+        let hit = AXUIElementCreateApplication(7), parent = AXUIElementCreateApplication(8)
+        let front = AXUIElementCreateApplication(9)
+        func region(_ role: String?, ancestor: AXUIElement? = nil) -> DesktopInput.SafariRegion? {
+            DesktopInput.safariRegion(hit, front: front) { item, key in
+                if key as String == kAXRoleAttribute {
+                    if CFEqual(item, hit) { return kAXButtonRole as CFString }
+                    if CFEqual(item, front) { return kAXWindowRole as CFString }
+                    return role as CFString?
+                }
+                return CFEqual(item, hit) ? parent : ancestor
+            }
+        }
+        let original = region(kAXGroupRole, ancestor: front)
+        XCTAssertEqual(original, .window)
+        XCTAssertEqual(region("AXWebArea", ancestor: front), .web)
+        XCTAssertNotEqual(original, region("AXWebArea", ancestor: front))
+        XCTAssertEqual(region(kAXToolbarRole, ancestor: front), .toolbar([parent]))
+        XCTAssertNil(region(kAXToolbarRole, ancestor: hit))
+        XCTAssertNil(region(nil, ancestor: front))
+        XCTAssertNil(region(kAXGroupRole))
+        XCTAssertNil(region(kAXGroupRole, ancestor: parent)) // cycle exhausts the walk
+    }
+
+    func testWebControlMustRemainEnabledAndOnTheSamePageInTheSameState() throws {
+        let hit = AXUIElementCreateApplication(7), page = AXUIElementCreateApplication(9)
+        let frame = CGRect(x: 100, y: 70, width: 32, height: 32)
+        func press(role: String = kAXCheckBoxRole, desktop: Bool = true, enabled: Bool? = true,
+                   value: NSNumber? = 0, missing: Bool = false) -> DesktopInput.WebPress? {
+            DesktopInput.WebPress(element: hit, web: missing ? nil : page, frame: frame,
+                                  role: role, desktop: desktop, enabled: enabled, value: value)
+        }
+        let first = try XCTUnwrap(press())
+        XCTAssertNil(press(missing: true))
+        XCTAssertNil(press(enabled: nil))
+        XCTAssertNil(press(enabled: false))
+        XCTAssertNil(press(desktop: false))
+        XCTAssertNil(press(value: nil))
+        XCTAssertNil(press(value: 2))
+        XCTAssertNil(press(value: 0.5))
+        XCTAssertNil(press(role: kAXPopUpButtonRole))
+        XCTAssertNil(press(role: kAXButtonRole, enabled: false))
+        XCTAssertNotEqual(first, try XCTUnwrap(press(role: kAXButtonRole, value: nil)))
+        XCTAssertNotEqual(first, try XCTUnwrap(press(value: 1)))
+    }
+
+    func testWebLinkRequiresExactHitOrItsDirectStaticLabel() throws {
+        typealias Link = DesktopInput.WebPress
+        XCTAssertEqual(Link.linkCandidate(role: "AXLink", parent: nil), true)
+        XCTAssertEqual(Link.linkCandidate(role: kAXStaticTextRole, parent: "AXLink"), true)
+        XCTAssertNil(Link.linkCandidate(role: kAXStaticTextRole, parent: nil))
+        XCTAssertEqual(Link.linkCandidate(role: kAXButtonRole, parent: "AXLink"), false)
+        XCTAssertEqual(Link.linkCandidate(role: kAXStaticTextRole, parent: kAXGroupRole), false)
         let link = AXUIElementCreateApplication(101), web = AXUIElementCreateApplication(102)
         let rect = CGRect(x: 145, y: 260, width: 90, height: 44)
-        let first = Link(link: link, web: web, frame: rect)
-        XCTAssertNotEqual(first, Link(link: web, web: web, frame: rect))
-        XCTAssertNotEqual(first, Link(link: link, web: link, frame: rect))
-        XCTAssertNotEqual(first, Link(link: link, web: web, frame: rect.offsetBy(dx: 0, dy: 1)))
+        func target(_ element: AXUIElement, _ page: AXUIElement, _ frame: CGRect) -> Link? {
+            Link(element: element, web: page, frame: frame, role: "AXLink", desktop: false, enabled: nil, value: nil)
+        }
+        let first = try XCTUnwrap(target(link, web, rect))
+        XCTAssertNotEqual(first, target(web, web, rect))
+        XCTAssertNotEqual(first, target(link, link, rect))
+        XCTAssertNotEqual(first, target(link, web, rect.offsetBy(dx: 0, dy: 1)))
     }
 
     func testWebScrollRevalidationRejectsReplacedAreaBarAndGeometry() {

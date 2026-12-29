@@ -1416,72 +1416,105 @@ final class DesktopInput: InputSink {
         return scroll.change.apply()
     }
 
-    // Resolve only an actual link or its direct label. Never infer a
-    // destination from text, read a URL, or replay a refused native press.
-    struct WebLink: Equatable {
-        let link: AXUIElement
-        let web: AXUIElement
+    // Bind a web action to its element and page. Only links can be
+    // resolved through a direct static label. Never infer actions from text.
+    struct WebPress: Equatable {
+        let element, web: AXUIElement
         let frame: CGRect
+        let role: String
+        let checked: Bool?
 
-        static func candidate(role: String, parent: String?) -> Bool? {
+        static func directControl(_ role: String, desktop: Bool) -> Bool {
+            desktop && (role == kAXCheckBoxRole || role == kAXButtonRole)
+        }
+
+        static func linkCandidate(role: String, parent: String?) -> Bool? {
             if role == "AXLink" { return true }
             if role != kAXStaticTextRole { return false }
             return parent.map { $0 == "AXLink" }
         }
+
+        init?(element: AXUIElement, web: AXUIElement?, frame: CGRect, role: String,
+              desktop: Bool, enabled: Bool?, value: NSNumber?) {
+            guard let web else { return nil }
+            if role != "AXLink" {
+                guard Self.directControl(role, desktop: desktop), enabled == true else { return nil }
+            }
+            if role == kAXCheckBoxRole {
+                guard let value, value == 0 || value == 1 else { return nil }
+                checked = value == 1
+            } else { checked = nil }
+            self.element = element
+            self.web = web
+            self.frame = frame
+            self.role = role
+        }
     }
 
-    private func webLink(_ hit: AXUIElement, at point: CGPoint) -> WebLink? {
-        guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return nil }
-        let link: AXUIElement
-        if role == "AXLink" {
-            link = hit
-        } else {
-            guard role == kAXStaticTextRole, let parent = Self.attribute(hit, kAXParentAttribute as CFString),
+    private func webPress(_ hit: AXUIElement, role: String, at point: CGPoint) -> WebPress? {
+        let item: AXUIElement
+        if role == "AXLink", Self.attribute(hit, kAXRoleAttribute as CFString) as? String == kAXStaticTextRole {
+            guard let parent = Self.attribute(hit, kAXParentAttribute as CFString),
                   CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
-            link = parent as! AXUIElement
-        }
+            item = parent as! AXUIElement
+        } else { item = hit }
         var actions: CFArray?
-        guard Self.attribute(link, kAXRoleAttribute as CFString) as? String == "AXLink",
-              let web = ReadingTrial.ancestor(link, role: "AXWebArea"),
+        guard Self.attribute(item, kAXRoleAttribute as CFString) as? String == role,
+              let web = ReadingTrial.ancestor(item, role: "AXWebArea"),
               Self.sameField(web, ReadingTrial.ancestor(hit, role: "AXWebArea")),
-              let frame = Self.windowFrame(link), frame.contains(point),
-              Self.windowFrame(hit)?.contains(point) == true, safeElement(link),
-              AXUIElementCopyActionNames(link, &actions) == .success,
+              let frame = Self.windowFrame(item), frame.contains(point),
+              Self.windowFrame(hit)?.contains(point) == true, safeElement(item),
+              AXUIElementCopyActionNames(item, &actions) == .success,
               (actions as? [String])?.contains(kAXPressAction) == true else { return nil }
-        for item in [link, web] {
+        for node in [item, web] {
             var pid: pid_t = 0
-            guard AXUIElementGetPid(item, &pid) == .success, pid == app.processIdentifier,
-                  Self.sameField(front, Self.attribute(item, kAXWindowAttribute as CFString)) else { return nil }
+            guard AXUIElementGetPid(node, &pid) == .success, pid == app.processIdentifier,
+                  Self.sameField(front, Self.attribute(node, kAXWindowAttribute as CFString)) else { return nil }
         }
-        return WebLink(link: link, web: web, frame: frame)
+        let enabled = role == "AXLink" ? nil : Self.attribute(item, kAXEnabledAttribute as CFString) as? Bool
+        let value = role == kAXCheckBoxRole ? Self.attribute(item, kAXValueAttribute as CFString) as? NSNumber : nil
+        return WebPress(element: item, web: web, frame: frame, role: role, desktop: entireDesktop,
+                        enabled: enabled, value: value)
     }
 
-    private func pressWebLink(_ hit: AXUIElement, at point: CGPoint, before deadline: ContinuousClock.Instant) -> Bool {
-        guard let targetLink = webLink(hit, at: point),
-              AXUIElementSetMessagingTimeout(targetLink.link, 0.1) == .success,
+    private func pressWeb(_ hit: AXUIElement, role: String, at point: CGPoint,
+                          before deadline: ContinuousClock.Instant) -> Bool {
+        guard let first = webPress(hit, role: role, at: point),
+              AXUIElementSetMessagingTimeout(first.element, 0.1) == .success,
               let current = target(at: point), CFEqual(current, hit),
-              webLink(current, at: point) == targetLink else { return refuse(failure ?? .elementMismatch) }
+              webPress(current, role: role, at: point) == first else { return refuse(failure ?? .elementMismatch) }
         guard available else { return false }
         guard ContinuousClock.now < deadline else { return refuse(.deadline) }
         delivery = .press
-        return AXUIElementPerformAction(targetLink.link, kAXPressAction as CFString) == .success
+        return AXUIElementPerformAction(first.element, kAXPressAction as CFString) == .success
     }
 
     // Safari can return a static label for the point above its native
     // address field. Bind only the one overlapping field in the same group.
     static let addressID = "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
 
-    // Empty means outside the toolbar. A failed lookup is different and
-    // cannot authorize a native press. Never walk out of a web area.
-    private func toolbarPath(_ hit: AXUIElement) -> [AXUIElement]? {
+    enum SafariRegion: Equatable {
+        case web, window, toolbar([AXUIElement])
+
+        var isToolbar: Bool {
+            if case .toolbar = self { return true }
+            return false
+        }
+    }
+
+    // Stop at the first web boundary. Only a positive walk to the pinned
+    // window can identify ordinary native controls outside the toolbar.
+    static func safariRegion(_ hit: AXUIElement, front: AXUIElement,
+                             read: (AXUIElement, CFString) -> CFTypeRef? = DesktopInput.attribute) -> SafariRegion? {
         var item = hit
         var path: [AXUIElement] = []
         for _ in 0..<12 {
-            guard let role = Self.attribute(item, kAXRoleAttribute as CFString) as? String else { return nil }
-            if role == "AXWebArea" || CFEqual(item, front) { return [] }
-            guard let parent = Self.attribute(item, kAXParentAttribute as CFString),
+            guard let role = read(item, kAXRoleAttribute as CFString) as? String else { return nil }
+            if role == "AXWebArea" { return .web }
+            if CFEqual(item, front) { return .window }
+            guard let parent = read(item, kAXParentAttribute as CFString),
                   CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
-            if role == kAXToolbarRole { return CFEqual(parent, front) ? path : nil }
+            if role == kAXToolbarRole { return CFEqual(parent, front) ? .toolbar(path) : nil }
             item = parent as! AXUIElement
             path.append(item)
         }
@@ -1535,7 +1568,7 @@ final class DesktopInput: InputSink {
         guard let initial = toolbarButton(hit, path: path, at: point),
               AXUIElementSetMessagingTimeout(hit, 0.1) == .success,
               let current = target(at: point), CFEqual(current, hit),
-              let ancestry = toolbarPath(current),
+              case .toolbar(let ancestry)? = Self.safariRegion(current, front: front),
               toolbarButton(current, path: ancestry, at: point) == initial
         else { return refuse(failure ?? .buttonSetup) }
         guard available, entireDesktop else { return false }
@@ -1766,23 +1799,29 @@ final class DesktopInput: InputSink {
                 if case .list(let first) = route { return clickList(first, hit: hit, at: point, before: deadline) }
             }
         }
+        var windowControl: String?
         if nativeSafari, mode == .single {
             guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
-            if entireDesktop && Self.ambiguousToolbarContainer(role, inToolbar: toolbarPath(hit).map { !$0.isEmpty }) {
+            if entireDesktop && Self.ambiguousToolbarContainer(role, inToolbar: Self.safariRegion(hit, front: front)?.isToolbar) {
                 return refuse(.notButton)
             }
-            if entireDesktop && role == kAXButtonRole {
-                guard let path = toolbarPath(hit) else { return refuse(.buttonSetup) }
-                if !path.isEmpty { return pressToolbarButton(hit, path: path, at: point, before: deadline) }
+            if WebPress.directControl(role, desktop: entireDesktop) {
+                switch Self.safariRegion(hit, front: front) {
+                case .web: return pressWeb(hit, role: role, at: point, before: deadline)
+                case .toolbar(let path) where role == kAXButtonRole:
+                    return pressToolbarButton(hit, path: path, at: point, before: deadline)
+                case .window: windowControl = role
+                default: return refuse(.buttonSetup)
+                }
             }
             var parentRole: String?
             if role == kAXStaticTextRole, let parent = Self.attribute(hit, kAXParentAttribute as CFString),
                CFGetTypeID(parent) == AXUIElementGetTypeID() {
                 parentRole = Self.attribute(parent as! AXUIElement, kAXRoleAttribute as CFString) as? String
             }
-            guard let link = WebLink.candidate(role: role, parent: parentRole) else { return refuse(.unsafeElement) }
-            if link { return pressWebLink(hit, at: point, before: deadline) }
-            guard let route = Self.fieldRoute(role: role, inToolbar: toolbarPath(hit).map { !$0.isEmpty }, hit: hit,
+            guard let link = WebPress.linkCandidate(role: role, parent: parentRole) else { return refuse(.unsafeElement) }
+            if link { return pressWeb(hit, role: "AXLink", at: point, before: deadline) }
+            guard let route = Self.fieldRoute(role: role, inToolbar: Self.safariRegion(hit, front: front)?.isToolbar, hit: hit,
                                               focused: Self.attribute(ax, kAXFocusedUIElementAttribute as CFString))
             else { return refuse(.unsafeElement) }
             if route == .focus { return focusField(hit, at: point, before: deadline) }
@@ -1797,8 +1836,12 @@ final class DesktopInput: InputSink {
                                             frame: frame, point: point, count: count),
                   let up = Self.clickEvent(right ? .rightMouseUp : .leftMouseUp, window: number,
                                           frame: frame, point: point, count: count),
-                  let current = target(at: point), CFEqual(current, hit),
-                  available, ContinuousClock.now < deadline else { return false }
+                  let current = target(at: point), CFEqual(current, hit) else { return false }
+            if let windowControl {
+                guard Self.attribute(current, kAXRoleAttribute as CFString) as? String == windowControl,
+                      Self.safariRegion(current, front: front) == .window else { return refuse(.elementMismatch) }
+            }
+            guard available, ContinuousClock.now < deadline else { return false }
             post(down, to: app.processIdentifier)
             post(up, to: app.processIdentifier)
         }
