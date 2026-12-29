@@ -265,8 +265,12 @@ final class ViewingTests: XCTestCase {
         let regrant = env["CHECK_REGRANT"] == "1"
         let trackpad = env["CHECK_TRACKPAD"] == "1"
         let desktopAim = display && trackpad
-        if desktopAim && (!ordinary || dock != nil || miss || regrant || env["CHECK_INTERRUPTED_REPORT"] != nil) {
-            return XCTFail("Use a separate ordinary desktop calculation for Trackpad")
+        let viewport = env["CHECK_DESKTOP_VIEWPORT"] == "1"
+        if desktopAim || viewport {
+            guard ordinary && dock == nil && !miss && !regrant && !(desktopAim && viewport)
+                    && env["CHECK_INTERRUPTED_REPORT"] == nil else {
+                return XCTFail("Use separate ordinary desktop calculations for Trackpad and viewport")
+            }
         }
         var pinnedDesktopLabel: String?
         if regrant && (!ordinary || dock != nil || miss || env["CHECK_INTERRUPTED_REPORT"] != nil) {
@@ -350,9 +354,9 @@ final class ViewingTests: XCTestCase {
                               (live.value as? String)?.hasSuffix(" · " + pinnedDesktopLabel) == true)
             }
         }
-        // Keep just the central keypad area for independent ring comparison.
+        // Keep just the central keypad area for independent visual comparison.
         // The screen buffer can be portrait even with a landscape interface.
-        func inspectAim(_ label: String) throws {
+        func inspectCenter(_ label: String) throws {
             verifySession()
             let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
             verifySession()
@@ -474,7 +478,7 @@ final class ViewingTests: XCTestCase {
             if display { enlargeDesktop() }
         }
         let startLabel = (live.value as? String)?.components(separatedBy: " · ").last
-        if desktopAim {
+        if desktopAim || viewport {
             let label = try XCTUnwrap(startLabel)
             XCTAssertTrue(!label.isEmpty && live.value as? String == "Sent 0 · " + label)
             pinnedDesktopLabel = label
@@ -531,9 +535,50 @@ final class ViewingTests: XCTestCase {
             reference = moved
             print("Enlarged keypad and upward pan verified.")
         }
+        if viewport {
+            verifySession()
+            app.openControls()
+            XCTAssertTrue(app.buttons["Direct touch"].isSelected)
+            XCTAssertFalse(app.buttons["Keyboard"].exists)
+            app.buttons["Done"].tap()
+            try inspectCenter("Desktop enlarged")
+            surface.pinch(withScale: 0.25, velocity: -1)
+            try inspectCenter("Desktop pinched out")
+            enlargeDesktop()
+            let before = try XCTUnwrap(waitForKeypad(app).grid)
+            XCTAssertEqual(before.dx, reference.dx, accuracy: 0.003)
+            XCTAssertEqual(before.dy, reference.dy, accuracy: 0.005)
+            let key = before.point(column: 1, row: 0)
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: key.x, dy: key.y))
+            verifySession()
+            XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
+            // In the Calculator's tap-only mode a one-finger swipe moves
+            // the viewport. This does not test parallel two-finger travel.
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -32)))
+            let moved = try XCTUnwrap(waitForKeypad(app).grid)
+            XCTAssertLessThan(moved.origin.y, before.origin.y - 0.02)
+            XCTAssertEqual(moved.dx, before.dx, accuracy: 0.003)
+            XCTAssertEqual(moved.dy, before.dy, accuracy: 0.005)
+            verifySession()
+            XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
+            reference = moved
+            print("Desktop pan verified. Check zero on the Mac before input.")
+            Thread.sleep(forTimeInterval: 9)
+        }
         // Basic Calculator has four columns. Multiplication is next to 9.
         let keys = [(a - 7, 0), (3, 0), (digits[1] - 7, 0), (digits[2] - 7, 0), (3, 3)]
         for (index, (column, row)) in keys.enumerated() {
+            if viewport && index == 1 {
+                verifySession()
+                app.openControls(swipe: true)
+                XCTAssertFalse(app.buttons["Keyboard"].exists)
+                app.buttons["Fit"].tap()
+                try inspectCenter("Desktop after Fit")
+                enlargeDesktop()
+                verifySession()
+                XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
+                reference = baseline
+            }
             if zoomed && index == 1 {
                 verifySession()
                 if env["CHECK_FIT"] == "1" {
@@ -574,7 +619,7 @@ final class ViewingTests: XCTestCase {
                 inspectCalculator("Trackpad drawer")
                 app.buttons["Done"].tap()
                 verifySession()
-                if desktopAim { try inspectAim("Ring before aiming") }
+                if desktopAim { try inspectCenter("Ring before aiming") }
                 // Slide left of Calculator. Only the relative pointer should hit the key.
                 let start = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
                 let delta = CGVector(dx: point.x - frame.midX, dy: point.y - frame.midY)
@@ -587,7 +632,7 @@ final class ViewingTests: XCTestCase {
                 #endif
                 inspectCalculator("Aimed trackpad")
                 if desktopAim {
-                    try inspectAim("Ring after aiming")
+                    try inspectCenter("Ring after aiming")
                     print("Trackpad aimed. Verify zero before the phone taps.")
                     Thread.sleep(forTimeInterval: 9)
                     verifySession()
