@@ -1,5 +1,29 @@
 import Foundation
 
+// Only a new sequence can deliver single-finger input. Two contacts
+// may adjust the local picture if at least one started on the surface.
+struct SurfaceContacts {
+    private enum Route { case image, overlay, viewport, blocked }
+    private var route = Route.blocked
+    var single: Bool { route == .image }
+    var pair: Bool { route == .viewport }
+
+    mutating func begin(added: Int, total: Int, onSurface: Bool) {
+        if added == total {
+            if total == 1 { route = onSurface ? .image : .overlay }
+            else { route = total == 2 && onSurface ? .viewport : .blocked }
+        } else if added == 1 && total == 2 && (single || (route == .overlay && onSurface)) {
+            route = .viewport
+        } else {
+            route = .blocked
+        }
+    }
+
+    // Tap and drag callbacks can run after the window sees the lift.
+    mutating func end() { if !single { cancel() } }
+    mutating func cancel() { route = .blocked }
+}
+
 struct Viewport {
     let bounds: CGSize
     let content: CGSize
