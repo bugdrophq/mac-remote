@@ -55,10 +55,13 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         if let displayID {
             guard displayID == CGMainDisplayID(), CGDisplayBounds(displayID) == capturedBounds,
                   requiredFocus == nil || originalFocus == requiredFocus else { return false }
-            if let destination = desktopDestination, destination.visibleSelection {
-                // captureValid already checked the exact foreground in this
-                // call. Keep the independent notification and stream checks.
-                guard stream != nil, captureBinding != nil, originalFocus == destination else { return false }
+            if let destination = desktopDestination {
+                // The bound desktop input just queried the current AX and CG
+                // foreground. Use that check once on every validation, both
+                // before and after encoding. Never carry it across frames.
+                guard stream != nil, expectedDisplayID == displayID, requiredFocus == nil,
+                      originalFocus == destination, captureBinding?.validates(destination) == true
+                else { return false }
             } else if originalFocus != nil && foreground == nil { return false }
         }
         return document?.current != false && trial?.current != false

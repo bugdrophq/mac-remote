@@ -310,6 +310,7 @@ final class DesktopInput: InputSink {
     private(set) var movedWindow: Foreground?
     private let trial: ReadingTrial?
     func validates(_ article: ReadingTrial) -> Bool { trial === article }
+    func validates(_ destination: Foreground) -> Bool { window == nil && foreground == destination }
     #if DEBUG && LOCAL_CALCULATOR_SETUP
     var trialIssue: String? { trial?.lastIssue ?? failure?.rawValue }
     #endif
