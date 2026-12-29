@@ -1310,7 +1310,10 @@ final class ScratchTests: XCTestCase {
             let detail = app.staticTexts["controlReport"].label
             app.buttons["Done"].tap()
             XCTAssertTrue(grants == [grant])
-            if selection {
+            if selection && ProcessInfo.processInfo.environment["SELECT_SPAN"] == "1" {
+                XCTAssertTrue(detail.contains("peer stopped trigger=none") && detail.contains(" keyboard=0 "))
+                XCTAssertTrue(detail.contains("begin#1") && detail.contains(" move#") && detail.contains(" drop#"))
+            } else if selection {
                 XCTAssertTrue(detail.contains("peer stopped trigger=none") && detail.contains(" keyboard=9 "))
                 XCTAssertTrue(detail.contains("Double-click#4") && detail.contains("begin#8") &&
                               detail.contains(" move#") && detail.contains(" drop#"))
@@ -1444,6 +1447,30 @@ private extension XCTestCase {
             func readLine(_ text: String, enlarge: Bool = true) throws -> CGPoint {
                 try verifyText(text, app: app, surface: surface, enlarge: enlarge, editorBacking: editorBacking,
                                check: check)
+            }
+            if desktop && ProcessInfo.processInfo.environment["SELECT_SPAN"] == "1" {
+                let screen = app.frame, rect = editorRect(screen)
+                let line = try readLine("red blue coast gold")
+                // 32-point Menlo in the prepared file. Sweep between
+                // interior character boundaries, never from the margin.
+                let pitch = 19.265625 * rect.width / 610
+                let a = CGPoint(x: line.x - 5.5 * pitch, y: line.y)
+                let b = CGPoint(x: line.x + 4.5 * pitch, y: line.y)
+                XCTAssertTrue(abs(line.x - rect.minX - 9.5 * pitch) < 6)
+                XCTAssertTrue(line.y > rect.minY + 0.1 * rect.height && line.y < rect.minY + 0.2 * rect.height)
+                XCTAssertTrue(rect.insetBy(dx: 15, dy: 15).contains(a) && rect.insetBy(dx: 15, dy: 15).contains(b))
+                check()
+                XCTAssertEqual(screen, surface.frame)
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                print("Span gesture starting. Observe selection on the Mac.")
+                origin.withOffset(CGVector(dx: a.x, dy: a.y)).press(forDuration: 0.6,
+                    thenDragTo: origin.withOffset(CGVector(dx: b.x, dy: b.y)),
+                    withVelocity: XCUIGestureVelocity(rawValue: 7), thenHoldForDuration: 0.05)
+                let count = try XCTUnwrap((live.value as? String)?.split(separator: " ").dropFirst().first.flatMap { Int($0) })
+                XCTAssertGreaterThanOrEqual(count, 3)
+                receipt(count)
+                print("Span gesture complete. Check selection on Mac and phone. Stop sharing.")
+                return
             }
             let first = "port " + String(number)
             if !desktop { command("Escape", index: 1) }
