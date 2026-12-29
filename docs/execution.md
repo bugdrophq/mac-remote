@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. A physical Safari address-field tap passed on the ordinary desktop. Continue with browser reading and the other B and C checks.
+**Phase A verified.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. A physical Safari address-field tap passed on the ordinary desktop. The reading route also passed, including reverse scrolling and the local link. Continue with editing and the remaining B and C checks.
 
 ## Active plan
 
@@ -56,7 +56,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [x] **Address field.** From the known Safari page, tap the toolbar field. Verify focus, the Keyboard option and continued control before typing.
 - [ ] **Navigate.** Enter a harmless local URL, correct a deliberate typo and verify the exact destination before Return. Confirm a different page heading on both devices.
 - [ ] **Cancel.** Begin a second address edit and cancel it. The original page stays put and accepts the next action once.
-- [ ] **Read.** Scroll down to a known landmark and back up. Verify direction and visible displacement. Follow a link and confirm its destination.
+- [x] **Read.** Scroll down to a known landmark and back up. Verify direction and visible displacement. Follow a link and confirm its destination.
 - [ ] **History.** Use Back, Forward and Reload. Verify the intended page after each and a working action after reload.
 - [ ] **Tabs.** Open a disposable second tab, switch both ways, close just the new tab and check the first page survives.
 - [ ] **Forms.** On a local page, edit a field, pick a dropdown option, toggle a checkbox and press a button. Verify each value and one visible response with no external submission.
