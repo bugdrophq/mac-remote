@@ -669,7 +669,7 @@ final class ControlTests: XCTestCase {
         func row(_ id: CGWindowID, _ owner: pid_t, _ rect: CGRect, layer: CGWindowLevel = 0) -> [String: Any] {
             [kCGWindowBounds as String: rect.dictionaryRepresentation, kCGWindowAlpha as String: 1.0,
              kCGWindowNumber as String: id, kCGWindowOwnerPID as String: owner,
-             kCGWindowIsOnscreen as String: true, kCGWindowLayer as String: layer]
+             kCGWindowIsOnscreen as String: true, kCGWindowLayer as String: NSNumber(value: layer)]
         }
         let doc = row(11, 7, frame)
         let dock = row(12, 8, display, layer: CGWindowLevelForKey(.dockWindow))
