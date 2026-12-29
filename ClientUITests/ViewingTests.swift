@@ -1444,6 +1444,10 @@ private extension XCTestCase {
         let control = app.staticTexts["Control on"]
         let live = app.staticTexts["liveView"]
         let surface = app.otherElements["streamSurface"]
+        let ordinary = ProcessInfo.processInfo.environment["ORDINARY_DESKTOP"] == "1"
+        let roundTrip = ordinary && display && connected == nil
+        let shortStrokes = roundTrip || dockRotation != nil
+        var grant: String?
         func foreground() {
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.alerts.firstMatch.exists)
@@ -1452,6 +1456,10 @@ private extension XCTestCase {
         if connected == nil {
             XCTAssertTrue(reconnect.waitForExistence(timeout: 8))
             foreground()
+            if roundTrip && app.frame.width < app.frame.height {
+                XCUIDevice.shared.orientation = .landscapeLeft
+                foreground()
+            }
             reconnect.tap()
             XCTAssertTrue(off.waitForExistence(timeout: 10))
             print("Reading connected. Requested target", target)
@@ -1463,10 +1471,15 @@ private extension XCTestCase {
         let screen = app.frame
         let orientation = XCUIDevice.shared.orientation
         XCTAssertTrue(screen.contains(frame) && frame.height > 120)
+        if roundTrip { XCTAssertTrue(frame == screen && screen.width / screen.height > 16.0 / 9.0) }
         func check(granted: Bool) {
             foreground()
             XCTAssertTrue(live.exists && live.label == "Live · " + target)
             XCTAssertEqual(control.exists, granted)
+            if let grant {
+                XCTAssertTrue(app.staticTexts["desktopControl"].exists &&
+                              (live.value as? String)?.hasSuffix(" · " + grant) == true)
+            }
             XCTAssertEqual(surface.frame, frame)
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
             XCTAssertFalse(app.textFields["remoteDraft"].exists || app.keyboards.firstMatch.exists)
@@ -1490,7 +1503,7 @@ private extension XCTestCase {
                 request.minimumTextHeight = 0.006
                 // The landscape article occupies the middle of the live
                 // surface. Enlarge its small link text before recognition.
-                let margin = dockRotation == nil ? 0.30 : 0.235
+                let margin = shortStrokes ? 0.235 : 0.30
                 let crop = frame.intersection(screen.insetBy(dx: screen.width * margin, dy: 0))
                 let upright = CIImage(cgImage: image).oriented(direction)
                 let sx = upright.extent.width / screen.width, sy = upright.extent.height / screen.height
@@ -1498,7 +1511,7 @@ private extension XCTestCase {
                                   width: crop.width * sx, height: crop.height * sy)
                 // The desktop recording and the live screenshot can have
                 // different backing scales. Read at four pixels per point.
-                let scale: CGFloat = dockRotation == nil ? 2 : 4 / sx
+                let scale: CGFloat = shortStrokes ? 4 / sx : 2
                 let patch = upright.cropped(to: rect).transformed(by: .init(scaleX: scale, y: scale))
                 let pixels = try XCTUnwrap(context.createCGImage(patch, from: patch.extent))
                 try VNImageRequestHandler(cgImage: pixels, orientation: .up).perform([request])
@@ -1548,8 +1561,13 @@ private extension XCTestCase {
         XCTAssertTrue(initial.count == 1 && initial[first] != nil)
         if connected == nil { print("Reading departure verified. Waiting for session grant.") }
         XCTAssertTrue(control.waitForExistence(timeout: 60))
-        let ordinary = ProcessInfo.processInfo.environment["ORDINARY_DESKTOP"] == "1"
         if ordinary { XCTAssertTrue(display && app.staticTexts["desktopControl"].exists) }
+        if roundTrip {
+            let start = try XCTUnwrap(live.value as? String)
+            XCTAssertTrue(start.hasPrefix("Sent 0 · "))
+            grant = try XCTUnwrap(start.components(separatedBy: " · ").last)
+            XCTAssertFalse(grant == "")
+        }
         app.checkControls(next: connected == nil || dockRotation != nil ? nil : "TextEdit", keyboard: ordinary)
         var page = try read()
         let departure = try XCTUnwrap(page[first])
@@ -1557,16 +1575,19 @@ private extension XCTestCase {
         let bottom = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.81)
         let top = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.43)
         XCTAssertLessThan(departure.y, bottom.y)
-        for step in 1...14 {
+        var scrollCount = 0
+        for step in 1...(roundTrip ? 16 : 14) {
             check(granted: true)
+            if let grant { XCTAssertTrue(live.value as? String == "Sent \(scrollCount) · " + grant) }
             let prior = control.value as? String
-            // Isolate the Dock round trip from long, multi-packet swipes.
-            // The first short stroke also keeps the departure heading visible.
-            let short = CGPoint(x: bottom.x, y: bottom.y - (step == 1 ? 48 : 108))
-            let end = dockRotation == nil ? top : short
-            at(bottom).press(forDuration: 0.05, thenDragTo: at(end))
+            // Keep the heading visible for a short swipe and its reversal
+            // before continuing to the link. Never retry a missing receipt.
+            let reverse = roundTrip && step == 2
+            let short = CGPoint(x: bottom.x, y: bottom.y - (step == 1 || reverse ? 48 : 108))
+            let end = shortStrokes ? short : top
+            at(reverse ? end : bottom).press(forDuration: 0.05, thenDragTo: at(reverse ? bottom : end))
             #if DEBUG
-            if dockRotation != nil {
+            if shortStrokes {
                 let ack = NSPredicate(format: "value == %@", "Acknowledged \(step)")
                 let received = XCTNSPredicateExpectation(predicate: ack, object: control)
                 XCTAssertEqual(XCTWaiter.wait(for: [received], timeout: 3), .completed)
@@ -1574,17 +1595,19 @@ private extension XCTestCase {
             #endif
             Thread.sleep(forTimeInterval: 0.35)
             check(granted: true)
+            scrollCount = step
+            if let grant { XCTAssertTrue(live.value as? String == "Sent \(step) · " + grant) }
             #if DEBUG
             let receipt = try XCTUnwrap(control.value as? String)
             XCTAssertTrue(receipt.hasPrefix("Acknowledged ") && receipt != prior)
-            if dockRotation != nil { XCTAssertEqual(receipt, "Acknowledged \(step)") }
+            if shortStrokes { XCTAssertEqual(receipt, "Acknowledged \(step)") }
             print("Reading scroll " + receipt)
             #endif
             page = try read()
             if step == 1 {
                 // An input receipt can precede the first updated video frame.
                 // Observe the same stroke again without sending more input.
-                if dockRotation != nil {
+                if shortStrokes {
                     for _ in 0..<3 {
                         guard let current = page[first], abs(current.y - departure.y) <= 2 else { break }
                         page = try read()
@@ -1594,10 +1617,20 @@ private extension XCTestCase {
                     #endif
                 }
                 let shifted = try XCTUnwrap(page[first])
-                XCTAssertLessThan(shifted.y, departure.y - 2)
+                XCTAssertLessThan(shifted.y, departure.y - (roundTrip ? 6 : 2))
                 print("Reading first scroll moved the heading.")
+                if roundTrip { Thread.sleep(forTimeInterval: 6) }
+            } else if reverse {
+                for _ in 0..<3 {
+                    if let current = page[first], abs(current.y - departure.y) <= 3 { break }
+                    page = try read()
+                }
+                XCTAssertEqual(try XCTUnwrap(page[first]).y, departure.y, accuracy: 3)
+                print("Reading returned to departure. Check the Mac.")
+                Thread.sleep(forTimeInterval: 6)
             }
             XCTAssertNil(page[last])
+            if roundTrip && step <= 2 { continue }
             if page[pier] != nil, let target = page[link], target.y < frame.maxY - 20 { break }
         }
         let boarding = try XCTUnwrap(page[pier])
@@ -1615,6 +1648,7 @@ private extension XCTestCase {
         XCTAssertEqual(freshBoarding.y, boarding.y, accuracy: 2)
         XCTAssertNil(fresh[last])
         check(granted: true)
+        if let grant { XCTAssertTrue(live.value as? String == "Sent \(scrollCount) · " + grant) }
         let before = control.value as? String
         at(point).tap()
         var matches = 0
@@ -1627,6 +1661,10 @@ private extension XCTestCase {
         #if DEBUG
         let after = try XCTUnwrap(control.value as? String)
         XCTAssertTrue(after.hasPrefix("Acknowledged ") && after != before)
+        if let grant {
+            XCTAssertTrue(after == "Acknowledged \(scrollCount + 1)" &&
+                          live.value as? String == "Sent \(scrollCount + 1) · " + grant)
+        }
         #endif
         if connected != nil { return }
         print("Reading arrival verified twice. Stop sharing on the Mac.")
@@ -1635,6 +1673,17 @@ private extension XCTestCase {
         foreground()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+        if let grant {
+            foreground()
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+            app.buttons["Control report"].tap()
+            let grants = try archivePhoneReport(app)
+            let detail = app.staticTexts["controlReport"].label
+            app.buttons["Done"].tap()
+            XCTAssertTrue(grants == [grant])
+            let count = scrollCount + 1
+            XCTAssertTrue(detail.contains("peer stopped trigger=none actions=\(count) handled=\(count) keyboard=0 "))
+        }
     }
 }
 
