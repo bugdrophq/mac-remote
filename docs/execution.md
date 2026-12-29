@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A in progress.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). Preserve both reports before replacing either running app.
+**Phase A in progress.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. Complete the independent review before publishing Phase A.
 
 ## Active plan
 
@@ -29,11 +29,11 @@ Keep generated test files, directory inventories, clipboard contents and raw evi
 
 - [x] **A1 Rollback.** Preserve the restricted signed host and matching client and runner. Check signatures and compare the host executable with the tested copy.
 - [x] **A2 Build.** Build and sign the ordinary Debug host without the local setup flag. Retain diagnostics. Confirm the restriction is absent in the build log.
-- [ ] **A3 Prepare.** Compare both signed builds with the integrated tree. Rebuild affected targets and keep the known-good pair. Verify rollback preserves saved trust with sharing and control off. After any prompt, resolve duplicate hosts and verify one intended signed host, correct wired and unlocked phone, saved trust, no runner competing for input, no prompts, expected foreground and cleared display. Open the host by verified path. Inspect any pending report before replacing the client. Install matching signed builds.
-- [ ] **A4 Connect.** From the paired phone UI, tap Reconnect. Verify one authenticated LAN session with both sharing and control off. Exercise an already connected phone separately. Record whether runner startup or exit interrupts the app.
-- [ ] **A5 Operate.** Share only the approved scope from the Mac. A phone tap in view only must leave Calculator unchanged. Use the separate desktop grant, calculate a fresh result through the phone and verify both screens.
-- [ ] **A6 Reports.** After Stop, capture both reports. Check the same grant and counts, including an incident and its triggering gesture where available. Cover a closed report, an open scrolled report, no report and a mismatched report. Preserve evidence before clearing. Verify a mismatched report survives and the intended clear removes the report on each device.
-- [ ] **A7 Reset.** Operate Disconnect and Reconnect through the phone UI. Verify no inherited picture or input. Leave paired, sharing and control off. Repeat setup without owner taps, status messages or report transcription.
+- [x] **A3 Prepare.** Compare both signed builds with the integrated tree. Rebuild affected targets and keep the known-good pair. Verify rollback preserves saved trust with sharing and control off. After any prompt, resolve duplicate hosts and verify one intended signed host, correct wired and unlocked phone, saved trust, no runner competing for input, no prompts, expected foreground and cleared display. Open the host by verified path. Inspect any pending report before replacing the client. Install matching signed builds.
+- [x] **A4 Connect.** From the paired phone UI, tap Reconnect. Verify one authenticated LAN session with both sharing and control off. Exercise an already connected phone separately. Record whether runner startup or exit interrupts the app.
+- [x] **A5 Operate.** Share only the approved scope from the Mac. A phone tap in view only must leave Calculator unchanged. Use the separate desktop grant, calculate a fresh result through the phone and verify both screens.
+- [x] **A6 Reports.** After Stop, capture both reports. Check the same grant and counts, including an incident and its triggering gesture where available. Cover a closed report, an open scrolled report, no report and a mismatched report. Preserve evidence before clearing. Verify a mismatched report survives and the intended clear removes the report on each device.
+- [x] **A7 Reset.** Operate Disconnect and Reconnect through the phone UI. Verify no inherited picture or input. Leave paired, sharing and control off. Repeat setup without owner taps, status messages or report transcription.
 - [ ] **A8 Review.** Rehearse a deliberate UI test failure in the disposable workflow and independently verify that the host ends sharing and releases control. Independently review setup, report handling and safeguards. Prove runner exit leaves a usable phone for handoff, or fix that step before D. Restore the verified builds with sharing off if consent or targeting fails.
 
 #### Disposable files and assets
