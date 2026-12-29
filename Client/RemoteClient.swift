@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 @main
 struct RemoteClient: App {
@@ -9,7 +10,7 @@ struct RemoteClient: App {
     var body: some Scene {
         WindowGroup {
             VStack(spacing: 22) {
-                if client.state != .scanning {
+                if client.state != .scanning && client.video == nil {
                     Image(systemName: "desktopcomputer").font(.system(size: 64)).foregroundStyle(.tint)
                     Text("Mac Remote").font(.largeTitle.bold())
                 }
@@ -35,9 +36,20 @@ struct RemoteClient: App {
                     Button("Cancel", action: client.restore)
                 case .paired:
                     Text("Mac paired")
-                    Button("Reconnect", action: client.reconnect).buttonStyle(.borderedProminent)
+                    Button("Reconnect") { client.reconnect() }.buttonStyle(.borderedProminent)
+                    Button("Reconnect · Window Only") { client.reconnect(windowOnly: true) }
+                        .accessibilityIdentifier("windowOnly")
                 case .connected:
                     Text("Mac connected").accessibilityIdentifier("authenticated")
+                    if let video = client.video {
+                        Text(client.hasPicture ? "Live · " + (client.target?.rawValue ?? "") : "Waiting for video…")
+                            .accessibilityIdentifier(client.hasPicture ? "liveView" : "waitingView")
+                        StreamSurface(video: video)
+                            .background(.black)
+                            .accessibilityElement().accessibilityIdentifier("streamSurface")
+                    } else {
+                        Text("Sharing is off").accessibilityIdentifier("viewOff")
+                    }
                     Button("Disconnect", action: client.restore)
                 case .error(let message):
                     Text(message)
@@ -53,4 +65,30 @@ struct RemoteClient: App {
             }
         }
     }
+}
+
+private struct StreamSurface: UIViewRepresentable {
+    let video: AVSampleBufferDisplayLayer
+
+    final class Surface: UIView {
+        var video: AVSampleBufferDisplayLayer? {
+            didSet {
+                if oldValue === video { return }
+                oldValue?.removeFromSuperlayer()
+                if let video { layer.addSublayer(video) }
+                setNeedsLayout()
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            video?.frame = bounds
+            CATransaction.commit()
+        }
+    }
+
+    func makeUIView(context: Context) -> Surface { Surface() }
+    func updateUIView(_ view: Surface, context: Context) { view.video = video }
 }

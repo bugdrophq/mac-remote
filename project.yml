@@ -40,7 +40,7 @@ targets:
   RemoteClientUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [ClientUITests]
+    sources: [ClientUITests, Tests/CalculatorPixels.swift]
     dependencies:
       - target: RemoteClient
     settings:
