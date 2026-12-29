@@ -85,7 +85,8 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [x] **Scroll.** Perform short and long one-finger swipes in both directions. Verify the document moves and the viewport stays fixed.
 - [x] **Accuracy.** After zoom and pan, tap a fresh target and verify a different calculation. Fit restores the whole display and correct tap mapping.
 - [x] **Rotation.** In both portrait and landscape verify image proportions, reachable controls and a successful tap after rotation.
-- [ ] **Controls.** Open and dismiss the drawer by tap and swipe. Touches on overlays never reach the Mac. Rapidly alternate pinch, pan, scroll and tap. Verify no unintended action or grant loss.
+- [x] **Controls.** Open and dismiss the drawer by tap and swipe. Verify no remote commands from the drawer, pinch or margin pan. Follow Fit with scrolling and a link tap on the original grant.
+- [ ] **Rapid alternation.** Try fast changes between pinch, two-finger pan, scroll and tap without automation pauses in the handheld trial. Check for unintended actions or grant loss.
 
 #### B5 · Applications and windows
 
