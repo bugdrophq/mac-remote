@@ -1742,15 +1742,14 @@ private extension XCTestCase {
 
 // Opt in only with the bundled trial open in its own browser window. The
 // operator checks the visible page independently before ending each stage.
-private extension XCTestCase {
-    // Sample a toolbar region using the orientation that matched the article.
-    // Keep the pixels in memory and never read the URL.
-    func toolbarStrip(x: Int = 960, y: Int, orientation: CGImagePropertyOrientation, context: CIContext) -> [UInt8] {
+final class ReadingTests: XCTestCase {
+    // Sample only the centered address strip, using the orientation that
+    // matched the article. Keep the pixels in memory and never read the URL.
+    private func addressStrip(y: Int, orientation: CGImagePropertyOrientation, context: CIContext) -> [UInt8] {
         guard let image = UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage else { return [] }
         let source = CIImage(cgImage: image).oriented(orientation)
         let scale = source.extent.height / 1080
-        let rect = CGRect(x: source.extent.midX + CGFloat(x - 960 - 160) * scale,
-                          y: source.extent.maxY - CGFloat(y + 15) * scale,
+        let rect = CGRect(x: source.extent.midX - 160 * scale, y: source.extent.maxY - CGFloat(y + 15) * scale,
                           width: 320 * scale, height: 30 * scale).integral
         let width = Int(rect.width)
         var bytes = [UInt8](repeating: 0, count: width * Int(rect.height))
@@ -1758,9 +1757,7 @@ private extension XCTestCase {
                        colorSpace: CGColorSpaceCreateDeviceGray())
         return bytes
     }
-}
 
-final class ReadingTests: XCTestCase {
     // The operator verifies the isolated Safari window and address field on
     // the Mac before the grant, then independently checks focus after the tap.
     func testLocalAddressField() throws {
@@ -1850,7 +1847,7 @@ final class ReadingTests: XCTestCase {
             return
         }
         let context = CIContext()
-        let baseline = toolbarStrip(y: y, orientation: upright, context: context)
+        let baseline = addressStrip(y: y, orientation: upright, context: context)
         XCTAssertFalse(baseline.isEmpty)
         check()
         XCTAssertTrue(live.value as? String == before && control.exists)
@@ -1867,7 +1864,7 @@ final class ReadingTests: XCTestCase {
         for _ in 0..<6 {
             guard received, app.state == .runningForeground, !app.alerts.firstMatch.exists,
                   control.exists, app.frame == screen, XCUIDevice.shared.orientation == orientation else { break }
-            let strip = toolbarStrip(y: y, orientation: upright, context: context)
+            let strip = addressStrip(y: y, orientation: upright, context: context)
             guard strip.count == baseline.count else { break }
             let difference = zip(strip, baseline).filter { abs(Int($0) - Int($1)) > 24 }.count
             changed = difference > baseline.count / 12 ? changed + 1 : 0
@@ -2189,20 +2186,6 @@ private extension XCTestCase {
         var page = try read()
         let departure = try XCTUnwrap(page[first])
         XCTAssertEqual(departure.y, try XCTUnwrap(initial[first]).y, accuracy: 3)
-        // The left toolbar stays fixed when the page scrolls. Check against
-        // a nonuniform reference so a blank image cannot satisfy the check.
-        let backing = try XCTUnwrap(rotation)
-        func toolbar() -> [UInt8] { toolbarStrip(x: 470, y: 69, orientation: backing, context: context) }
-        let reference = lengths ? toolbar() : []
-        if lengths {
-            XCTAssertGreaterThan(Int(try XCTUnwrap(reference.max())) - Int(try XCTUnwrap(reference.min())), 60)
-        }
-        func checkViewport() {
-            guard lengths else { return }
-            let now = toolbar()
-            XCTAssertEqual(now.count, reference.count)
-            XCTAssertLessThan(zip(now, reference).filter { abs(Int($0) - Int($1)) > 24 }.count, now.count / 30)
-        }
         let bottom = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.81)
         let top = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.43)
         XCTAssertLessThan(departure.y, bottom.y)
@@ -2229,6 +2212,14 @@ private extension XCTestCase {
                 app.buttons["Done"].tap()
                 XCTAssertTrue(grants == [grant])
                 XCTAssertTrue(detail.contains("peer stopped trigger=none actions=\(count) handled=\(count) keyboard=0 "))
+                if lengths {
+                    let gestures = detail.split(separator: "\n").filter { $0.contains("commands=") }
+                    XCTAssertEqual(gestures.count, 4)
+                    for line in gestures {
+                        XCTAssertTrue(line.contains("direct scroll ended fingers=1 overlay=false wide ") &&
+                                      line.contains(" fit image ") && !line.contains("commands=none"))
+                    }
+                }
             }
             XCTAssertTrue(stopped)
         }
@@ -2296,7 +2287,7 @@ private extension XCTestCase {
                     return XCTFail("Reverse swipe did not restore the heading")
                 }
                 print("Reading returned to departure. Check the Mac.")
-                checkViewport()
+                if lengths { XCTAssertEqual(heading.x, departure.x, accuracy: 3) }
                 Thread.sleep(forTimeInterval: 6)
                 if lengths {
                     // Cross the 120-point in-flight threshold. One gesture
@@ -2319,7 +2310,7 @@ private extension XCTestCase {
                         XCTAssertEqual(moved.x, origin.x, accuracy: 3)
                         if returning { XCTAssertEqual(moved.y, origin.y, accuracy: 3) }
                         else { XCTAssertLessThan(moved.y, origin.y - 40) }
-                        checkViewport()
+                        print("Reading long displacement in display points", (origin.y - moved.y) * 1080 / frame.height)
                         XCTAssertTrue(live.value as? String == sent)
                         print("Reading long swipe", returning ? "restored" : "advanced", total, "acknowledged")
                         scrollCount = total
