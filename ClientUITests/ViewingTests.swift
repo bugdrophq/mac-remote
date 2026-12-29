@@ -3111,6 +3111,7 @@ final class FileListTests: XCTestCase {
     func testDisposableList() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CHECK_FILE_LIST"] == "1")
+        let multiple = env["CHECK_LIST_SELECT_ALL"] == "1"
         let app = XCUIApplication()
         launchForMeasurement(app)
         let connect = app.buttons["Reconnect"], off = app.staticTexts["viewOff"]
@@ -3138,7 +3139,7 @@ final class FileListTests: XCTestCase {
         let context = CIContext()
         // Two independent frames with exact names in order, a disclosure
         // affordance and a matching selected row. No fallback to a nearby row.
-        func verify(_ count: Int, expanded: Bool, selected: Int) throws {
+        func verify(_ count: Int, expanded: Bool, selected: Int, all: Bool = false) throws {
             let names = ["Cedar.txt", "Juniper"] + (expanded ? ["Pier.txt"] : []) + ["Maple.txt"]
             for _ in 0..<2 {
                 check(count)
@@ -3175,7 +3176,7 @@ final class FileListTests: XCTestCase {
                     for i in names.indices {
                         let band = sample(740, 258 + i * 22, 80)
                         let luma = band.reduce(0) { $0 + Int($1) } / band.count
-                        if selected == i { XCTAssertGreaterThan(luma, 70) }
+                        if all || selected == i { XCTAssertGreaterThan(luma, 70) }
                         else { XCTAssertLessThan(luma, 65) }
                     }
                     orientation = direction
@@ -3193,8 +3194,8 @@ final class FileListTests: XCTestCase {
         XCTAssertTrue(value.hasPrefix("Sent 0 · ") && grant != "")
         // Single tap in the empty part of the Name column, or on the
         // disclosure triangle. No file opens or file operations.
-        func tap(_ n: Int, _ x: CGFloat, _ y: CGFloat, expanded: Bool, selected: Int) throws {
-            try verify(n, expanded: expanded, selected: selected)
+        func tap(_ n: Int, _ x: CGFloat, _ y: CGFloat, expanded: Bool, selected: Int, all: Bool = false) throws {
+            try verify(n, expanded: expanded, selected: selected, all: all)
             check(n)
             let point = CGVector(dx: 0.5 + (x - 960) * fit / screen.width, dy: y / 1080)
             app.coordinate(withNormalizedOffset: point).tap()
@@ -3210,6 +3211,24 @@ final class FileListTests: XCTestCase {
         try tap(2, 520, 280, expanded: true, selected: 0)
         try tap(3, 740, 302, expanded: false, selected: 0)
         try verify(4, expanded: false, selected: 2)
+        if multiple {
+            check(4)
+            app.openControls()
+            app.buttons["Keys"].tap()
+            let select = app.buttons["Select All"]
+            XCTAssertTrue(select.waitForExistence(timeout: 3) && select.isHittable)
+            check(4)
+            select.tap()
+            XCTAssertTrue(select.waitForNonExistence(timeout: 3))
+            let ack = NSPredicate(format: "value == %@", "Acknowledged 5")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ack, object: control)],
+                                          timeout: 4), .completed)
+            check(5)
+            print("List Select All acknowledged. Verify all three rows and closed folder.")
+            Thread.sleep(forTimeInterval: 10)
+            try tap(5, 740, 258, expanded: false, selected: -1, all: true)
+            try verify(6, expanded: false, selected: 0)
+        }
         print("List selection complete. Stop sharing.")
         XCTAssertTrue(off.waitForExistence(timeout: 35))
         XCTAssertFalse(control.exists || live.exists || app.otherElements["streamSurface"].exists)
@@ -3218,7 +3237,8 @@ final class FileListTests: XCTestCase {
         app.buttons["Control report"].tap()
         let labels = try archivePhoneReport(app)
         XCTAssertTrue(labels == [try XCTUnwrap(grant)])
-        XCTAssertTrue(app.staticTexts["controlReport"].label.contains("peer stopped trigger=none actions=4 handled=4 keyboard=0 "))
+        let expected = multiple ? "actions=6 handled=6 keyboard=1" : "actions=4 handled=4 keyboard=0"
+        XCTAssertTrue(app.staticTexts["controlReport"].label.contains("peer stopped trigger=none " + expected + " "))
         app.buttons["Done"].tap()
     }
 }

@@ -220,6 +220,26 @@ final class ControlTests: XCTestCase {
         XCTAssertNil(start.selection(to: try XCTUnwrap(hit(13, 18, count: 20)), rechecked: start))
     }
 
+    func testSelectAllRequiresSameFocusedFinderListAndDesktopControl() {
+        let list = AXUIElementCreateApplication(4), other = AXUIElementCreateApplication(5)
+        func allowed(_ action: RemoteAction = .key(.selectAll), desktop: Bool = true, finder: Bool = true,
+                     role: String? = kAXOutlineRole, id: String? = "ListView", focus: AXUIElement? = nil) -> Bool {
+            DesktopInput.permitsListKey(action, desktop: desktop, finder: finder, role: role, id: id,
+                                        original: list, focused: focus ?? list)
+        }
+        XCTAssertTrue(allowed())
+        for key in EditorKey.allCases where key != .selectAll { XCTAssertFalse(allowed(.key(key))) }
+        XCTAssertFalse(allowed(.text("a")))
+        XCTAssertFalse(allowed(.delete))
+        XCTAssertFalse(allowed(desktop: false))
+        XCTAssertFalse(allowed(finder: false))
+        XCTAssertFalse(allowed(role: nil))
+        XCTAssertFalse(allowed(role: kAXTextFieldRole))
+        XCTAssertFalse(allowed(id: nil))
+        XCTAssertFalse(allowed(id: "Sidebar"))
+        XCTAssertFalse(allowed(focus: other))
+    }
+
     func testListSelectionAndDisclosureRequireStableRowsAndExactReadback() throws {
         let list = AXUIElementCreateApplication(4), a = AXUIElementCreateApplication(5)
         let b = AXUIElementCreateApplication(6)

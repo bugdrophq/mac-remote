@@ -1288,7 +1288,10 @@ final class DesktopInput: InputSink {
         }
         guard let (key, flags) = Self.keystroke(action) else { return false }
         guard let initial = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
-              target(at: nil, field: initial) != nil,
+              CFGetTypeID(initial) == AXUIElementGetTypeID() else { return false }
+        let field = initial as! AXUIElement
+        let editable = target(at: nil, field: field) != nil
+        guard editable || permitsFinderKey(action, original: field, focused: field),
               let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { return false }
         if case .text(let text) = action {
@@ -1296,15 +1299,16 @@ final class DesktopInput: InputSink {
             down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
             up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         }
-        guard available, let focused = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
-              CFEqual(initial, focused), !IsSecureEventInputEnabled(), app.isActive,
-              ContinuousClock.now < deadline else { return false }
         if flags.contains(.maskCommand) {
             // AppKit can return lowercase z for both shortcuts. Verify the
             // Command-layout key and the exact outgoing modifiers separately.
             let mapped = NSEvent(cgEvent: down)?.characters(byApplyingModifiers: .command)
             guard Self.matchesCommand(action, character: mapped, flags: flags) else { return false }
         }
+        guard available, let focused = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
+              Self.sameField(field, focused),
+              editable || permitsFinderKey(action, original: field, focused: focused as! AXUIElement),
+              !IsSecureEventInputEnabled(), app.isActive, ContinuousClock.now < deadline else { return false }
         // Command applies to this event pair only. Never hold a modifier
         // across packets or send independent modifier key events.
         post(down, to: pid, flags: flags)
@@ -1644,6 +1648,29 @@ final class DesktopInput: InputSink {
         return available
     }
 
+    private var nativeFinder: Bool {
+        app.bundleIdentifier == "com.apple.finder" && app.bundleURL?.path == "/System/Library/CoreServices/Finder.app"
+    }
+
+    static func permitsListKey(_ action: RemoteAction, desktop: Bool, finder: Bool,
+                               role: String?, id: String?, original: AXUIElement, focused: AXUIElement) -> Bool {
+        action == .key(.selectAll) && desktop && finder && role == kAXOutlineRole &&
+            id == "ListView" && CFEqual(original, focused)
+    }
+
+    // Keep the Finder shortcut separate from editable field validation.
+    private func permitsFinderKey(_ action: RemoteAction, original: AXUIElement, focused: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        guard foreground != nil, entireDesktop, nativeFinder, action == .key(.selectAll),
+              AXUIElementGetPid(focused, &pid) == .success, pid == app.processIdentifier,
+              Self.sameField(front, Self.attribute(focused, kAXWindowAttribute as CFString)),
+              safeElement(focused) else { return false }
+        return Self.permitsListKey(action, desktop: entireDesktop, finder: nativeFinder,
+                                   role: Self.attribute(focused, kAXRoleAttribute as CFString) as? String,
+                                   id: Self.attribute(focused, kAXIdentifierAttribute as CFString) as? String,
+                                   original: original, focused: focused)
+    }
+
     // Finder can ignore process-directed clicks in the empty part of a name
     // cell. Select the actual row, without opening it or reading file names.
     struct ListHit: Equatable {
@@ -1731,8 +1758,7 @@ final class DesktopInput: InputSink {
                        before deadline: ContinuousClock.Instant) -> Bool {
         let right = mode == .secondary
         guard let number = foreground?.window ?? window else { return false }
-        if entireDesktop, foreground != nil, mode == .single, app.bundleIdentifier == "com.apple.finder",
-           app.bundleURL?.path == "/System/Library/CoreServices/Finder.app" {
+        if entireDesktop, foreground != nil, mode == .single, nativeFinder {
             guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
             if role == kAXCellRole || role == kAXDisclosureTriangleRole {
                 guard let route = listHit(hit, disclosure: role == kAXDisclosureTriangleRole, at: point)
