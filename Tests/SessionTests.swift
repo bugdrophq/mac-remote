@@ -145,4 +145,74 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(client.state, .unpaired)
         host.cancel()
     }
+
+    private final class SyntheticSource: VideoSource {
+        let target: CaptureTarget
+        init(_ target: CaptureTarget = .calculator) { self.target = target }
+        var deliver: ((Data, @escaping () -> Void) -> Void)?
+        var failed: (() -> Void)?
+        var stopped = false
+        func start(frame: @escaping (Data, @escaping () -> Void) -> Void, failed: @escaping () -> Void) {
+            deliver = frame
+            self.failed = failed
+        }
+        func stop() { stopped = true }
+    }
+
+    @MainActor
+    func testViewOnlyRequiresTrustAndClearsOnStopDisconnectAndRevocation() async throws {
+        let (host, client, mac, phone) = fixture()
+        let source = SyntheticSource()
+        host.startSharing(source)
+        XCTAssertNil(source.deliver)
+        let saved = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        mac.record = saved
+        phone.record = saved
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        host.startSharing(source)
+        XCTAssertNil(source.deliver)
+        client.reconnect(windowOnly: true)
+        try await until { client.state == .connected }
+        XCTAssertNil(client.video)
+        let entireDisplay = SyntheticSource(.display)
+        host.startSharing(entireDisplay)
+        XCTAssertNil(entireDisplay.deliver)
+        XCTAssertNil(host.sharing)
+        let bytes = try await VideoTests.frame()
+        host.startSharing(source)
+        var accepted = 0
+        source.deliver?(bytes) { accepted += 1 }
+        try await until { accepted == 1 && client.hasPicture }
+        XCTAssertEqual(client.target, .calculator)
+        source.deliver?(bytes) { accepted += 1 }
+        try await until { accepted == 2 }
+        host.stopSharing()
+        try await until { client.video == nil && !client.hasPicture }
+        XCTAssertTrue(source.stopped)
+        source.deliver?(bytes) { XCTFail("Sent a stale frame after stop") }
+        let failure = SyntheticSource()
+        host.startSharing(failure)
+        try await until { client.video != nil }
+        failure.failed?()
+        try await until { client.video == nil && host.captureError != nil }
+        let second = SyntheticSource()
+        host.startSharing(second)
+        second.deliver?(bytes) {}
+        try await until { client.hasPicture }
+        client.restore()
+        try await until { second.stopped && host.sharing == nil && host.state == .paired }
+        XCTAssertNil(client.video)
+        client.reconnect()
+        try await until { client.state == .connected }
+        XCTAssertFalse(client.hasPicture)
+        let third = SyntheticSource()
+        host.startSharing(third)
+        third.deliver?(bytes) {}
+        try await until { client.hasPicture }
+        host.revoke()
+        try await until { client.video == nil && !client.hasPicture }
+        XCTAssertTrue(third.stopped)
+    }
 }

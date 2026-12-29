@@ -5,13 +5,20 @@ import Network
 final class HostModel: ObservableObject {
     enum State: Equatable {
         case idle, preparing, inviting(Invitation), verifying(String, Invitation), saving(Trust)
-        case chooseNetwork([String]), paired, connected, revocationFailed, error(String)
+        case chooseNetwork([String]), paired, confirming, connected, revocationFailed, error(String)
     }
 
     @Published private(set) var state: State = .idle
     @Published private(set) var trust: Trust?
+    @Published private(set) var sharing: CaptureTarget?
+    @Published private(set) var captureError: String?
+    @Published private(set) var windowOnly = false
+    private var streamID = UUID()
+    private var resumeEncoder: (() -> Void)?
+    private var source: VideoSource?
     private var listener: NWListener?
     private var peer: Channel?
+    private var silence: DispatchWorkItem?
     private var expiry: DispatchWorkItem?
     #if DEBUG
     private var revealStart: ContinuousClock.Instant?
@@ -125,22 +132,35 @@ final class HostModel: ObservableObject {
                     try self.store.save(pending)
                     self.trust = pending
                     self.expiry?.cancel()
-                    self.state = .connected
+                    self.windowOnly = false
+                    self.state = .confirming
+                    self.expectHeartbeat(channel)
                     channel.send(.authenticated)
                 } catch {
                     self.cancel()
                     self.state = .error("Couldn’t save pairing on this Mac. Start again.")
                 }
-            case (.paired, .reconnect):
-                self.state = .connected
+            case (.paired, .reconnect(let windowOnly)):
+                self.windowOnly = windowOnly
+                self.state = .confirming
+                self.expectHeartbeat(channel)
                 channel.send(.authenticated)
-            case (.connected, .ping):
+            case (.confirming, .ping), (.connected, .ping):
+                self.expectHeartbeat(channel)
                 channel.send(.pong)
+                if self.state == .confirming { self.state = .connected }
+            case (.connected, .acceptedFrame(let id)):
+                guard self.streamID == id else { return }
+                let resume = self.resumeEncoder
+                self.resumeEncoder = nil
+                resume?()
             default: channel.close()
             }
         }
         channel.onClose = { [weak self, weak channel] in
             guard let self, let channel, self.peer === channel else { return }
+            self.silence?.cancel()
+            self.stopSharing()
             self.peer = nil
             if case .saving = self.state {
                 self.stop()
@@ -178,6 +198,43 @@ final class HostModel: ObservableObject {
         state = .idle
     }
 
+    private func expectHeartbeat(_ channel: Channel) {
+        silence?.cancel()
+        let timeout = DispatchWorkItem { [weak channel] in channel?.close() }
+        silence = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7, execute: timeout)
+    }
+
+    func startSharing(_ capture: VideoSource) {
+        guard state == .connected, trust != nil, let channel = peer, source == nil else { return }
+        guard !windowOnly || capture.target == .calculator else { return }
+        captureError = nil
+        streamID = UUID()
+        source = capture
+        sharing = capture.target
+        channel.send(.viewing(capture.target, streamID))
+        capture.start(frame: { [weak self, weak channel, weak capture] data, sent in
+            guard let self, let channel, let capture, self.source === capture, self.peer === channel,
+                  self.state == .connected else { return }
+            guard self.resumeEncoder == nil else { self.stopSharing(); return }
+            self.resumeEncoder = sent
+            channel.sendVideo(data)
+        }, failed: { [weak self, weak capture] in
+            guard let self, let capture, self.source === capture else { return }
+            self.stopSharing()
+            self.captureError = capture.failureReason
+        })
+    }
+
+    func stopSharing() {
+        guard let old = source else { return }
+        source = nil
+        resumeEncoder = nil
+        sharing = nil
+        old.stop()
+        peer?.send(.stopped)
+    }
+
     func revoke() {
         do {
             try store.remove()
@@ -191,6 +248,8 @@ final class HostModel: ObservableObject {
     }
 
     private func stop(final: Message? = nil) {
+        silence?.cancel()
+        stopSharing()
         expiry?.cancel()
         expiry = nil
         listener?.cancel()

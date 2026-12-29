@@ -1,0 +1,138 @@
+import AVFoundation
+import Vision
+import XCTest
+
+// Independent evidence from the physical runner's recording. Does not replace
+// the live XCTest. Use only a private export of a Calculator-only run.
+final class RecordedViewTests: XCTestCase {
+    func testBlackScreenshotNeverQualifiesAsCalculator() throws {
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 1792, height: 828, bitsPerComponent: 8,
+            bytesPerRow: 1792, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        bitmap.clear(CGRect(x: 0, y: 0, width: 1792, height: 828))
+        let frame = try CalculatorPixels(XCTUnwrap(bitmap.makeImage()))
+        XCTAssertEqual(frame.litPercent, 0)
+        XCTAssertFalse(frame.keypad)
+        XCTAssertTrue(frame.answers.isEmpty)
+    }
+
+    private struct Reading {
+        let time: Double
+        let labels: Set<String>
+        let results: Set<String>
+        let litFraction: Double
+
+        var connected: Bool { labels.contains("macconnected") && labels.contains("disconnect") }
+        var calculator: Bool { labels.contains { $0.contains("live") && $0.contains("calculator") } }
+        var off: Bool { labels.contains("sharingisoff") && !calculator }
+    }
+
+    func testRecordedResultsAndClear() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["CALCULATOR_RECORDING"] else { throw XCTSkip("No private recording supplied") }
+        let first = try XCTUnwrap(env["EXPECTED_FIRST"])
+        let second = try XCTUnwrap(env["EXPECTED_SECOND"])
+        guard first != second, [first, second].allSatisfy({ $0.count == 3 && $0.allSatisfy(\.isNumber) })
+        else { return XCTFail("Supply two distinct three-digit answers") }
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.10, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = generator.requestedTimeToleranceBefore
+        let duration = try await asset.load(.duration).seconds
+        guard duration.isFinite, duration > 3, duration < 300 else { return XCTFail("Invalid recording duration") }
+        var matched = [0, 0]
+        var baselineFrames = 0
+        var firstTimes = [Double]()
+        var secondTimes = [Double]()
+        for t in stride(from: 0.5, through: duration - 0.3, by: 1.0) {
+            let frame = try autoreleasepool {
+                var time = CMTime.invalid
+                let image = try generator.copyCGImage(at: CMTime(seconds: t, preferredTimescale: 600),
+                                                       actualTime: &time)
+                let reading = try read(image, time: time)
+                if reading.connected && reading.calculator {
+                    let sample = try CalculatorPixels(image)
+                    for (index, answer) in [first, second].enumerated() where reading.results.contains(answer) {
+                        if sample.keypad && sample.answers == [answer] { matched[index] += 1 }
+                    }
+                    if reading.results.isDisjoint(with: [first, second]) {
+                        XCTAssertTrue(sample.answers.isDisjoint(with: [first, second]))
+                    }
+                }
+                return reading
+            }
+            guard frame.connected, frame.calculator, frame.litFraction > 0.05 else { continue }
+            guard !frame.results.isSuperset(of: [first, second]) else { return XCTFail("Ambiguous answer") }
+            if frame.results.contains(second) {
+                guard firstTimes.count >= 2 else { return XCTFail("Second answer appeared too early") }
+                secondTimes.append(frame.time)
+            } else if frame.results.contains(first) {
+                guard baselineFrames >= 2, secondTimes.isEmpty else { return XCTFail("Missing baseline or out-of-order answer") }
+                firstTimes.append(frame.time)
+            } else if firstTimes.isEmpty && frame.results.contains("%") &&
+                        !frame.results.contains(where: { $0.count >= 3 && $0.allSatisfy(\.isNumber) }) {
+                // Confirm a visible keypad. Zero is checked independently on the Mac.
+                baselineFrames += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(secondTimes.count, 2)
+        for count in matched { XCTAssertGreaterThanOrEqual(count, 2, "Live reader missed recording") }
+        // Seeking near the end can return the penultimate frame. Decode the
+        // tail sequentially to distinguish a black transition from sharing off.
+        let track = try await asset.loadTracks(withMediaType: .video).first
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: try XCTUnwrap(track), outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        reader.add(output)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: duration - 0.3, preferredTimescale: 600),
+                                       end: .positiveInfinity)
+        guard reader.startReading() else { return XCTFail("Cannot read recording tail") }
+        let context = CIContext()
+        var tail = [Reading]()
+        while let sample = output.copyNextSampleBuffer() {
+            let source = CIImage(cvPixelBuffer: try XCTUnwrap(CMSampleBufferGetImageBuffer(sample)))
+            let image = try XCTUnwrap(context.createCGImage(source, from: source.extent))
+            tail.append(try read(image, time: CMSampleBufferGetPresentationTimeStamp(sample)))
+        }
+        XCTAssertEqual(reader.status, .completed)
+        let final = try XCTUnwrap(tail.last)
+        let previous = try XCTUnwrap(tail.dropLast().last)
+        XCTAssertTrue(final.off, "Missing explicit sharing-off status")
+        XCTAssertTrue(previous.off || previous.litFraction < 0.01, "Calculator image remains visible")
+        XCTAssertGreaterThan(previous.time, try XCTUnwrap(secondTimes.last))
+        XCTAssertGreaterThan(final.time, previous.time)
+        for frame in [previous, final] {
+            XCTAssertTrue(frame.connected, "App must remain connected after Stop")
+            XCTAssertTrue(frame.results.isDisjoint(with: [first, second]))
+        }
+        print("First observed at", try XCTUnwrap(firstTimes.first), "second at",
+              try XCTUnwrap(secondTimes.first), "cleared at", previous.time, "off at", final.time)
+    }
+
+    private func read(_ image: CGImage, time: CMTime) throws -> Reading {
+        let request = VNRecognizeTextRequest()
+        request.usesLanguageCorrection = false
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        var labels = Set<String>()
+        var results = Set<String>()
+        let center = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        for observation in request.results ?? [] {
+            guard let text = observation.topCandidates(1).first?.string else { continue }
+            labels.insert(text.lowercased().replacingOccurrences(of: " ", with: ""))
+            if center.contains(observation.boundingBox) { results.insert(text.trimmingCharacters(in: .whitespaces)) }
+        }
+        // The middle 30% of both axes includes the answer and keypad on the test rig.
+        // Check actual pixel removal even if the last frame precedes the label update.
+        let roi = CGRect(x: Double(image.width) * 0.35, y: Double(image.height) * 0.35,
+                         width: Double(image.width) * 0.30, height: Double(image.height) * 0.30)
+        let crop = try XCTUnwrap(image.cropping(to: roi))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8,
+            bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(crop, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        let bright = (0..<4096).filter { bytes[$0] > 16 }.count
+        return Reading(time: time.seconds, labels: labels, results: results, litFraction: Double(bright) / 4096)
+    }
+}

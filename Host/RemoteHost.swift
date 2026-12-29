@@ -13,7 +13,11 @@ struct RemoteHost: App {
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-        MenuBarExtra("Mac Remote", systemImage: "display") {
+        MenuBarExtra(host.sharing == nil ? "Mac Remote" : "Sharing", systemImage: host.sharing == nil ? "display" : "record.circle.fill") {
+            if let sharing = host.sharing {
+                Text("Sharing " + sharing.rawValue)
+                Button("Stop Sharing", action: host.stopSharing)
+            }
             Button("Mac Remote…") {
                 openWindow(id: "pair")
                 NSApp.activate(ignoringOtherApps: true)
@@ -25,6 +29,8 @@ struct RemoteHost: App {
 
 struct PairingView: View {
     @ObservedObject var host: HostModel
+    @State private var confirmDisplay = false
+    @State private var captureAccess = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -42,7 +48,7 @@ struct PairingView: View {
                 Button("Cancel", action: host.cancel)
             case .revocationFailed:
                 Text("Access paused. Keychain deletion failed. Retry revocation before restarting.")
-            case .preparing, .saving:
+            case .preparing, .saving, .confirming:
                 ProgressView("Connecting…")
             case .inviting(let invite):
                 Text("Scan with Mac Remote").font(.title.bold())
@@ -72,7 +78,29 @@ struct PairingView: View {
             case .paired, .connected:
                 Image(systemName: "iphone").font(.system(size: 52))
                 Text(host.state == .connected ? "iPhone connected" : "iPhone paired").font(.title.bold())
-                Text("Screen sharing and control are off.")
+                if let target = host.sharing {
+                    Label("Sharing " + target.rawValue, systemImage: "record.circle.fill").foregroundStyle(.red)
+                    Text("View only. Control is off.")
+                    Button("Stop Sharing", action: host.stopSharing).buttonStyle(.borderedProminent)
+                } else {
+                    Text("Screen sharing and control are off.")
+                    if host.state == .connected || !captureAccess {
+                        if captureAccess {
+                            Button("Share Calculator Only") { host.startSharing(DisplayStream(.calculator)) }
+                            if !host.windowOnly {
+                                Button("Share Main Display…") { confirmDisplay = true }
+                            }
+                        } else {
+                            Text("The Mac owner must allow screen recording before sharing.")
+                            Button("Request Screen Recording Access") {
+                                captureAccess = CGRequestScreenCaptureAccess()
+                            }
+                        }
+                        if let error = host.captureError {
+                            Text(error)
+                        }
+                    }
+                }
             case .error(let error):
                 Text(error)
                 Button("Retry", action: host.restore)
@@ -80,6 +108,15 @@ struct PairingView: View {
             if host.trust != nil {
                 Button("Revoke pairing", role: .destructive, action: host.revoke)
             }
+        }
+        .onAppear { captureAccess = CGPreflightScreenCaptureAccess() }
+        .onChange(of: host.state) { _, _ in
+            confirmDisplay = false
+            captureAccess = CGPreflightScreenCaptureAccess()
+        }
+        .confirmationDialog("Share everything visible on the main display?", isPresented: $confirmDisplay) {
+            Button("Share Entire Main Display") { host.startSharing(DisplayStream(.display)) }
+            Button("Cancel", role: .cancel) {}
         }
         .controlSize(.large)
         .frame(width: 580, height: 700)
