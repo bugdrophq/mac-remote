@@ -1607,9 +1607,10 @@ private extension XCTestCase {
             if step == 1 {
                 // An input receipt can precede the first updated video frame.
                 // Observe the same stroke again without sending more input.
+                let threshold = departure.y - (roundTrip ? 6 : 2)
                 if shortStrokes {
                     for _ in 0..<3 {
-                        guard let current = page[first], abs(current.y - departure.y) <= 2 else { break }
+                        guard let current = page[first], current.y >= threshold else { break }
                         page = try read()
                     }
                     #if DEBUG
@@ -1617,7 +1618,7 @@ private extension XCTestCase {
                     #endif
                 }
                 let shifted = try XCTUnwrap(page[first])
-                XCTAssertLessThan(shifted.y, departure.y - (roundTrip ? 6 : 2))
+                XCTAssertLessThan(shifted.y, threshold)
                 print("Reading first scroll moved the heading.")
                 if roundTrip { Thread.sleep(forTimeInterval: 6) }
             } else if reverse {
