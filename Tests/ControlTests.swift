@@ -161,16 +161,22 @@ final class ControlTests: XCTestCase {
     func testDesktopEditKeysRequireDesktopPermissionAndTheExpectedLayout() throws {
         let mappings: [(EditorKey, String, Int)] = [
             (.cut, "x", kVK_ANSI_X), (.copy, "c", kVK_ANSI_C),
-            (.paste, "v", kVK_ANSI_V), (.redo, "Z", kVK_ANSI_Z)
+            (.paste, "v", kVK_ANSI_V), (.redo, "z", kVK_ANSI_Z)
         ]
-        XCTAssertFalse(DesktopInput.matchesCommand(.key(.redo), character: "z"))
-        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "Z"))
+        let redo: CGEventFlags = [.maskCommand, .maskShift]
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.redo), character: "z", flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.redo), character: "z", flags: .maskShift))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.redo), character: "z", flags: redo.union(.maskAlternate)))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "z", flags: redo))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.cut), character: "x", flags: redo))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "Z", flags: .maskCommand))
         for (key, character, code) in mappings {
             let action = RemoteAction.key(key)
-            XCTAssertEqual(DesktopInput.keystroke(action)?.0, CGKeyCode(code))
-            XCTAssertTrue(DesktopInput.matchesCommand(action, character: character))
-            XCTAssertFalse(DesktopInput.matchesCommand(action, character: "q"))
-            XCTAssertFalse(DesktopInput.matchesCommand(action, character: nil))
+            let (actualKey, flags) = try XCTUnwrap(DesktopInput.keystroke(action))
+            XCTAssertEqual(actualKey, CGKeyCode(code))
+            XCTAssertTrue(DesktopInput.matchesCommand(action, character: character, flags: flags))
+            XCTAssertFalse(DesktopInput.matchesCommand(action, character: "q", flags: flags))
+            XCTAssertFalse(DesktopInput.matchesCommand(action, character: nil, flags: flags))
             XCTAssertFalse(InputMode.full.permits(action))
             for mode: InputMode in [.full, .reading, .editing, .tap] {
                 XCTAssertEqual(mode.permits(action, desktopEditing: true), mode == .full)
@@ -204,12 +210,12 @@ final class ControlTests: XCTestCase {
         }
         XCTAssertNil(DesktopInput.keystroke(.begin(.zero)))
         XCTAssertNil(EditorKey(rawValue: "Quit"))
-        XCTAssertTrue(DesktopInput.matchesCommand(.key(.selectAll), character: "a"))
-        XCTAssertTrue(DesktopInput.matchesCommand(.key(.undo), character: "z"))
-        XCTAssertFalse(DesktopInput.matchesCommand(.key(.selectAll), character: "q"))
-        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "y"))
-        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: nil))
-        XCTAssertFalse(DesktopInput.matchesCommand(.text("a"), character: "a"))
+        XCTAssertTrue(DesktopInput.matchesCommand(.key(.selectAll), character: "a", flags: .maskCommand))
+        XCTAssertTrue(DesktopInput.matchesCommand(.key(.undo), character: "z", flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.selectAll), character: "q", flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "y", flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: nil, flags: .maskCommand))
+        XCTAssertFalse(DesktopInput.matchesCommand(.text("a"), character: "a", flags: .maskCommand))
     }
 
     func testClickModesNeverPermitInvalidCoordinatesOrInterruptDrags() {

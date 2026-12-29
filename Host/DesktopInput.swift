@@ -1151,9 +1151,10 @@ final class DesktopInput: InputSink {
               CFEqual(initial, focused), !IsSecureEventInputEnabled(), app.isActive,
               ContinuousClock.now < deadline else { return false }
         if flags.contains(.maskCommand) {
-            let modifiers: NSEvent.ModifierFlags = flags.contains(.maskShift) ? [.command, .shift] : .command
-            let mapped = NSEvent(cgEvent: down)?.characters(byApplyingModifiers: modifiers)
-            guard Self.matchesCommand(action, character: mapped) else { return false }
+            // AppKit can return lowercase z for both shortcuts. Verify the
+            // Command-layout key and the exact outgoing modifiers separately.
+            let mapped = NSEvent(cgEvent: down)?.characters(byApplyingModifiers: .command)
+            guard Self.matchesCommand(action, character: mapped, flags: flags) else { return false }
         }
         // Command applies to this event pair only. Never hold a modifier
         // across packets or send independent modifier key events.
@@ -1416,11 +1417,14 @@ final class DesktopInput: InputSink {
         return true
     }
 
-    static func matchesCommand(_ action: RemoteAction, character: String?) -> Bool {
+    static func matchesCommand(_ action: RemoteAction, character: String?, flags: CGEventFlags) -> Bool {
+        if case .key(.redo) = action {
+            return flags == [.maskCommand, .maskShift] && character == "z"
+        }
+        guard flags == .maskCommand else { return false }
         switch action {
         case .key(.selectAll): return character == "a"
         case .key(.undo): return character == "z"
-        case .key(.redo): return character == "Z"
         case .key(.cut): return character == "x"
         case .key(.copy): return character == "c"
         case .key(.paste): return character == "v"
