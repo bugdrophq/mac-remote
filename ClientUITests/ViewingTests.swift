@@ -1409,7 +1409,7 @@ private extension XCTestCase {
                 let sent = NSPredicate(format: "value == %@", "Sent \(sequence) · " + desktopGrant)
                 let dispatch = XCTNSPredicateExpectation(predicate: sent, object: live)
                 if XCTWaiter.wait(for: [dispatch], timeout: 3) != .completed {
-                    print("Draft dispatch missing. Editor open: \(field.exists), button visible: \(send.exists).")
+                    print("Draft dispatch missing. Editor open: \(field.exists), button visible: \(app.buttons["sendDraft"].exists).")
                     return XCTFail("No verified dispatch after one Send tap")
                 }
             }
