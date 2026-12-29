@@ -2124,6 +2124,33 @@ private extension XCTestCase {
 }
 
 final class WindowDragTests: XCTestCase {
+    // Inspect only the final grant. An older completed move is expected
+    // before an interrupted return and cannot prove that it started.
+    private func interrupted(_ report: String, label: String, cause: String) -> Bool {
+        let sections = report.components(separatedBy: "\nv1 ")
+        guard let current = sections.first, current.hasPrefix("v1 " + label + " " + cause + " trigger=none "),
+              sections.dropFirst().allSatisfy({ !$0.hasPrefix(label + " ") }) else { return false }
+        let actions = current.split(separator: "\n").dropFirst().compactMap { line in
+            line.split(separator: " ").dropFirst().first
+        }
+        guard let begin = actions.firstIndex(of: "begin#1") else { return false }
+        return actions.dropFirst(begin + 1).contains { $0.hasPrefix("move#") } &&
+            !actions.contains { $0.hasPrefix("drop#") || $0.hasPrefix("end#") }
+    }
+
+    func testInterruptedReportNeedsActiveMovementOnThisGrant() {
+        let head = "v1 ab peer stopped trigger=none actions=2"
+        let begin = "\n<1s begin#1", move = "\n<1s move#2-3"
+        let prior = "\nv1 cd transition switching trigger=none" + begin + move
+        func matches(_ text: String) -> Bool { interrupted(text, label: "ab", cause: "peer stopped") }
+        XCTAssertTrue(matches(head + begin + move + prior + "\n<1s drop#4"))
+        XCTAssertFalse(matches(head + begin + prior))
+        XCTAssertFalse(matches(head + move))
+        XCTAssertFalse(matches(head + begin + move + "\n<1s drop#4"))
+        XCTAssertFalse(matches(head + begin + move + "\n<1s end#4"))
+        XCTAssertFalse(matches("v1 cd peer stopped trigger=none actions=2" + begin + move))
+    }
+
     func testDesktopWindowGeometry() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["DESKTOP_GEOMETRY"] == "1")
@@ -2241,8 +2268,10 @@ final class WindowDragTests: XCTestCase {
             let labels = try archivePhoneReport(app)
             let report = app.staticTexts["controlReport"].label
             let cause = disconnect ? "lifecycle disconnected" : "peer stopped"
-            XCTAssertTrue(report.contains(cause + " trigger=none"))
-            XCTAssertTrue(labels.first == grants.last)
+            let final = try XCTUnwrap(grants.last)
+            XCTAssertTrue(labels.first == final)
+            XCTAssertTrue(report.hasPrefix("v1 " + final + " " + cause + " trigger=none "))
+            if interrupt != nil { XCTAssertTrue(interrupted(report, label: final, cause: cause)) }
             app.buttons["Done"].tap()
             XCTAssertTrue(reconnect.waitForExistence(timeout: 4) && reconnect.isHittable)
             reconnect.tap()
