@@ -90,7 +90,8 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 #### B5 · Applications and windows
 
 - [ ] **Dock.** Launch a closed eligible app. Activate a running one, then return. Verify the foreground, fresh image and next working tap after each switch.
-- [ ] **Window focus.** Click a visible inactive window, then switch between two disposable windows of one app. Confirm which receives the next action and that the old one remains unchanged.
+- [x] **Visible app.** Tap the exposed article behind Calculator. Verify it takes focus without scrolling, then scroll and follow a link. Return through the Calculator Dock icon, verify the result survived and enter new digits.
+- [ ] **Same app.** Switch between two disposable windows of one app. Confirm which receives the next action and that the old one remains unchanged. The current single-document guard excludes this case.
 - [x] **Geometry.** Resize smaller and larger using the relocated corner. Move and return via the relocated title bar. Compare independent bounds and returned images. Cancel a separate return move before lift.
 - [ ] **Window state.** Minimize and restore. Enter and exit full screen. Confirm the intended window and usable controls after each transition.
 - [ ] **Menus.** Open and dismiss an application menu and a popover. Invoke a harmless toolbar action once. Check the next tap is delivered to the correct surface.
