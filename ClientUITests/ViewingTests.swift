@@ -542,9 +542,14 @@ final class ViewingTests: XCTestCase {
             XCTAssertFalse(app.buttons["Keyboard"].exists)
             app.buttons["Done"].tap()
             try inspectCenter("Desktop enlarged")
-            surface.pinch(withScale: 0.25, velocity: -1)
+            // Keep each inward stroke small enough to inspect the landmark
+            // between gestures. Never use a prior grid to tap after a pinch.
+            surface.pinch(withScale: 0.5, velocity: -0.6)
+            try inspectCenter("Desktop intermediate")
+            surface.pinch(withScale: 0.5, velocity: -0.6)
             try inspectCenter("Desktop pinched out")
             enlargeDesktop()
+            try inspectCenter("Desktop enlarged again")
             let before = try XCTUnwrap(waitForKeypad(app).grid)
             XCTAssertEqual(before.dx, reference.dx, accuracy: 0.003)
             XCTAssertEqual(before.dy, reference.dy, accuracy: 0.005)
