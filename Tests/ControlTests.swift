@@ -93,6 +93,16 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testOnlyFirstSingleClickOnTextFieldRequestsFocus() {
+        for mode in ClickMode.allCases {
+            for role in [kAXTextFieldRole, kAXTextAreaRole, kAXButtonRole, kAXGroupRole] {
+                XCTAssertFalse(DesktopInput.needsFieldFocus(mode: mode, role: role, alreadyFocused: true))
+                XCTAssertEqual(DesktopInput.needsFieldFocus(mode: mode, role: role, alreadyFocused: false),
+                               mode == .single && role == kAXTextFieldRole)
+            }
+        }
+    }
+
     func testClickCarriesWindowRelativePositionAndCount() throws {
         let frame = CGRect(x: 213, y: 77, width: 610, height: 860)
         let point = CGPoint(x: 332, y: 292)

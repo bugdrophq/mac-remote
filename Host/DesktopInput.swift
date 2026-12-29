@@ -1170,12 +1170,41 @@ final class DesktopInput: InputSink {
                                  context: nil, eventNumber: 0, clickCount: count, pressure: 1)?.cgEvent
     }
 
+    // A posted mouse pair is not proof that an inactive single-line field
+    // became the keyboard target. Focus that exact editable hit once. Keep
+    // positional clicks for caret placement and multiline selection.
+    static func needsFieldFocus(mode: ClickMode, role: String, alreadyFocused: Bool) -> Bool {
+        mode == .single && role == kAXTextFieldRole && !alreadyFocused
+    }
+
+    private func focusField(_ hit: AXUIElement, at point: CGPoint, before deadline: ContinuousClock.Instant) -> Bool {
+        var writable = DarwinBoolean(false)
+        let key = kAXFocusedAttribute as CFString
+        guard AXUIElementSetMessagingTimeout(hit, 0.1) == .success,
+              AXUIElementIsAttributeSettable(hit, key, &writable) == .success, writable.boolValue,
+              target(at: nil, field: hit) != nil,
+              let current = target(at: point), CFEqual(current, hit) else { return refuse(failure ?? .unsafeElement) }
+        guard available else { return false }
+        guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+        delivery = .focus
+        guard AXUIElementSetAttributeValue(hit, key, kCFBooleanTrue) == .success,
+              let focused = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
+              CFEqual(focused, hit), target(at: nil, field: focused) != nil else { return refuse(.focus) }
+        return available
+    }
+
     // Complete each down/up pair synchronously. Recheck the exact hit
     // before a second click, since the first may have changed the window.
     private func click(_ mode: ClickMode, at point: CGPoint, hit: AXUIElement,
                        before deadline: ContinuousClock.Instant) -> Bool {
         let right = mode == .secondary
         guard let number = foreground?.window ?? window else { return false }
+        guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
+        if Self.needsFieldFocus(mode: mode, role: role,
+                                alreadyFocused: Self.attribute(ax, kAXFocusedUIElementAttribute as CFString)
+                                    .map { CFEqual($0, hit) } == true) {
+            return focusField(hit, at: point, before: deadline)
+        }
         let frame = foreground?.frame ?? bounds
         for count in 1...mode.count {
             if mode != .single {

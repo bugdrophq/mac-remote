@@ -1240,7 +1240,8 @@ private extension XCTestCase {
 
     @discardableResult
     func verifyText(_ expected: String, app: XCUIApplication, surface: XCUIElement,
-                    enlarge: Bool = false, check: () -> Void) throws -> CGPoint {
+                    enlarge: Bool = false, onMatch: ((CGImagePropertyOrientation) -> Void)? = nil,
+                    check: () -> Void) throws -> CGPoint {
         let context = enlarge ? CIContext() : nil
         var prior: CGPoint?
         for _ in 0..<6 {
@@ -1287,6 +1288,7 @@ private extension XCTestCase {
                 if hits.count == 1, let box = hits.first?.boundingBox {
                     let area = enlarge ? region : screen
                     found = CGPoint(x: area.minX + area.width * box.midX, y: area.minY + area.height * (1 - box.midY))
+                    onMatch?(orientation)
                     break
                 }
             }
@@ -1302,6 +1304,21 @@ private extension XCTestCase {
 // Opt in only with the bundled trial open in its own browser window. The
 // operator checks the visible page independently before ending each stage.
 final class ReadingTests: XCTestCase {
+    // Sample only the centered address strip, using the orientation that
+    // matched the article. Keep the pixels in memory and never read the URL.
+    private func addressStrip(y: Int, orientation: CGImagePropertyOrientation, context: CIContext) -> [UInt8] {
+        guard let image = UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage else { return [] }
+        let source = CIImage(cgImage: image).oriented(orientation)
+        let scale = source.extent.height / 1080
+        let rect = CGRect(x: source.extent.midX - 160 * scale, y: source.extent.maxY - CGFloat(y + 15) * scale,
+                          width: 320 * scale, height: 30 * scale).integral
+        let width = Int(rect.width)
+        var bytes = [UInt8](repeating: 0, count: width * Int(rect.height))
+        context.render(source, toBitmap: &bytes, rowBytes: width, bounds: rect, format: .L8,
+                       colorSpace: CGColorSpaceCreateDeviceGray())
+        return bytes
+    }
+
     // The operator verifies the isolated Safari window and address field on
     // the Mac before the grant, then independently checks focus after the tap.
     func testLocalAddressField() throws {
@@ -1347,8 +1364,13 @@ final class ReadingTests: XCTestCase {
         XCTAssertTrue(before.hasPrefix("Sent 0 · "))
         let grant = try XCTUnwrap(before.components(separatedBy: " · ").last)
         app.checkControls(keyboard: true)
-        let fresh = try verifyText(title, app: app, surface: surface, check: check)
+        var backing: CGImagePropertyOrientation?
+        let fresh = try verifyText(title, app: app, surface: surface, onMatch: { backing = $0 }, check: check)
         XCTAssertLessThan(hypot(initial.x - fresh.x, initial.y - fresh.y), 3)
+        let upright = try XCTUnwrap(backing)
+        let context = CIContext()
+        let baseline = addressStrip(y: y, orientation: upright, context: context)
+        XCTAssertFalse(baseline.isEmpty)
         check()
         XCTAssertTrue(live.value as? String == before && control.exists)
         // At fit in landscape the centered 1920 x 1080 display fills the height.
@@ -1356,9 +1378,22 @@ final class ReadingTests: XCTestCase {
         let ack = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Acknowledged 1"),
                                             object: control)
         let received = XCTWaiter.wait(for: [ack], timeout: 4) == .completed
+        // A receipt alone cannot prove the browser reacted. Require a
+        // sustained change in returned video plus independent Mac focus.
+        var changed = 0
+        for _ in 0..<6 {
+            guard received, app.state == .runningForeground, !app.alerts.firstMatch.exists,
+                  control.exists, app.frame == screen, XCUIDevice.shared.orientation == orientation else { break }
+            let strip = addressStrip(y: y, orientation: upright, context: context)
+            guard strip.count == baseline.count else { break }
+            let difference = zip(strip, baseline).filter { abs(Int($0) - Int($1)) > 24 }.count
+            changed = difference > baseline.count / 12 ? changed + 1 : 0
+            if changed == 2 { break }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
         let continued = control.exists && app.staticTexts["desktopControl"].exists &&
             live.value as? String == before.replacingOccurrences(of: "Sent 0", with: "Sent 1")
-        print("Address tap complete. Control retained: \(continued). Check Mac focus and Stop.")
+        print("Address tap complete. Control retained: \(continued). Toolbar changed: \(changed == 2). Check Mac focus and Stop.")
         // Defer the verdict until the incident is safe. If the operator misses
         // Stop, prefer the normal Disconnect UI over emergency termination.
         let stopped = off.waitForExistence(timeout: 45)
@@ -1380,7 +1415,7 @@ final class ReadingTests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue(grants == [grant])
         XCTAssertTrue(detail.contains("peer stopped trigger=none actions=1 handled=1 keyboard=0 "))
-        XCTAssertTrue(stopped && received && continued)
+        XCTAssertTrue(stopped && received && continued && changed == 2)
     }
 
     func testScrollAndLink() throws {
