@@ -1742,14 +1742,15 @@ private extension XCTestCase {
 
 // Opt in only with the bundled trial open in its own browser window. The
 // operator checks the visible page independently before ending each stage.
-final class ReadingTests: XCTestCase {
-    // Sample only the centered address strip, using the orientation that
-    // matched the article. Keep the pixels in memory and never read the URL.
-    private func addressStrip(y: Int, orientation: CGImagePropertyOrientation, context: CIContext) -> [UInt8] {
+private extension XCTestCase {
+    // Sample a toolbar region using the orientation that matched the article.
+    // Keep the pixels in memory and never read the URL.
+    func toolbarStrip(x: Int = 960, y: Int, orientation: CGImagePropertyOrientation, context: CIContext) -> [UInt8] {
         guard let image = UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage else { return [] }
         let source = CIImage(cgImage: image).oriented(orientation)
         let scale = source.extent.height / 1080
-        let rect = CGRect(x: source.extent.midX - 160 * scale, y: source.extent.maxY - CGFloat(y + 15) * scale,
+        let rect = CGRect(x: source.extent.midX + CGFloat(x - 960 - 160) * scale,
+                          y: source.extent.maxY - CGFloat(y + 15) * scale,
                           width: 320 * scale, height: 30 * scale).integral
         let width = Int(rect.width)
         var bytes = [UInt8](repeating: 0, count: width * Int(rect.height))
@@ -1757,7 +1758,9 @@ final class ReadingTests: XCTestCase {
                        colorSpace: CGColorSpaceCreateDeviceGray())
         return bytes
     }
+}
 
+final class ReadingTests: XCTestCase {
     // The operator verifies the isolated Safari window and address field on
     // the Mac before the grant, then independently checks focus after the tap.
     func testLocalAddressField() throws {
@@ -1847,7 +1850,7 @@ final class ReadingTests: XCTestCase {
             return
         }
         let context = CIContext()
-        let baseline = addressStrip(y: y, orientation: upright, context: context)
+        let baseline = toolbarStrip(y: y, orientation: upright, context: context)
         XCTAssertFalse(baseline.isEmpty)
         check()
         XCTAssertTrue(live.value as? String == before && control.exists)
@@ -1864,7 +1867,7 @@ final class ReadingTests: XCTestCase {
         for _ in 0..<6 {
             guard received, app.state == .runningForeground, !app.alerts.firstMatch.exists,
                   control.exists, app.frame == screen, XCUIDevice.shared.orientation == orientation else { break }
-            let strip = addressStrip(y: y, orientation: upright, context: context)
+            let strip = toolbarStrip(y: y, orientation: upright, context: context)
             guard strip.count == baseline.count else { break }
             let difference = zip(strip, baseline).filter { abs(Int($0) - Int($1)) > 24 }.count
             changed = difference > baseline.count / 12 ? changed + 1 : 0
@@ -2055,6 +2058,8 @@ private extension XCTestCase {
         let surface = app.otherElements["streamSurface"]
         let ordinary = ProcessInfo.processInfo.environment["ORDINARY_DESKTOP"] == "1"
         let roundTrip = ordinary && display && connected == nil
+        let lengths = ProcessInfo.processInfo.environment["CHECK_LENGTHS"] == "1"
+        guard !lengths || roundTrip else { return XCTFail("Use the isolated article on the ordinary desktop") }
         let shortStrokes = roundTrip || dockRotation != nil
         var grant: String?
         func foreground() {
@@ -2184,6 +2189,20 @@ private extension XCTestCase {
         var page = try read()
         let departure = try XCTUnwrap(page[first])
         XCTAssertEqual(departure.y, try XCTUnwrap(initial[first]).y, accuracy: 3)
+        // The left toolbar stays fixed when the page scrolls. Check against
+        // a nonuniform reference so a blank image cannot satisfy the check.
+        let backing = try XCTUnwrap(rotation)
+        func toolbar() -> [UInt8] { toolbarStrip(x: 470, y: 69, orientation: backing, context: context) }
+        let reference = lengths ? toolbar() : []
+        if lengths {
+            XCTAssertGreaterThan(Int(try XCTUnwrap(reference.max())) - Int(try XCTUnwrap(reference.min())), 60)
+        }
+        func checkViewport() {
+            guard lengths else { return }
+            let now = toolbar()
+            XCTAssertEqual(now.count, reference.count)
+            XCTAssertLessThan(zip(now, reference).filter { abs(Int($0) - Int($1)) > 24 }.count, now.count / 30)
+        }
         let bottom = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.81)
         let top = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.43)
         XCTAssertLessThan(departure.y, bottom.y)
@@ -2263,6 +2282,7 @@ private extension XCTestCase {
                 }
                 let shifted = try XCTUnwrap(page[first])
                 XCTAssertLessThan(shifted.y, threshold)
+                checkViewport()
                 print("Reading first scroll moved the heading.")
                 if roundTrip { Thread.sleep(forTimeInterval: 6) }
             } else if reverse {
@@ -2276,7 +2296,38 @@ private extension XCTestCase {
                     return XCTFail("Reverse swipe did not restore the heading")
                 }
                 print("Reading returned to departure. Check the Mac.")
+                checkViewport()
                 Thread.sleep(forTimeInterval: 6)
+                if lengths {
+                    // Cross the 120-point in-flight threshold. One gesture
+                    // may send a movement and a final remainder on lift.
+                    let marker = "Scroll to the boarding pier."
+                    let current = { check(granted: true) }
+                    let origin = try verifyText(marker, app: app, surface: surface, enlarge: true, check: current)
+                    let upper = CGPoint(x: bottom.x, y: bottom.y - 174)
+                    for returning in [false, true] {
+                        current()
+                        XCTAssertTrue(live.value as? String == "Sent \(scrollCount) · " + (grant ?? ""))
+                        at(returning ? upper : bottom).press(forDuration: 0.05, thenDragTo: at(returning ? bottom : upper))
+                        let sent = try XCTUnwrap(live.value as? String)
+                        let total = try XCTUnwrap(Int(sent.split(separator: " ").dropFirst().first ?? ""))
+                        XCTAssertTrue((scrollCount + 1...scrollCount + 2).contains(total))
+                        let ack = NSPredicate(format: "value == %@", "Acknowledged \(total)")
+                        let wait = XCTNSPredicateExpectation(predicate: ack, object: control)
+                        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 4), .completed)
+                        let moved = try verifyText(marker, app: app, surface: surface, enlarge: true, check: current)
+                        XCTAssertEqual(moved.x, origin.x, accuracy: 3)
+                        if returning { XCTAssertEqual(moved.y, origin.y, accuracy: 3) }
+                        else { XCTAssertLessThan(moved.y, origin.y - 40) }
+                        checkViewport()
+                        XCTAssertTrue(live.value as? String == sent)
+                        print("Reading long swipe", returning ? "restored" : "advanced", total, "acknowledged")
+                        scrollCount = total
+                        Thread.sleep(forTimeInterval: 7)
+                    }
+                    print("Reading lengths verified. Stop sharing.")
+                    return try finishReading(count: scrollCount)
+                }
             }
             XCTAssertNil(page[last])
             if roundTrip && step <= 2 { continue }
