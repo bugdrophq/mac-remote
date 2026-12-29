@@ -367,7 +367,7 @@ final class ViewingTests: XCTestCase {
             verifySession()
             let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
             verifySession()
-            let side = CGFloat(min(image.width, image.height)) * 0.64
+            let side = CGFloat(min(image.width, image.height)) * (portrait ? 0.30 : 0.64)
             let rect = CGRect(x: (CGFloat(image.width) - side) / 2, y: (CGFloat(image.height) - side) / 2,
                               width: side, height: side)
             let patch = try XCTUnwrap(image.cropping(to: rect))
