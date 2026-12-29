@@ -54,7 +54,7 @@ The operator handles setup and cleanup with sharing and control off. Rehearse th
 Before B1 or B9, isolate the two unexplained Safari interruptions from the restricted build offline. Record what changed or which new diagnostic distinguishes the failing check before retrying it live. Start ordinary desktop acceptance from zero.
 
 - [x] **Address field.** From the known Safari page, tap the toolbar field. Verify focus, the Keyboard option and continued control before typing.
-- [ ] **Navigate.** Enter a harmless local URL, correct a deliberate typo and verify the exact destination before Return. Confirm a different page heading on both devices.
+- [x] **Navigate.** Enter a harmless local URL, correct a deliberate typo and verify the exact destination before Return. Confirm a different page heading on both devices.
 - [ ] **Cancel.** Begin a second address edit and cancel it. The original page stays put and accepts the next action once.
 - [x] **Read.** Scroll down, reverse to the start, then continue to a known landmark. Verify direction and visible displacement. Follow a link and confirm its destination.
 - [ ] **History.** Use Back, Forward and Reload. Verify the intended page after each and a working action after reload.
@@ -105,7 +105,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B7 · Finder and files
 
-- [ ] **Navigate.** Start in a Finder window opened directly to the run folder. Visit its child and return. Verify the expected synthetic names. Keep all navigation and file operations inside that folder.
+- [x] **Navigate.** Start in a Finder window opened directly to the run folder. Visit its child and return. Verify the expected synthetic names. Keep all navigation and file operations inside that folder.
 - [ ] **Select.** Select one and then multiple test items. Confirm the exact selection without changing other files.
 - [ ] **Organize.** Create and rename a folder. Move a disposable file into it. Verify it exists once at the destination and no longer at the source.
 - [ ] **Open and save.** Open the test file, edit it, save under a fresh name inside the test folder and reopen to verify text. Cancel another dialog and verify no file was created. Never overwrite an existing file.
