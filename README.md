@@ -30,16 +30,10 @@ xcodebuild -project MacRemote.xcodeproj -scheme RemoteClient -configuration Debu
   -derivedDataPath .local/DerivedData build-for-testing
 ```
 
-Use the same client arguments with `test-without-building` instead of `build-for-testing`. Run `-only-testing:RemoteClientUITests/ScannerTests` with the QR hidden after the owner has handled Camera access. For supervised pairing only, use a separate configuration that discards automatic captures even on failure. Never add manual attachments to pairing tests. Xcode can keep explicit attachments despite the retention setting. Keep the original generated run file for other cases. Stop if preparation fails. Keep the QR hidden until the phone reports readiness.
+Use the same client arguments with `test-without-building` instead of `build-for-testing`. Run `-only-testing:RemoteClientUITests/ScannerTests` with the QR hidden after the owner has handled Camera access. For supervised pairing only, use the private runner below. It disables automatic image retention, filters the local console and removes its temporary result bundle on exit. XCTest failure diagnostics can contain the accessibility tree. Never add manual attachments to pairing tests or keep the raw results. Keep the QR hidden until the phone reports readiness. Stop on a nonzero exit or a missing comparison.
 
 ```sh
-(
-  set -eu
-  run=$(sh docs/prepare-pairing.sh .local/DerivedData/Build/Products/RemoteClient_iphoneos*.xctestrun)
-  TEST_RUNNER_SUPERVISED_PAIRING=1 xcodebuild test-without-building \
-    -xctestrun "$run" -destination "platform=iOS,id=$PHONE_ID" \
-    -only-testing:RemoteClientUITests/SupervisedPairingTests
-)
+PHONE_ID="$PHONE_ID" bash docs/run-pairing.sh .local/DerivedData/Build/Products/RemoteClient_iphoneos*.xctestrun
 ```
 
 The operator must independently time detection, compare both displays, cancel twice and supervise the third approval. A passing UI test alone cannot establish those observations. In Debug builds the Mac displays an upper bound from before QR presentation to receipt of the scanned request. A bound above five seconds needs separate optical timing. Keep the owner present for first-use OS prompts. Stop if any unexpected prompt or device appears.
