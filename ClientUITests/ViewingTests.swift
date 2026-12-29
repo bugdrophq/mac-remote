@@ -2952,7 +2952,7 @@ final class FileListTests: XCTestCase {
         let context = CIContext()
         // Two independent frames with exact names in order, a disclosure
         // affordance and a matching selected row. No fallback to a nearby row.
-        func verify(_ count: Int, expanded: Bool, selected: Int?) throws {
+        func verify(_ count: Int, expanded: Bool, selected: Int) throws {
             let names = ["Cedar.txt", "Juniper"] + (expanded ? ["Pier.txt"] : []) + ["Maple.txt"]
             for _ in 0..<2 {
                 check(count)
@@ -2986,13 +2986,11 @@ final class FileListTests: XCTestCase {
                     }
                     let indicator = sample(515, 280, 9)
                     XCTAssertGreaterThan(indicator.filter { $0 > 95 }.count, 3)
-                    if let selected {
-                        for i in names.indices {
-                            let band = sample(740, 258 + i * 22, 80)
-                            let luma = band.reduce(0) { $0 + Int($1) } / band.count
-                            if selected == i { XCTAssertGreaterThan(luma, 70) }
-                            else { XCTAssertLessThan(luma, 65) }
-                        }
+                    for i in names.indices {
+                        let band = sample(740, 258 + i * 22, 80)
+                        let luma = band.reduce(0) { $0 + Int($1) } / band.count
+                        if selected == i { XCTAssertGreaterThan(luma, 70) }
+                        else { XCTAssertLessThan(luma, 65) }
                     }
                     orientation = direction
                     matched = true
@@ -3009,7 +3007,7 @@ final class FileListTests: XCTestCase {
         XCTAssertTrue(value.hasPrefix("Sent 0 · ") && grant != "")
         // Single tap in the empty part of the Name column, or on the
         // disclosure triangle. No file opens or file operations.
-        func tap(_ n: Int, _ x: CGFloat, _ y: CGFloat, expanded: Bool, selected: Int?) throws {
+        func tap(_ n: Int, _ x: CGFloat, _ y: CGFloat, expanded: Bool, selected: Int) throws {
             try verify(n, expanded: expanded, selected: selected)
             check(n)
             let point = CGVector(dx: 0.5 + (x - 960) * fit / screen.width, dy: y / 1080)
@@ -3023,8 +3021,8 @@ final class FileListTests: XCTestCase {
         }
         try tap(0, 740, 258, expanded: false, selected: -1)
         try tap(1, 520, 280, expanded: false, selected: 0)
-        try tap(2, 520, 280, expanded: true, selected: nil)
-        try tap(3, 740, 302, expanded: false, selected: nil)
+        try tap(2, 520, 280, expanded: true, selected: 0)
+        try tap(3, 740, 302, expanded: false, selected: 0)
         try verify(4, expanded: false, selected: 2)
         print("List selection complete. Stop sharing.")
         XCTAssertTrue(off.waitForExistence(timeout: 35))
