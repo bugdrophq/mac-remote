@@ -260,6 +260,10 @@ final class ViewingTests: XCTestCase {
                   env["CHECK_OUTSIDE"] == nil else { return XCTFail("Use a cleared desktop with no other scenarios") }
         }
         let miss = env["CHECK_OUTSIDE"] == "1"
+        let regrant = env["CHECK_REGRANT"] == "1"
+        if regrant && (!ordinary || dock != nil || miss || env["CHECK_INTERRUPTED_REPORT"] != nil) {
+            return XCTFail("Use a standalone ordinary desktop calculation for Disable and regrant")
+        }
         let startsInEditor = dock == "editor" || dock == "route"
         if miss && (!display || roundTrip || dock != nil) { return XCTFail("Use the centered display Calculator only") }
         if swipe && (!roundTrip || integrated || !display) { return XCTFail("Use the two-window route") }
@@ -394,6 +398,44 @@ final class ViewingTests: XCTestCase {
             print("View-only keypad verified. Waiting for the session grant.")
             XCTAssertTrue(enabled.waitForExistence(timeout: 120))
             if (ordinary && !miss) || dock == "roundtrip" || handoff { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
+            if regrant {
+                verifySession()
+                let first = try XCTUnwrap(live.value as? String)
+                XCTAssertTrue(first.hasPrefix("Sent 0 · ") && first.count > "Sent 0 · ".count)
+                print("First desktop grant verified. Disable Control on the Mac, keep sharing.")
+                let loss = app.staticTexts["controlLoss"]
+                XCTAssertTrue(loss.waitForExistence(timeout: 60))
+                func verifyDisabled() {
+                    XCTAssertTrue(app.state == .runningForeground && !app.alerts.firstMatch.exists)
+                    XCTAssertTrue(live.exists && live.label == "Live · Main display" && surface.exists)
+                    XCTAssertTrue(surface.frame == initialSurface && XCUIDevice.shared.orientation == orientation)
+                    XCTAssertFalse(enabled.exists || app.staticTexts["desktopControl"].exists)
+                    XCTAssertTrue(loss.label == "Control was turned off on the Mac.")
+                }
+                verifyDisabled()
+                enlargeDesktop()
+                let grid = try XCTUnwrap(waitForKeypad(app).grid)
+                XCTAssertEqual(grid.origin.x, baseline.origin.x, accuracy: 0.005)
+                XCTAssertEqual(grid.origin.y, baseline.origin.y, accuracy: 0.005)
+                verifyDisabled()
+                app.coordinate(withNormalizedOffset: CGVector(dx: grid.origin.x, dy: grid.origin.y)).tap()
+                XCTAssertTrue(try waitForKeypad(app).answers.isEmpty)
+                verifyDisabled()
+                app.openControls()
+                XCTAssertFalse(app.buttons["Keyboard"].exists || app.buttons["Trackpad"].exists)
+                XCTAssertTrue(app.buttons["Request Control"].isHittable)
+                app.buttons["Request Control"].tap()
+                XCTAssertTrue(app.staticTexts["Request sent. Waiting for Mac approval."].waitForExistence(timeout: 3))
+                XCTAssertFalse(app.buttons["Request Control"].exists || enabled.exists)
+                app.buttons["Done"].tap()
+                verifyDisabled()
+                print("Disabled tap and request verified. Check zero on Mac before regrant.")
+                XCTAssertTrue(enabled.waitForExistence(timeout: 60))
+                verifySession()
+                XCTAssertTrue(app.staticTexts["desktopControl"].exists && !loss.exists)
+                let next = try XCTUnwrap(live.value as? String)
+                XCTAssertTrue(next.hasPrefix("Sent 0 · ") && next.count > "Sent 0 · ".count && next != first)
+            }
             if integrated { app.checkControls(next: "Safari", keyboard: false) }
             XCTAssertEqual(surface.frame, initialSurface)
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
