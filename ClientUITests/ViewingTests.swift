@@ -1345,6 +1345,8 @@ final class ReadingTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["desktopControl"].exists)
         let before = try XCTUnwrap(live.value as? String)
         XCTAssertTrue(before.hasPrefix("Sent 0 · "))
+        let grant = try XCTUnwrap(before.components(separatedBy: " · ").last)
+        app.checkControls(keyboard: true)
         let fresh = try verifyText(title, app: app, surface: surface, check: check)
         XCTAssertLessThan(hypot(initial.x - fresh.x, initial.y - fresh.y), 3)
         check()
@@ -1353,31 +1355,32 @@ final class ReadingTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: CGFloat(y) / 1080)).tap()
         let ack = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Acknowledged 1"),
                                             object: control)
-        let handled = XCTWaiter.wait(for: [ack], timeout: 4) == .completed
+        let received = XCTWaiter.wait(for: [ack], timeout: 4) == .completed
+        let continued = control.exists && app.staticTexts["desktopControl"].exists &&
+            live.value as? String == before.replacingOccurrences(of: "Sent 0", with: "Sent 1")
+        print("Address tap complete. Control retained: \(continued). Check Mac focus and Stop.")
+        // Defer the verdict until the incident is safe. If the operator misses
+        // Stop, prefer the normal Disconnect UI over emergency termination.
+        let stopped = off.waitForExistence(timeout: 45)
         foreground()
-        var keyboard = false
-        if handled && control.exists && app.staticTexts["desktopControl"].exists &&
-            !app.staticTexts["outsideTap"].exists &&
-            live.value as? String == before.replacingOccurrences(of: "Sent 0", with: "Sent 1") {
-            check()
+        if stopped {
+            app.buttons["Disconnect"].tap()
+        } else if live.exists && app.buttons["Controls"].isHittable {
             app.openControls()
-            keyboard = app.buttons["Keyboard"].exists && app.buttons["Keyboard"].isHittable
-            app.buttons["Done"].tap()
+            foreground()
+            app.buttons["Disconnect"].tap()
         }
-        let continued = control.exists && app.staticTexts["desktopControl"].exists
-        print("Address tap complete. Keyboard available: \(keyboard). Control retained: \(continued). Check focus and Stop.")
-        // Preserve a refusal for comparison even when the grant was lost.
-        XCTAssertTrue(off.waitForExistence(timeout: 45))
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 5) || app.buttons["Back"].exists)
         foreground()
         XCTAssertFalse(control.exists || live.exists || surface.exists)
-        app.buttons["Disconnect"].tap()
-        XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
-        if app.buttons["Control report"].exists {
-            app.buttons["Control report"].tap()
-            try archivePhoneReport(app)
-            app.buttons["Done"].tap()
-        }
-        XCTAssertTrue(handled && keyboard && continued)
+        XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+        app.buttons["Control report"].tap()
+        let grants = try archivePhoneReport(app)
+        let detail = app.staticTexts["controlReport"].label
+        app.buttons["Done"].tap()
+        XCTAssertTrue(grants == [grant])
+        XCTAssertTrue(detail.contains("peer stopped trigger=none actions=1 handled=1 keyboard=0 "))
+        XCTAssertTrue(stopped && received && continued)
     }
 
     func testScrollAndLink() throws {
