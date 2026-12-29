@@ -261,6 +261,7 @@ final class ViewingTests: XCTestCase {
         }
         let miss = env["CHECK_OUTSIDE"] == "1"
         let regrant = env["CHECK_REGRANT"] == "1"
+        var renewed: String?
         if regrant && (!ordinary || dock != nil || miss || env["CHECK_INTERRUPTED_REPORT"] != nil) {
             return XCTFail("Use a standalone ordinary desktop calculation for Disable and regrant")
         }
@@ -274,6 +275,7 @@ final class ViewingTests: XCTestCase {
         let b = try XCTUnwrap(Int(env["MULTIPLIER"] ?? ""))
         let digits = [a, b / 10, b % 10]
         XCTAssertTrue(digits.allSatisfy { (7...9).contains($0) })
+        if regrant { XCTAssertNotEqual(a, 7, "Distinguish the new first digit from the denied taps") }
         var expected = String(a * b)
         let app = XCUIApplication()
         launchForMeasurement(app)
@@ -335,6 +337,10 @@ final class ViewingTests: XCTestCase {
             XCTAssertFalse(app.alerts.firstMatch.exists)
             XCTAssertEqual(surface.frame, initialSurface)
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
+            if let renewed {
+                XCTAssertTrue(app.staticTexts["desktopControl"].exists &&
+                              (live.value as? String)?.hasSuffix(" · " + renewed) == true)
+            }
         }
         enum DockItem: Int { case safari, calculator, editor }
         func chooseDockItem(_ item: DockItem) throws {
@@ -435,6 +441,7 @@ final class ViewingTests: XCTestCase {
                 XCTAssertTrue(app.staticTexts["desktopControl"].exists && !loss.exists)
                 let next = try XCTUnwrap(live.value as? String)
                 XCTAssertTrue(next.hasPrefix("Sent 0 · ") && next.count > "Sent 0 · ".count && next != first)
+                renewed = String(next.dropFirst("Sent 0 · ".count))
             }
             if integrated { app.checkControls(next: "Safari", keyboard: false) }
             XCTAssertEqual(surface.frame, initialSurface)
@@ -442,6 +449,7 @@ final class ViewingTests: XCTestCase {
             if display { enlargeDesktop() }
         }
         let startLabel = (live.value as? String)?.components(separatedBy: " · ").last
+        if regrant { XCTAssertTrue(renewed != nil && renewed == startLabel) }
         let initial = try waitForKeypad(app)
         XCTAssertTrue(initial.answers.isEmpty)
         let zoomed = !display && env["ZOOM_PAN"] == "1"
