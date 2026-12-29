@@ -137,7 +137,7 @@ final class ReadingTiming {
 // No per-key or per-ack entries, even temporarily.
 final class ControlHistory {
     enum Event: String {
-        case drawerOpen, drawerClosed, direct, trackpad, fit, stale, backpressure, switching, dock
+        case drawerOpen, drawerClosed, direct, trackpad, fit, stale, backpressure, switching, dock, windowSelection
         case stopped, disconnected, suspended, picture, viewing, switchFailed, captureFailed
     }
     enum Origin: String { case packet, timer, operatorAction, peer, lifecycle, transition }

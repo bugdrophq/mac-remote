@@ -199,7 +199,7 @@ private struct DesktopView: View {
                     .accessibilityValue("Acknowledged \(client.applied)")
                     #endif
                 if client.outsideTap != nil {
-                    Text(client.desktopControl ? "Tap the active window or an available Dock app." :
+                    Text(client.desktopControl ? "Tap an exposed window or an available Dock app." :
                         "Outside the selected window").accessibilityIdentifier("outsideTap")
                 }
             } else {

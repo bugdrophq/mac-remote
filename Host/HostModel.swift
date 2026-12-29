@@ -35,7 +35,8 @@ final class HostModel: ObservableObject {
         var desktopCapture: (Focus, CGDirectDisplayID) -> VideoSource = {
             DisplayStream(.display, desktopDestination: $0, expectedDisplayID: $1)
         }
-        var dockAction: (CGPoint, Focus) -> DesktopInput.DockAction? = DesktopInput.dockAction
+        var appAction: (CGPoint, Focus) -> DesktopInput.AppAction? = DesktopInput.appAction
+        var watchSelection: (Focus, @escaping () -> Void) -> AnyCancellable? = DisplayStream.watchSelection
         var displayID: () -> CGDirectDisplayID = CGMainDisplayID
     }
     private let navigation: Navigation
@@ -299,15 +300,15 @@ final class HostModel: ObservableObject {
                 if control.ignoredOutside {
                     if self.desktopControl, case .click(let point) = packet.action,
                        let from = self.approvedFocus, self.source?.foreground == from,
-                       let dock = self.navigation.dockAction(point, from) {
-                        guard dock.destination?.owner != from.owner, self.control === control,
+                       let selection = self.navigation.appAction(point, from) {
+                        guard selection.destination?.owner != from.owner, self.control === control,
                               control.eligible(), !control.interrupted,
                               self.navigation.current() == from else { self.stopSharing(.switchFailed); return }
                         #if DEBUG
-                        self.history.note(.dock)
+                        self.history.note(selection.destination?.visibleSelection == true ? .windowSelection : .dock)
                         #endif
-                        self.transition(control, from: from, to: dock.destination, moving: false,
-                                        dock: dock, sent: packet.sent)
+                        self.transition(control, from: from, to: selection.destination, moving: false,
+                                        selection: selection, sent: packet.sent)
                         return
                     }
                     #if DEBUG
@@ -595,10 +596,10 @@ final class HostModel: ObservableObject {
     // A committed title drag invalidates the old coordinates just as a
     // switch does. Keep the approved order and require a new picture.
     private func transition(_ old: ControlSession, from: Focus, to target: Focus?, moving: Bool,
-                            dock: DesktopInput.DockAction? = nil, sent: Date? = nil) {
+                            selection: DesktopInput.AppAction? = nil, sent: Date? = nil) {
         let desktop = desktopControl
-        let launch = dock?.launch
-        guard (target == nil) == (launch != nil), moving || desktop == (dock != nil)
+        let launch = selection?.launch
+        guard (target == nil) == (launch != nil), moving || desktop == (selection != nil)
         else { stopSharing(.switchFailed); return }
         let displayID = navigation.displayID()
         guard !desktop || source?.entireDisplayID == displayID else { stopSharing(.switchFailed); return }
@@ -617,6 +618,13 @@ final class HostModel: ObservableObject {
             }
         }
         transferToken = token
+        if let target, target.visibleSelection {
+            moveObserver = navigation.watchSelection(target) { [weak self] in
+                guard let self, self.transferToken == token else { return }
+                self.stopSharing(.switchFailed)
+            }
+            guard moveObserver != nil else { stopSharing(.switchFailed); return }
+        }
         if moving, target?.continuingWindow == true {
             moveObserver = source?.retainFocusObserver { [weak self] in
                 guard let self, self.transferToken == token else { return }
@@ -652,7 +660,7 @@ final class HostModel: ObservableObject {
                 if pinned == nil { pinned = focus }
             }
             guard let to = pinned else { self.stopSharing(.switchFailed); return }
-            if !moving, !arrived, current == nil {
+            if !moving, !to.visibleSelection, !arrived, current == nil {
                 // These are separate WindowServer reads. Check in motion
                 // order so a transition between reads cannot skip a state.
                 if slideDeadline == nil, self.navigation.awaitingSpace(to) {
@@ -703,10 +711,10 @@ final class HostModel: ObservableObject {
             stopSharing(.switchFailed)
             return
         }
-        if let dock {
+        if let selection {
             // Capture teardown invalidated the stream timer. The original
-            // input and video deadlines still apply at the actual Dock press.
-            guard let sent, let pressDeadline = old.outsideDeadline, dock.press({
+            // input and video deadlines still apply at the actual activation.
+            guard let sent, let pressDeadline = old.outsideDeadline, selection.press({
                 navigation.current() == from && navigation.displayID() == displayID &&
                 CGDisplayBounds(displayID) == display && (-0.5...1).contains(-sent.timeIntervalSinceNow) &&
                 !old.interrupted && transferToken == token && ContinuousClock.now < pressDeadline

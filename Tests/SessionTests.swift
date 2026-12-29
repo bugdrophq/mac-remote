@@ -1236,14 +1236,19 @@ final class SessionTests: XCTestCase {
 
     @MainActor
     func testDesktopSwitchRefusesChangesBeforeAndAfterPress() async throws {
-        enum Change { case takeover, focus, display, slowLookup, pressFailed, wrongDestination, changedAfterPress, ambiguous, changedBeforeFrame }
-        for change in [Change.takeover, .focus, .display, .slowLookup, .pressFailed, .wrongDestination, .changedAfterPress, .ambiguous, .changedBeforeFrame] {
+        enum Change: CaseIterable {
+            case takeover, focus, display, slowLookup, pressFailed, wrongDestination, changedAfterPress, ambiguous
+            case changedBeforeFrame, observerUnavailable, siblingAndBack
+        }
+        for change in Change.allCases {
             let source = SyntheticSource(.display)
             source.entireDisplayID = CGMainDisplayID()
             source.selectedFrame = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
             let a = try XCTUnwrap(source.focus)
-            let b = HostModel.Focus(name: "Reader", owner: getpid() + 1, window: 22, frame: a.frame,
+            var b = HostModel.Focus(name: "Reader", owner: getpid() + 1, window: 22, frame: a.frame,
                                     element: AXUIElementCreateApplication(getpid() + 1))
+            b.visibleSelection = change == .observerUnavailable || change == .siblingAndBack
+            var loseFocus: (() -> Void)?
             var current = a
             var display = CGMainDisplayID()
             var presses = 0
@@ -1256,8 +1261,8 @@ final class SessionTests: XCTestCase {
                     wrong.deliver?(frame) { XCTFail("Wrong display sent") }
                 }
                 return wrong
-            }, dockAction: { _, _ in
-                DesktopInput.DockAction(destination: b) { valid in
+            }, appAction: { _, _ in
+                DesktopInput.AppAction(destination: b) { valid in
                     switch change {
                     case .slowLookup: Thread.sleep(forTimeInterval: 0.55)
                     case .takeover: source.sink.interrupted = true
@@ -1269,8 +1274,19 @@ final class SessionTests: XCTestCase {
                     presses += 1
                     current = change == .wrongDestination ? SyntheticSource.makeFocus(7) : b
                     if change == .changedAfterPress { display &+= 1 }
+                    if change == .siblingAndBack {
+                        // The polling loop sees the expected target again.
+                        // Only the notification records the interruption.
+                        XCTAssertNotNil(loseFocus)
+                        loseFocus?()
+                    }
                     return change != .pressFailed
                 }
+            }, watchSelection: { focus, changed in
+                XCTAssertEqual(focus, b)
+                guard change != .observerUnavailable else { return nil }
+                loseFocus = changed
+                return AnyCancellable { loseFocus = nil }
             }, displayID: { display })
             let (host, client, mac, phone, _) = fixture(navigation: nav)
             defer { host.shutdown() }
@@ -1289,7 +1305,8 @@ final class SessionTests: XCTestCase {
             try await until { client.desktopControl }
             XCTAssertTrue(client.send(.click(.zero)))
             try await until { host.sharing == nil && client.video == nil && !client.switching }
-            XCTAssertEqual(presses, [.takeover, .focus, .display, .slowLookup].contains(change) ? 0 : 1)
+            XCTAssertEqual(presses, [.takeover, .focus, .display, .slowLookup, .observerUnavailable].contains(change) ? 0 : 1)
+            XCTAssertNil(loseFocus)
             XCTAssertFalse(host.desktopControl || host.controlEnabled || client.desktopControl)
             XCTAssertTrue(source.sink.actions.isEmpty)
         }
@@ -1305,8 +1322,8 @@ final class SessionTests: XCTestCase {
         let nav = HostModel.Navigation(current: { source.focus }, desktopCapture: { _, _ in
             XCTFail("No matching activation or window")
             return source
-        }, dockAction: { _, _ in
-            DesktopInput.DockAction(launch: launch) { valid in
+        }, appAction: { _, _ in
+            DesktopInput.AppAction(launch: launch) { valid in
                 guard valid(), source.stopped else { return false }
                 presses += 1
                 return true
@@ -1342,10 +1359,22 @@ final class SessionTests: XCTestCase {
 
     @MainActor
     func testDesktopDockNeedsConsentAndFreshDestination() async throws {
+        try await exerciseDesktopSelection(visible: false)
+    }
+
+    @MainActor
+    func testVisibleSelectionConsumesTapAndWaitsForFreshDestination() async throws {
+        try await exerciseDesktopSelection(visible: true)
+    }
+
+    @MainActor
+    private func exerciseDesktopSelection(visible: Bool) async throws {
         let before = SyntheticSource(.display), after = SyntheticSource(.display)
         let a = try XCTUnwrap(before.focus)
-        let b = HostModel.Focus(name: "Reader", owner: getpid() + 1, window: 22, frame: a.frame,
+        var b = HostModel.Focus(name: "Reader", owner: getpid() + 1, window: 22, frame: a.frame,
                                 element: AXUIElementCreateApplication(getpid() + 1))
+        b.visibleSelection = visible
+        var observing = false
         after.focus = b
         for page in [before, after] {
             page.selectedFrame = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
@@ -1358,15 +1387,20 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(id, CGMainDisplayID())
             XCTAssertEqual(b, focus)
             return after
-        }, dockAction: { point, from in
+        }, appAction: { point, from in
             guard point == dockPoint, from == a else { return nil }
-            return DesktopInput.DockAction(destination: b) { valid in
+            return DesktopInput.AppAction(destination: b) { valid in
                 guard valid() else { return false }
                 XCTAssertTrue(before.stopped)
+                XCTAssertEqual(observing, visible)
                 current = b
                 activations += 1
                 return true
             }
+        }, watchSelection: { focus, _ in
+            XCTAssertEqual(focus, b)
+            observing = true
+            return AnyCancellable { observing = false }
         })
         let (host, client, mac, phone, _) = fixture(navigation: nav)
         defer { host.shutdown() }
@@ -1409,6 +1443,7 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(client.send(.click(CGPoint(x: 0.4, y: 0.4))))
         XCTAssertTrue(client.send(.text("stale")))
         try await until { after.deliver != nil }
+        XCTAssertEqual(observing, visible)
         XCTAssertNil(client.grant)
         XCTAssertNil(host.controlRequest)
         XCTAssertFalse(client.hasPicture || host.controlEnabled || client.send(.delete))
@@ -1416,6 +1451,7 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(host.displayed)
         after.deliver?(frame) {}
         try await until { client.desktopControl && client.hasPicture }
+        XCTAssertFalse(observing)
         XCTAssertNotEqual(client.grant, grant)
         XCTAssertTrue(before.sink.actions.isEmpty && after.sink.actions.isEmpty)
         XCTAssertEqual(activations, 1)

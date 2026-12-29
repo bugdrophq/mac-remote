@@ -539,7 +539,7 @@ final class ViewingTests: XCTestCase {
             app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: reference.origin.y)).tap()
             XCTAssertTrue(app.staticTexts["outsideTap"].waitForExistence(timeout: 3))
             XCTAssertEqual(app.staticTexts["outsideTap"].label,
-                           desktopMiss ? "Tap the active window or an available Dock app." : "Outside the selected window")
+                           desktopMiss ? "Tap an exposed window or an available Dock app." : "Outside the selected window")
             XCTAssertEqual(app.staticTexts["desktopControl"].exists, desktopMiss)
             verifySession()
             XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
