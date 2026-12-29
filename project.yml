@@ -1,0 +1,63 @@
+name: MacRemote
+options:
+  deploymentTarget:
+    iOS: '17.0'
+    macOS: '14.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: YES
+    MARKETING_VERSION: 0.1
+    CURRENT_PROJECT_VERSION: 1
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connect this iPhone and Mac directly on your local network.
+targets:
+  RemoteHost:
+    type: application
+    platform: macOS
+    sources: [Host, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bugdrophq.macremote.host
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Mac Remote
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_IDENTITY: Apple Development
+  RemoteClient:
+    type: application
+    platform: iOS
+    sources: [Client, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bugdrophq.macremote.client
+        INFOPLIST_KEY_CFBundleDisplayName: Mac Remote
+        INFOPLIST_KEY_NSCameraUsageDescription: Scan the invitation on your Mac to pair this iPhone.
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        TARGETED_DEVICE_FAMILY: '1'
+        SUPPORTS_MACCATALYST: NO
+  RemoteClientUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ClientUITests]
+    dependencies:
+      - target: RemoteClient
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bugdrophq.macremote.uitests
+        TEST_TARGET_NAME: RemoteClient
+        TARGETED_DEVICE_FAMILY: '1'
+schemes:
+  RemoteHost:
+    build:
+      targets:
+        RemoteHost: all
+  RemoteClient:
+    build:
+      targets:
+        RemoteClient: all
+    test:
+      targets:
+        - RemoteClientUITests
+      gatherCoverageData: false

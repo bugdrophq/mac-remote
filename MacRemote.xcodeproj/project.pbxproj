@@ -1,0 +1,535 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		19F0A34D0F8C1C13B5FE2CEE /* ClientModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F040415B2426AA11D85A39D /* ClientModel.swift */; };
+		3BF7ADB1F4250E150A10885B /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41DA54BFED3B580A0008C245 /* RemoteClient.swift */; };
+		43B82EE5BC69F997602C3B6E /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B9614CBF0AE3F19566469CB /* Pairing.swift */; };
+		46C5C2EDE8D752ECAFB9CDD0 /* RemoteHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30208E22BDE49CCE7AFA2D8D /* RemoteHost.swift */; };
+		46C85D81487B83F88A587A03 /* Channel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5CF51775D47ED75B83F726 /* Channel.swift */; };
+		556C79F183EF35F8CB9609D2 /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B9614CBF0AE3F19566469CB /* Pairing.swift */; };
+		5B1A693A2C6A471CF111CD82 /* HostModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6FBE37F9EA9F5390A1B72B4 /* HostModel.swift */; };
+		6D052C2222F88D4F294C9D89 /* Trust.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9D7202B90FFA281F3AF410B /* Trust.swift */; };
+		B2B6047812DA0E58A9916BE5 /* Scanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EAFF4C9E6182B4C22F8E54E /* Scanner.swift */; };
+		BE52C43A823EF40600136F8E /* ScannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1530CD12785E4348950DDD44 /* ScannerTests.swift */; };
+		CA42A9D12A92AE031440D6D2 /* Trust.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9D7202B90FFA281F3AF410B /* Trust.swift */; };
+		E1D6655964A126438CB01B2C /* Channel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5CF51775D47ED75B83F726 /* Channel.swift */; };
+		EB6021B21587D57F36868B64 /* PairingCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E020C259A6878D57F9E7BB1 /* PairingCode.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5D119D06FEC8EFEEEF7CFD21 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 45DBA50D26D3CCD5C2210937 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 85B413384DCD45D33117ADE1;
+			remoteInfo = RemoteClient;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		0F040415B2426AA11D85A39D /* ClientModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientModel.swift; sourceTree = "<group>"; };
+		0F5CF51775D47ED75B83F726 /* Channel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Channel.swift; sourceTree = "<group>"; };
+		1530CD12785E4348950DDD44 /* ScannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerTests.swift; sourceTree = "<group>"; };
+		30208E22BDE49CCE7AFA2D8D /* RemoteHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteHost.swift; sourceTree = "<group>"; };
+		41DA54BFED3B580A0008C245 /* RemoteClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteClient.swift; sourceTree = "<group>"; };
+		5E020C259A6878D57F9E7BB1 /* PairingCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingCode.swift; sourceTree = "<group>"; };
+		6611370BAE3B7680326622EE /* RemoteClientUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RemoteClientUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		7013A223DCA59D21FCAE7687 /* RemoteClient.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = RemoteClient.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		8B9614CBF0AE3F19566469CB /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pairing.swift; sourceTree = "<group>"; };
+		8EAFF4C9E6182B4C22F8E54E /* Scanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Scanner.swift; sourceTree = "<group>"; };
+		D38115E33D44367AAA25A922 /* RemoteHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RemoteHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F6FBE37F9EA9F5390A1B72B4 /* HostModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostModel.swift; sourceTree = "<group>"; };
+		F9D7202B90FFA281F3AF410B /* Trust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trust.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		31EE3BE761BA9423C7E92115 /* ClientUITests */ = {
+			isa = PBXGroup;
+			children = (
+				1530CD12785E4348950DDD44 /* ScannerTests.swift */,
+			);
+			path = ClientUITests;
+			sourceTree = "<group>";
+		};
+		A1539BBB6DF34C27D7C12054 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				7013A223DCA59D21FCAE7687 /* RemoteClient.app */,
+				6611370BAE3B7680326622EE /* RemoteClientUITests.xctest */,
+				D38115E33D44367AAA25A922 /* RemoteHost.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AF083C5AA201264475EBF7D4 /* Client */ = {
+			isa = PBXGroup;
+			children = (
+				0F040415B2426AA11D85A39D /* ClientModel.swift */,
+				41DA54BFED3B580A0008C245 /* RemoteClient.swift */,
+				8EAFF4C9E6182B4C22F8E54E /* Scanner.swift */,
+			);
+			path = Client;
+			sourceTree = "<group>";
+		};
+		D8F62F5EA6397CE76A4B6B24 = {
+			isa = PBXGroup;
+			children = (
+				AF083C5AA201264475EBF7D4 /* Client */,
+				31EE3BE761BA9423C7E92115 /* ClientUITests */,
+				EDA14191AEDC1C17D40211D7 /* Host */,
+				F02359841B0FF5B0F8604177 /* Shared */,
+				A1539BBB6DF34C27D7C12054 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		EDA14191AEDC1C17D40211D7 /* Host */ = {
+			isa = PBXGroup;
+			children = (
+				F6FBE37F9EA9F5390A1B72B4 /* HostModel.swift */,
+				5E020C259A6878D57F9E7BB1 /* PairingCode.swift */,
+				30208E22BDE49CCE7AFA2D8D /* RemoteHost.swift */,
+			);
+			path = Host;
+			sourceTree = "<group>";
+		};
+		F02359841B0FF5B0F8604177 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				0F5CF51775D47ED75B83F726 /* Channel.swift */,
+				8B9614CBF0AE3F19566469CB /* Pairing.swift */,
+				F9D7202B90FFA281F3AF410B /* Trust.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		6FBB3461309A0950258FE93B /* RemoteHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 37370BE0A30FFA44EF80C88F /* Build configuration list for PBXNativeTarget "RemoteHost" */;
+			buildPhases = (
+				3225E3D6133AA048CA8BC7E5 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RemoteHost;
+			packageProductDependencies = (
+			);
+			productName = RemoteHost;
+			productReference = D38115E33D44367AAA25A922 /* RemoteHost.app */;
+			productType = "com.apple.product-type.application";
+		};
+		85B413384DCD45D33117ADE1 /* RemoteClient */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B61455CB5C65AFB984B14D32 /* Build configuration list for PBXNativeTarget "RemoteClient" */;
+			buildPhases = (
+				EEF8374FA3B281320C4CAC19 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RemoteClient;
+			packageProductDependencies = (
+			);
+			productName = RemoteClient;
+			productReference = 7013A223DCA59D21FCAE7687 /* RemoteClient.app */;
+			productType = "com.apple.product-type.application";
+		};
+		935D2E0BD7FD4975D7B10E9A /* RemoteClientUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4D3B957BA2C7E7799CD5B704 /* Build configuration list for PBXNativeTarget "RemoteClientUITests" */;
+			buildPhases = (
+				78B51F8D5B76175F09FDE022 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				7035584ED146967A1CC35201 /* PBXTargetDependency */,
+			);
+			name = RemoteClientUITests;
+			packageProductDependencies = (
+			);
+			productName = RemoteClientUITests;
+			productReference = 6611370BAE3B7680326622EE /* RemoteClientUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		45DBA50D26D3CCD5C2210937 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					6FBB3461309A0950258FE93B = {
+						ProvisioningStyle = Automatic;
+					};
+					85B413384DCD45D33117ADE1 = {
+						ProvisioningStyle = Automatic;
+					};
+					935D2E0BD7FD4975D7B10E9A = {
+						ProvisioningStyle = Automatic;
+						TestTargetID = 85B413384DCD45D33117ADE1;
+					};
+				};
+			};
+			buildConfigurationList = 0E57B0B4DF3320DAE7063147 /* Build configuration list for PBXProject "MacRemote" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = D8F62F5EA6397CE76A4B6B24;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A1539BBB6DF34C27D7C12054 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				85B413384DCD45D33117ADE1 /* RemoteClient */,
+				935D2E0BD7FD4975D7B10E9A /* RemoteClientUITests */,
+				6FBB3461309A0950258FE93B /* RemoteHost */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3225E3D6133AA048CA8BC7E5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				46C85D81487B83F88A587A03 /* Channel.swift in Sources */,
+				5B1A693A2C6A471CF111CD82 /* HostModel.swift in Sources */,
+				43B82EE5BC69F997602C3B6E /* Pairing.swift in Sources */,
+				EB6021B21587D57F36868B64 /* PairingCode.swift in Sources */,
+				46C5C2EDE8D752ECAFB9CDD0 /* RemoteHost.swift in Sources */,
+				CA42A9D12A92AE031440D6D2 /* Trust.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		78B51F8D5B76175F09FDE022 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BE52C43A823EF40600136F8E /* ScannerTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EEF8374FA3B281320C4CAC19 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E1D6655964A126438CB01B2C /* Channel.swift in Sources */,
+				19F0A34D0F8C1C13B5FE2CEE /* ClientModel.swift in Sources */,
+				556C79F183EF35F8CB9609D2 /* Pairing.swift in Sources */,
+				3BF7ADB1F4250E150A10885B /* RemoteClient.swift in Sources */,
+				B2B6047812DA0E58A9916BE5 /* Scanner.swift in Sources */,
+				6D052C2222F88D4F294C9D89 /* Trust.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		7035584ED146967A1CC35201 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 85B413384DCD45D33117ADE1 /* RemoteClient */;
+			targetProxy = 5D119D06FEC8EFEEEF7CFD21 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		18EE8C88E93DB263C3EBD9E4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.bugdrophq.macremote.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = RemoteClient;
+			};
+			name = Debug;
+		};
+		461A987811EF078970367C0A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect this iPhone and Mac directly on your local network.";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.1;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		4B522C296484FD80F40E3270 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_KEY_CFBundleDisplayName = "Mac Remote";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the invitation on your Mac to pair this iPhone.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.bugdrophq.macremote.client;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		7BE374CD9B3A09E32632EC12 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.bugdrophq.macremote.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = RemoteClient;
+			};
+			name = Release;
+		};
+		8845FF0B6ED623FB61A6EA6D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Mac Remote";
+				INFOPLIST_KEY_LSUIElement = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.bugdrophq.macremote.host;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		C175EC8AB4947D1C9D947325 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Mac Remote";
+				INFOPLIST_KEY_LSUIElement = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.bugdrophq.macremote.host;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		CC6304F79E92DAE0FD938A1B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_KEY_CFBundleDisplayName = "Mac Remote";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the invitation on your Mac to pair this iPhone.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.bugdrophq.macremote.client;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		D31BAFE875C61A322C7E5218 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect this iPhone and Mac directly on your local network.";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.1;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0E57B0B4DF3320DAE7063147 /* Build configuration list for PBXProject "MacRemote" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				461A987811EF078970367C0A /* Debug */,
+				D31BAFE875C61A322C7E5218 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		37370BE0A30FFA44EF80C88F /* Build configuration list for PBXNativeTarget "RemoteHost" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C175EC8AB4947D1C9D947325 /* Debug */,
+				8845FF0B6ED623FB61A6EA6D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		4D3B957BA2C7E7799CD5B704 /* Build configuration list for PBXNativeTarget "RemoteClientUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				18EE8C88E93DB263C3EBD9E4 /* Debug */,
+				7BE374CD9B3A09E32632EC12 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B61455CB5C65AFB984B14D32 /* Build configuration list for PBXNativeTarget "RemoteClient" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CC6304F79E92DAE0FD938A1B /* Debug */,
+				4B522C296484FD80F40E3270 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 45DBA50D26D3CCD5C2210937 /* Project object */;
+}
