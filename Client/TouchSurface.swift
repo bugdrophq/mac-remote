@@ -5,8 +5,14 @@ struct StreamSurface: UIViewRepresentable {
     let video: AVSampleBufferDisplayLayer
     let size: CGSize
     let grant: UUID?
+    let mode: InputMode
     let resetClick: () -> Void
     let fitRequest: Int
+    let trackpad: Bool
+    let blocked: Bool
+    let registerFlush: (@escaping () -> Void) -> Void
+    let gestureStart: () -> UInt64
+    let record: (GestureSummary, UInt64, UUID?) -> Void
     let send: (RemoteAction) -> Bool
     let sendScroll: (CGPoint, Int, Bool, UUID) -> Bool
 
@@ -16,11 +22,93 @@ struct StreamSurface: UIViewRepresentable {
         private var zoom: CGFloat = 1
         private var pan = CGSize.zero
         private var grant: UUID?
+        private var mode = InputMode.tap
         private var send: ((RemoteAction) -> Bool)?
         private var sendScroll: ((CGPoint, Int, Bool, UUID) -> Bool)?
         private var resetClick: (() -> Void)?
         private var fitRequest = 0
         private var dragging = false
+        private var blocked = false
+        private var trackpad = false
+        #if DEBUG
+        private var revision = 0
+        private var gestureStart: (() -> UInt64)?
+        private var record: ((GestureSummary, UInt64, UUID?) -> Void)?
+        private var summary: GestureSummary?
+        private var before: UInt64 = 0
+        private var contactID = 0
+
+        // Observe only touches starting on the image surface. Never observe
+        // standalone controls, keyboard touches or the contents of a view.
+        private func observe(_ touches: Set<UITouch>, total: Int) {
+            guard !blocked else { return }
+            if summary == nil, let touch = touches.first(where: { $0.view === self }) {
+                before = gestureStart?() ?? 0
+                contactID += 1
+                let margin = viewport.normalized(touch.location(in: self)) == nil
+                summary = GestureSummary(result: grant == nil ? .viewOnly : margin && !trackpad ? .margin : .ended,
+                                         landscape: bounds.width > bounds.height, zoomed: zoom > 1,
+                                         trackpad: trackpad, margin: margin, revision: revision)
+            }
+            if total > (summary?.fingers ?? 0) { summary?.fingers = total }
+            if total > 1, touches.contains(where: { $0.view !== self }) { summary?.overlay = true }
+        }
+
+        private func finishContact(cancelled: Bool) {
+            // The window recognizer can run before the surface recognizers.
+            let id = contactID
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.contactID == id else { return }
+                self.flush(cancelled: cancelled)
+            }
+        }
+
+        private func flush(cancelled: Bool) {
+            guard var value = summary else { return }
+            summary = nil
+            if cancelled { value.result = .cancelled }
+            else if value.kind == .contact && value.fingers > 1 { value.result = .multiple }
+            record?(value, before, grant)
+        }
+        #endif
+        private var pointer: CGPoint?
+        private let marker = CAShapeLayer()
+        // A second finger may land on a SwiftUI control outside this view.
+        // Count contacts only, without recognizing or delaying any gesture.
+        private final class Contacts: UIGestureRecognizer {
+            #if DEBUG
+            weak var surface: Surface?
+            #endif
+            var cancelInput: (() -> Void)?
+            private(set) var multiple = false
+
+            override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+            override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+            override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+                multiple = (event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? 0) > 1
+                #if DEBUG
+                surface?.observe(touches, total: numberOfTouches)
+                #endif
+                if multiple { cancelInput?() }
+            }
+            override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+                if numberOfTouches <= touches.count {
+                    #if DEBUG
+                    surface?.finishContact(cancelled: false)
+                    #endif
+                    state = .failed
+                }
+            }
+            override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+                #if DEBUG
+                surface?.finishContact(cancelled: true)
+                #endif
+                multiple = true
+                cancelInput?()
+                state = .failed
+            }
+        }
+        private let contacts = Contacts(target: nil, action: nil)
         private var lastBounds = CGSize.zero
         private var localPan: UIPanGestureRecognizer?
         private lazy var marginPan = UIPanGestureRecognizer(target: self, action: #selector(panView))
@@ -29,6 +117,26 @@ struct StreamSurface: UIViewRepresentable {
         override init(frame: CGRect) {
             super.init(frame: frame)
             clipsToBounds = true
+            isMultipleTouchEnabled = true
+            #if DEBUG
+            contacts.surface = self
+            #endif
+            contacts.cancelsTouchesInView = false
+            contacts.delaysTouchesEnded = false
+            contacts.cancelInput = { [weak self] in
+                self?.endDrag()
+                self?.resetClick?()
+            }
+            marker.zPosition = 1
+            marker.strokeColor = UIColor.white.cgColor
+            marker.lineWidth = 2
+            marker.fillColor = UIColor.systemBlue.withAlphaComponent(0.2).cgColor
+            marker.shadowColor = UIColor.black.cgColor
+            marker.shadowOpacity = 1
+            marker.shadowRadius = 2
+            marker.shadowOffset = .zero
+            marker.opacity = 0
+            layer.addSublayer(marker)
             let click = UITapGestureRecognizer(target: self, action: #selector(tap))
             let drag = UILongPressGestureRecognizer(target: self, action: #selector(hold))
             drag.minimumPressDuration = 0.4
@@ -49,15 +157,34 @@ struct StreamSurface: UIViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            contacts.view?.removeGestureRecognizer(contacts)
+            window?.addGestureRecognizer(contacts)
+        }
+
         func update(_ value: StreamSurface) {
-            if grant != value.grant || video !== value.video || content != value.size || fitRequest != value.fitRequest {
+            let reset = mode != value.mode || grant != value.grant || video !== value.video ||
+                content != value.size || fitRequest != value.fitRequest
+            if reset || trackpad != value.trackpad || blocked != value.blocked {
+                blocked = value.blocked
+                cancelGestures()
+                if reset || trackpad != value.trackpad { pointer = nil }
+                trackpad = value.trackpad
+            }
+            if reset {
                 fitRequest = value.fitRequest
-                endDrag()
                 zoom = 1
                 pan = .zero
-                gestureRecognizers?.forEach { $0.isEnabled = false; $0.isEnabled = true }
             }
+            #if DEBUG
+            if reset { revision += 1 }
+            value.registerFlush { [weak self] in self?.flush(cancelled: true) }
+            gestureStart = value.gestureStart
+            record = value.record
+            #endif
             resetClick = value.resetClick
+            mode = value.mode
             grant = value.grant
             send = value.send
             sendScroll = value.sendScroll
@@ -70,12 +197,44 @@ struct StreamSurface: UIViewRepresentable {
             setNeedsLayout()
         }
 
+        private func cancelGestures() {
+            endDrag()
+            #if DEBUG
+            flush(cancelled: true)
+            #endif
+            gestureRecognizers?.forEach { $0.isEnabled = false; $0.isEnabled = !blocked }
+            marker.removeAllAnimations()
+            marker.opacity = 0
+        }
+
+        // This is a local aim point, never a claim that the Mac accepted input.
+        private func mark(_ point: CGPoint, pulse: Bool) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            marker.position = point
+            let path = UIBezierPath(ovalIn: CGRect(x: -11, y: -11, width: 22, height: 22))
+            path.append(UIBezierPath(ovalIn: CGRect(x: -1, y: -1, width: 2, height: 2)))
+            marker.path = path.cgPath
+            marker.opacity = trackpad ? 1 : 0
+            if pulse {
+                let effect = CABasicAnimation(keyPath: trackpad ? "transform.scale" : "opacity")
+                effect.fromValue = trackpad ? 1.8 : 1
+                effect.toValue = trackpad ? 1 : 0
+                effect.duration = 0.45
+                marker.add(effect, forKey: "tap")
+            }
+            CATransaction.commit()
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
             if bounds.size != lastBounds {
                 resetClick?()
-                endDrag()
-                gestureRecognizers?.forEach { $0.isEnabled = false; $0.isEnabled = true }
+                cancelGestures()
+                pointer = nil
+                #if DEBUG
+                revision += 1
+                #endif
                 lastBounds = bounds.size
             }
             let mapping = viewport
@@ -84,18 +243,19 @@ struct StreamSurface: UIViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             video?.frame = mapping.image
+            if trackpad, !blocked, grant != nil, let position = mapping.pointer(pointer) {
+                pointer = position
+                mark(position, pulse: false)
+            }
             CATransaction.commit()
         }
 
         // Route at touch-down. A swipe from the letterbox must never become
         // a remote scroll or drag when the finger crosses onto the image.
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard !blocked else { return false }
             if gesture === localPan || gesture is UIPinchGestureRecognizer { return true }
-            if gesture is UILongPressGestureRecognizer && dragging {
-                // A second contact cancels even if it lands outside the image.
-                endDrag()
-                return true
-            }
+            if trackpad { return gesture !== marginPan && !(gesture is UILongPressGestureRecognizer) }
             let onImage = viewport.normalized(touch.location(in: self)) != nil
             if !onImage { resetClick?() }
             return gesture === marginPan ? !onImage && zoom > 1 : onImage
@@ -108,13 +268,41 @@ struct StreamSurface: UIViewRepresentable {
         }
 
         @objc private func tap(_ gesture: UITapGestureRecognizer) {
+            #if DEBUG
+            summary?.kind = .tap
+            if contacts.multiple { summary?.result = .multiple }
+            #endif
             defer { resetClick?() }
-            guard grant != nil, let point = viewport.normalized(gesture.location(in: self)) else { return }
-            _ = send?(.click(point))
+            guard !blocked, !contacts.multiple, grant != nil,
+                  let location = trackpad ? pointer : gesture.location(in: self),
+                  let point = viewport.normalized(location) else { return }
+            mark(location, pulse: true)
+            let sent = send?(.click(point))
+            #if DEBUG
+            if sent != true { summary?.result = .unavailable }
+            flush(cancelled: false)
+            #endif
         }
 
         @objc private func scroll(_ gesture: UIPanGestureRecognizer) {
-            guard let grant, let sendScroll else { return }
+            // The grant and mode are fixed for the whole gesture. A change
+            // cancels the recognizer before updating either value. At Fit
+            // the viewport clamps both axes to zero and consumes the swipe.
+            if !trackpad && !mode.scrolls {
+                panView(gesture)
+                return
+            }
+            #if DEBUG
+            if gesture.state == .began { summary?.kind = trackpad ? .aim : .scroll }
+            #endif
+            guard !blocked, !contacts.multiple, let grant, let sendScroll else { return }
+            if trackpad {
+                guard gesture.state == .began || gesture.state == .changed || gesture.state == .ended else { return }
+                pointer = viewport.pointer(pointer, movingBy: gesture.translation(in: self))
+                gesture.setTranslation(.zero, in: self)
+                setNeedsLayout()
+                return
+            }
             let phase: Viewport.ScrollPhase
             switch gesture.state {
             case .changed where gesture.numberOfTouches == 1: phase = .moving
@@ -130,6 +318,10 @@ struct StreamSurface: UIViewRepresentable {
         }
 
         @objc private func hold(_ gesture: UILongPressGestureRecognizer) {
+            #if DEBUG
+            if gesture.state == .began { summary?.kind = .drag }
+            #endif
+            guard !blocked, !contacts.multiple, !trackpad, mode.edits else { endDrag(); return }
             // Only a normal finger lift commits a window move. A recognizer
             // cancellation, second finger or invalid location just releases.
             if gesture.state == .ended, dragging, gesture.numberOfTouches <= 1, grant != nil,
@@ -152,16 +344,29 @@ struct StreamSurface: UIViewRepresentable {
         }
 
         @objc private func panView(_ gesture: UIPanGestureRecognizer) {
+            #if DEBUG
+            if gesture.state == .began { summary?.kind = .pan }
+            #endif
+            guard !blocked, gesture.state == .began || gesture.state == .changed else { return }
             resetClick?()
             endDrag()
             let delta = gesture.translation(in: self)
             pan = CGSize(width: pan.width + delta.x, height: pan.height + delta.y)
             gesture.setTranslation(.zero, in: self)
-            pan = viewport.pan
+            let adjusted = viewport.pan
+            #if DEBUG
+            if adjusted.width != pan.width { summary?.clampedX = true }
+            if adjusted.height != pan.height { summary?.clampedY = true }
+            #endif
+            pan = adjusted
             setNeedsLayout()
         }
 
         @objc private func pinchView(_ gesture: UIPinchGestureRecognizer) {
+            #if DEBUG
+            if gesture.state == .began { summary?.kind = .pinch }
+            #endif
+            guard !blocked, gesture.state == .began || gesture.state == .changed else { return }
             resetClick?()
             endDrag()
             let prior = viewport

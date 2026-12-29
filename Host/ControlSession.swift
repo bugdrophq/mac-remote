@@ -1,7 +1,26 @@
 import Foundation
 
+extension InputFailure {
+    var reason: ControlReason {
+        switch self {
+        case .outsideBounds, .outsideArticle, .outsideEditor: .outside
+        case .noWindow, .otherWindow, .windowLookup, .windowMismatch, .appLookup, .elementWindow,
+             .unsafeElement, .systemLookup, .ownerMismatch, .elementMismatch: .target
+        case .inactiveApp, .foreground, .focus, .windowRole, .windowChildren, .windowGeometry,
+             .articleChanged, .editorChanged: .focus
+        case .takeover: .takeover
+        case .late, .dragTimeout, .deadline: .timeout
+        case .monitor, .permission, .locked, .secureInput, .unavailable: .unavailable
+        case .notButton, .unsupported: .unsupported
+        default: .unknown
+        }
+    }
+}
+
 protocol InputSink: AnyObject {
+    var inputMode: InputMode { get }
     var available: Bool { get }
+    var failure: InputFailure? { get }
     var interrupted: Bool { get }
     var movedWindow: DesktopInput.Foreground? { get }
     func perform(_ action: RemoteAction, before: ContinuousClock.Instant) -> Bool
@@ -14,7 +33,8 @@ final class ControlSession {
     let id = UUID()
     private let stream: UUID
     private let sink: InputSink
-    private var sequence: UInt64 = 0
+    let label = UInt64.random(in: .min ... .max)
+    private(set) var sequence: UInt64 = 0
     private var lastDrag: ContinuousClock.Instant?
     private(set) var active = true
 
@@ -24,35 +44,38 @@ final class ControlSession {
     }
 
     var interrupted: Bool { sink.interrupted }
+    var delivery: Delivery? { (sink as? DesktopInput)?.delivery }
     var movedWindow: DesktopInput.Foreground? { sink.movedWindow }
 
-    func eligible(at now: ContinuousClock.Instant = .now) -> Bool {
-        active && sink.available && (lastDrag?.duration(to: now) ?? .zero) < .seconds(1)
+    private(set) var rejection: InputFailure?
+    private(set) var releasedDrag = false
+
+    func ineligible(at now: ContinuousClock.Instant = .now) -> InputFailure? {
+        guard active else { return .inactive }
+        guard sink.available else { return sink.failure ?? .unavailable }
+        if (lastDrag?.duration(to: now) ?? .zero) >= .seconds(1) { return .dragTimeout }
+        return nil
+    }
+
+    func eligible(at now: ContinuousClock.Instant = .now) -> Bool { ineligible(at: now) == nil }
+
+    private func reject(_ failure: InputFailure) -> Bool {
+        if rejection == nil { rejection = failure }
+        stop()
+        return false
     }
 
     func receive(_ packet: ControlPacket, now: Date = Date(), videoDeadline: ContinuousClock.Instant? = nil) -> Bool {
         let age = now.timeIntervalSince(packet.sent)
-        guard (-0.5...1.0).contains(age) else {
-            #if DEBUG && LOCAL_CALCULATOR_SETUP
-            refusal = age < -0.5 ? "Input timestamp ahead of Mac." : "Input arrived too late."
-            #endif
-            stop()
-            return false
-        }
+        guard (-0.5...1.0).contains(age) else { return reject(age < -0.5 ? .clockAhead : .late) }
         let actionDeadline = ContinuousClock.now.advanced(by: .seconds(min(0.5, 1 - age)))
         let deadline = min(actionDeadline, videoDeadline ?? actionDeadline)
-        guard eligible() else {
-            #if DEBUG && LOCAL_CALCULATOR_SETUP
-            refusal = (sink as? DesktopInput)?.trialIssue ?? "Input target no longer eligible."
-            #endif
-            stop()
-            return false
-        }
-        guard packet.stream == stream, packet.grant == id, packet.sequence == sequence + 1,
-              packet.action.valid(dragging: lastDrag != nil), sink.perform(packet.action, before: deadline) else {
-            stop()
-            return false
-        }
+        if let reason = ineligible() { return reject(reason) }
+        guard packet.stream == stream, packet.grant == id else { return reject(.wrongGrant) }
+        guard packet.sequence == sequence + 1 else { return reject(.outOfOrder) }
+        guard packet.action.valid(dragging: lastDrag != nil) else { return reject(.invalidAction) }
+        guard sink.inputMode.permits(packet.action) else { return reject(.unsupported) }
+        guard sink.perform(packet.action, before: deadline) else { return reject(sink.failure ?? .delivery) }
         sequence = packet.sequence
         switch packet.action {
         case .begin, .move: lastDrag = .now
@@ -64,8 +87,7 @@ final class ControlSession {
 
     #if DEBUG && LOCAL_CALCULATOR_SETUP
     var releasedMouseOnStop: Bool { (sink as? DesktopInput)?.releasedMouseOnStop == true }
-    private var refusal: String?
-    var trialIssue: String? { refusal ?? (sink as? DesktopInput)?.trialIssue }
+    var trialIssue: String? { (sink as? DesktopInput)?.trialIssue }
     #endif
 
     func stop() {
@@ -73,6 +95,7 @@ final class ControlSession {
         if lastDrag != nil {
             lastDrag = nil
             sink.releaseDrag()
+            releasedDrag = true
         }
     }
 

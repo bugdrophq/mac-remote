@@ -11,8 +11,14 @@ struct Viewport {
         self.content = content
         self.zoom = min(5, max(1, zoom))
         let size = Self.fit(bounds, content)
-        let dx = max(0, (size.width * self.zoom - bounds.width) / 2)
-        let dy = max(0, (size.height * self.zoom - bounds.height) / 2)
+        // While zoomed, a wide desktop in portrait can still move vertically
+        // inside the letterbox. Keep all of that axis visible when it fits.
+        func travel(_ length: CGFloat, _ available: CGFloat, _ scale: CGFloat) -> CGFloat {
+            let extra = length * scale - available
+            return extra >= 0 ? extra / 2 : min(-extra, length * (scale - 1)) / 2
+        }
+        let dx = travel(size.width, bounds.width, self.zoom)
+        let dy = travel(size.height, bounds.height, self.zoom)
         self.pan = CGSize(width: min(dx, max(-dx, pan.width)), height: min(dy, max(-dy, pan.height)))
     }
 
@@ -27,6 +33,16 @@ struct Viewport {
         let w = fit.width * zoom, h = fit.height * zoom
         return CGRect(x: (bounds.width - w) / 2 + pan.width, y: (bounds.height - h) / 2 + pan.height,
                       width: w, height: h)
+    }
+
+    // Trackpad motion stays local. Keep the hotspot inside the visible image,
+    // away from the exclusive right and bottom edges of normalized input.
+    func pointer(_ position: CGPoint?, movingBy delta: CGPoint = .zero) -> CGPoint? {
+        let visible = image.intersection(CGRect(origin: .zero, size: bounds))
+        guard visible.width >= 1, visible.height >= 1, delta.x.isFinite, delta.y.isFinite else { return nil }
+        let start = position ?? CGPoint(x: visible.midX, y: visible.midY)
+        return CGPoint(x: max(visible.minX, min(visible.maxX - 0.5, start.x + delta.x)),
+                       y: max(visible.minY, min(visible.maxY - 0.5, start.y + delta.y)))
     }
 
     // Keep unsent distance in this pan only. A cancelled or out-of-image
@@ -49,6 +65,27 @@ struct Viewport {
     func normalized(_ point: CGPoint) -> CGPoint? {
         guard CGRect(origin: .zero, size: bounds).contains(point), image.contains(point) else { return nil }
         return CGPoint(x: (point.x - image.minX) / image.width, y: (point.y - image.minY) / image.height)
+    }
+}
+
+// A UI restriction for a single grant. The Mac still validates each packet.
+enum InputMode: String, Codable {
+    case tap, reading, editing, full
+
+    init(from decoder: Decoder) throws {
+        let value = try? decoder.singleValueContainer().decode(String.self)
+        self = value.flatMap(Self.init(rawValue:)) ?? .tap
+    }
+
+    var scrolls: Bool { self == .reading || self == .full }
+    var edits: Bool { self == .editing || self == .full }
+
+    func permits(_ action: RemoteAction) -> Bool {
+        switch action {
+        case .click: true
+        case .scroll: scrolls
+        default: edits
+        }
     }
 }
 

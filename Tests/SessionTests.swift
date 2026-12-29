@@ -157,6 +157,7 @@ final class SessionTests: XCTestCase {
         var failed: (() -> Void)?
         var stopped = false
         let sink = RecordingInput()
+        var canRequestControl = true
         var missingInput = false
         var focus: DesktopInput.Foreground? = SyntheticSource.makeFocus(1)
         var foreground: DesktopInput.Foreground? { target == .display ? focus : nil }
@@ -194,7 +195,7 @@ final class SessionTests: XCTestCase {
             switch message {
             case .authenticated: peer?.send(.ping)
             case .pong: pongs += 1
-            case .viewing(_, let id): stream = id
+            case .viewing(_, let id, _): stream = id
             case .stopped: stopped = true
             default: break
             }
@@ -389,6 +390,14 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(host.controlEnabled)
         try await until { client.grant == nil }
         XCTAssertTrue(next.sink.actions.isEmpty)
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        next.failed?()
+        try await until { client.video == nil }
+        #if DEBUG
+        XCTAssertTrue(host.history.incidents.last?.contains("captureFailed") == true)
+        XCTAssertTrue(client.history.incidents.last?.contains("captureFailed") == true)
+        #endif
     }
 
     @MainActor
@@ -433,6 +442,187 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(source.sink.actions.count, 3)
         XCTAssertEqual(source.sink.actions.last, .modifiedClick(.zero, .secondary))
         XCTAssertFalse(host.controlEnabled)
+    }
+
+    @MainActor
+    func testRequestIsPassiveSingleUseAndBoundToViewOnlyInterval() async throws {
+        let (host, client, mac, phone, _) = fixture()
+        defer { host.shutdown() }
+        mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        phone.record = mac.record
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        client.reconnect()
+        try await until { client.state == .connected && host.state == .connected }
+        let frame = try await VideoTests.frame()
+        let source = SyntheticSource(.display)
+        host.startSharing(source)
+        source.deliver?(frame) {}
+        try await until { host.displayed && client.hasPicture }
+        guard case .available(let first) = client.controlAsk else { return XCTFail() }
+        client.requestControl(first)
+        client.requestControl(first)
+        try await until { host.pendingRequest != nil }
+        XCTAssertFalse(host.controlEnabled || client.send(.click(.zero)))
+        XCTAssertEqual(client.controlAsk, .pending(first))
+        host.dismissRequest(first)
+        try await until { client.controlAsk == .closed }
+        host.receiveControlRequest(first)
+        XCTAssertNil(host.pendingRequest)
+
+        let offer = try XCTUnwrap(host.controlRequest)
+        host.enableControl(for: offer)
+        try await until { client.grant != nil }
+        let old = client.grant
+        source.sink.rejectNext = .notButton
+        XCTAssertTrue(client.send(.click(.zero)))
+        try await until { client.grant == nil }
+        guard case .available(let second) = client.controlAsk else { return XCTFail() }
+        XCTAssertNotEqual(first, second)
+        client.requestControl(first)
+        host.receiveControlRequest(first)
+        XCTAssertNil(host.pendingRequest)
+        host.dismissRequest(first)
+        client.requestControl(second)
+        try await until { host.pendingRequest != nil }
+        host.dismissRequest(first)
+        XCTAssertEqual(host.pendingRequest, second)
+        host.enableControl(for: offer)
+        XCTAssertFalse(host.controlEnabled)
+        XCTAssertFalse(client.send(.click(.zero)))
+        XCTAssertEqual(source.sink.actions, [])
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        XCTAssertNotEqual(old, client.grant)
+        XCTAssertEqual(client.controlAsk, .unavailable)
+        XCTAssertNil(host.pendingRequest)
+        XCTAssertNil(client.controlLoss)
+        host.disableControl()
+        try await until { client.grant == nil }
+        host.receiveControlRequest(second)
+        XCTAssertNil(host.pendingRequest)
+        guard case .available(let third) = client.controlAsk else { return XCTFail() }
+        client.requestControl(third)
+        try await until { host.pendingRequest != nil }
+        source.focus = SyntheticSource.makeFocus(2)
+        try await until { client.controlAsk == .closed }
+        XCTAssertFalse(host.pendingRequest != nil || host.controlEnabled)
+        host.stopSharing()
+        try await until { client.video == nil }
+        XCTAssertEqual(client.controlAsk, .unavailable)
+        let next = SyntheticSource(.display)
+        host.startSharing(next)
+        next.deliver?(frame) {}
+        try await until { host.displayed }
+        host.receiveControlRequest(third)
+        XCTAssertNil(host.pendingRequest)
+        guard case .available(let fourth) = client.controlAsk else { return XCTFail() }
+        client.requestControl(fourth)
+        try await until { host.pendingRequest != nil }
+        host.checkRequest(now: ContinuousClock.now.advanced(by: .seconds(31)))
+        try await until { client.controlAsk == .closed }
+        XCTAssertNil(host.pendingRequest)
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        host.disableControl()
+        try await until { client.grant == nil }
+        guard case .available(let fifth) = client.controlAsk else { return XCTFail() }
+        client.requestControl(fifth)
+        try await until { host.pendingRequest == fifth }
+        next.canRequestControl = false
+        host.checkRequest()
+        try await until { client.controlAsk == .closed }
+        XCTAssertNil(host.pendingRequest)
+        next.canRequestControl = true
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        host.disableControl()
+        try await until { client.grant == nil }
+        guard case .available(let sixth) = client.controlAsk else { return XCTFail() }
+        client.requestControl(sixth)
+        try await until { host.pendingRequest == sixth }
+        client.suspend(background: true)
+        try await until { host.sharing == nil }
+        XCTAssertFalse(host.pendingRequest != nil || host.controlEnabled)
+        XCTAssertEqual(client.controlAsk, .unavailable)
+    }
+
+    @MainActor
+    func testTwoLossesAndDisableInOneStream() async throws {
+        let (host, client, mac, phone, _) = fixture()
+        defer { host.shutdown() }
+        let saved = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        mac.record = saved
+        phone.record = saved
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        client.reconnect(only: .calculator)
+        try await until { host.state == .connected && client.state == .connected }
+        let source = SyntheticSource(.calculator)
+        host.startSharing(source)
+        source.deliver?(try await VideoTests.frame()) {}
+        try await until { host.displayed && client.hasPicture }
+
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        let first = client.grant
+        let start = client.gestureStart()
+        source.sink.rejectNext = .appLookup
+        XCTAssertTrue(client.send(.click(.zero)))
+        client.finishTouches = { [weak client] in
+            client?.record(GestureSummary(kind: .tap), from: start, for: first)
+        }
+        try await until { client.grant == nil }
+        client.finishTouches = nil
+        XCTAssertEqual(client.controlLoss, .target)
+        XCTAssertTrue(source.sink.actions.isEmpty)
+        XCTAssertTrue(client.hasPicture)
+        source.sink.failure = nil
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        XCTAssertNotEqual(first, client.grant)
+        XCTAssertNil(client.controlLoss)
+        XCTAssertTrue(client.send(.begin(.zero)))
+        try await until { client.applied == 1 }
+        source.sink.failure = .takeover
+        source.sink.available = false
+        try await until { client.grant == nil }
+        XCTAssertEqual(client.controlLoss, .takeover)
+        XCTAssertEqual(source.sink.releases, 1)
+        XCTAssertFalse(client.send(.end))
+        source.sink.failure = nil
+        source.sink.available = true
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        host.disableControl()
+        try await until { client.controlLoss == .disabled }
+        host.stopSharing()
+        try await until { client.video == nil }
+        client.restore()
+        XCTAssertEqual(source.sink.releases, 1)
+        XCTAssertNil(client.controlLoss)
+        #if DEBUG
+        let macRows = host.history.incidents, phoneRows = client.history.incidents
+        XCTAssertEqual(macRows.count, 2)
+        XCTAssertEqual(phoneRows.count, 2)
+        let tags = macRows.map { $0.split(separator: " ")[1] }
+        XCTAssertEqual(Set(tags).count, 2)
+        XCTAssertEqual(tags, phoneRows.map { $0.split(separator: " ")[1] })
+        XCTAssertTrue(macRows.first?.contains("packet target check=appLookup trigger=1") == true)
+        XCTAssertTrue(macRows.last?.contains("timer takeover check=takeover trigger=none") == true)
+        XCTAssertTrue(macRows.last?.contains("releaseRequested=true") == true)
+        XCTAssertTrue(phoneRows.last?.contains("actions=1 handled=1") == true)
+        XCTAssertTrue(phoneRows.first?.contains("commands=1-1") == true)
+        XCTAssertTrue(client.history.normal?.contains("disabled") == true)
+        if ProcessInfo.processInfo.environment["REVIEW_FIXTURE"] == "1" {
+            print("BEGIN FIXTURE\nMac\n" + host.history.report + "\nPhone\n" + client.history.report + "\nEND FIXTURE")
+        }
+        host.clearReport()
+        client.clearReport()
+        XCTAssertFalse(host.history.hasReport || client.history.hasReport)
+        #endif
     }
 
     @MainActor
@@ -568,6 +758,10 @@ final class SessionTests: XCTestCase {
                   element: AXUIElementCreateApplication(getpid() + offset))
         }
         let b = window("Reader", 1), c = window("Editor", 2)
+        sources[0].sink.inputMode = .tap
+        sources[1].sink.inputMode = .reading
+        sources[2].sink.inputMode = .editing
+        sources[3].sink.inputMode = .tap
         sources[1].focus = b
         sources[2].focus = c
         var current = b
@@ -614,6 +808,23 @@ final class SessionTests: XCTestCase {
         invalid = nil
         host.enableControl(for: offer)
         try await until { client.alternate == b.name }
+        let original = try XCTUnwrap(client.grant)
+        XCTAssertEqual(client.inputMode, .tap)
+        for _ in 1...6 { XCTAssertTrue(client.send(.click(.zero))) }
+        try await until { client.applied == 6 }
+        // Owner incident: after six clicks a one-finger swipe must stay local,
+        // even if the surface attempts a remote scroll at lift.
+        for final in [false, true] { XCTAssertFalse(client.sendScroll(.zero, 120, final, original)) }
+        XCTAssertFalse(client.send(.begin(.zero)))
+        XCTAssertFalse(client.send(.text("ignored")))
+        client.selectClick(.secondary, for: original)
+        XCTAssertEqual(client.nextClick, .single)
+        XCTAssertEqual(client.gestureStart(), 6)
+        XCTAssertTrue(client.send(.click(.zero)))
+        try await until { client.applied == 7 }
+        XCTAssertEqual(client.grant, original)
+        XCTAssertEqual(sources[0].sink.actions, Array(repeating: .click(.zero), count: 7))
+        XCTAssertEqual(host.destinations, [b, c])
         for next in [c, a, b] {
             let prior = try XCTUnwrap(client.grant)
             let source = sources[index + 1]
@@ -623,6 +834,9 @@ final class SessionTests: XCTestCase {
             source.deliver?(frame) {}
             try await until { client.alternate == next.name }
             XCTAssertNotEqual(prior, client.grant)
+            XCTAssertEqual(client.inputMode, source.sink.inputMode)
+            XCTAssertEqual(client.gestureStart(), 0)
+            XCTAssertFalse(client.sendScroll(.zero, 20, true, original))
         }
         invalid = c
         client.switchApp()
@@ -760,6 +974,17 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(activations, 2)
             XCTAssertEqual(offscreenChecks, 4)
             XCTAssertEqual(slideChecks, 4)
+            // A switch request can race an already-sent host decision.
+            // Do not record a successful switch until the host confirms it.
+            host.disableControl()
+            client.switchApp()
+            XCTAssertNil(client.grant)
+            try await until { client.controlLoss == .disabled }
+            #if DEBUG
+            XCTAssertTrue(client.history.normal?.contains("disabled") == true)
+            #endif
+            host.enableControl(for: try XCTUnwrap(host.controlRequest))
+            try await until { client.grant != nil }
             let retired = try XCTUnwrap(client.grant)
             let delayed = client.inputHandler
             back.sink.available = false
@@ -773,6 +998,11 @@ final class SessionTests: XCTestCase {
             host.enableControl(for: staleOffer)
             XCTAssertFalse(host.controlEnabled)
             valid = true
+            try await until { if case .available = client.controlAsk { return true }; return false }
+            guard case .available(let request) = client.controlAsk else { return XCTFail() }
+            client.requestControl(request)
+            try await until { host.pendingRequest == request }
+            XCTAssertFalse(host.controlEnabled)
             host.enableControl(for: try XCTUnwrap(host.controlRequest))
             try await until { client.grant != nil }
             XCTAssertNotEqual(retired, client.grant)

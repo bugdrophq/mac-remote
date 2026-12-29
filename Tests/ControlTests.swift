@@ -3,13 +3,21 @@ import XCTest
 @testable import RemotePair
 
 final class RecordingInput: InputSink {
+    var inputMode = InputMode.full
     var interrupted = false
     var movedWindow: DesktopInput.Foreground?
     var available = true
+    var failure: InputFailure?
+    var rejectNext: InputFailure?
     var actions: [RemoteAction] = []
     var releases = 0
     func perform(_ action: RemoteAction, before deadline: ContinuousClock.Instant) -> Bool {
         guard ContinuousClock.now < deadline else { return false }
+        if let rejectNext {
+            failure = rejectNext
+            self.rejectNext = nil
+            return false
+        }
         actions.append(action)
         if action.finishesDrag { releaseDrag() }
         return true
@@ -18,6 +26,30 @@ final class RecordingInput: InputSink {
 }
 
 final class ControlTests: XCTestCase {
+    func testTapOnlyGrantRejectsOtherActionsAtTheHost() {
+        for action: RemoteAction in [.scroll(.zero, 5), .begin(.zero), .text("a"), .modifiedClick(.zero, .double)] {
+            let sink = RecordingInput()
+            sink.inputMode = .tap
+            let stream = UUID()
+            let control = ControlSession(stream: stream, sink: sink)
+            XCTAssertFalse(control.receive(ControlPacket(stream: stream, grant: control.id, sequence: 1,
+                                                          sent: .now, action: action)))
+            XCTAssertEqual(control.rejection, .unsupported)
+            XCTAssertTrue(sink.actions.isEmpty)
+        }
+    }
+
+    func testGrantModesLimitTheSurfaceWithoutGrantingAuthority() {
+        for mode: InputMode in [.tap, .reading, .editing, .full] {
+            XCTAssertTrue(mode.permits(.click(.zero)))
+            XCTAssertEqual(mode.permits(.scroll(.zero, 1)), mode == .reading || mode == .full)
+            for action: RemoteAction in [.begin(.zero), .move(.zero), .end, .drop(.zero), .delete,
+                                         .key(.enter), .text("sample"), .modifiedClick(.zero, .secondary)] {
+                XCTAssertEqual(mode.permits(action), mode == .editing || mode == .full)
+            }
+        }
+    }
+
     func testClickCarriesWindowRelativePositionAndCount() throws {
         let frame = CGRect(x: 213, y: 77, width: 610, height: 860)
         let point = CGPoint(x: 332, y: 292)
@@ -324,6 +356,30 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(accepts(5, window: nil))
     }
 
+    func testPanInsideLetterboxAndTrackpadEdges() throws {
+        let bounds = CGSize(width: 414, height: 896)
+        let content = CGSize(width: 1920, height: 1080)
+        let motion = CGSize(width: -80, height: 90)
+        XCTAssertEqual(Viewport(bounds: bounds, content: content, pan: motion).pan, .zero)
+        let view = Viewport(bounds: bounds, content: content, zoom: 2, pan: motion)
+        XCTAssertEqual(view.pan, motion)
+        let center = try XCTUnwrap(view.pointer(nil))
+        XCTAssertEqual(center, CGPoint(x: 207, y: 538))
+        XCTAssertEqual(view.pointer(center, movingBy: CGPoint(x: 15, y: -7)), CGPoint(x: 222, y: 531))
+        for sign: CGFloat in [-1, 1] {
+            let edge = try XCTUnwrap(view.pointer(center, movingBy: CGPoint(x: 5000 * sign, y: 5000 * sign)))
+            let point = try XCTUnwrap(view.normalized(edge))
+            XCTAssertTrue(RemoteAction.click(point).valid(dragging: false))
+            XCTAssertNil(view.normalized(CGPoint(x: 207, y: edge.y + sign)))
+        }
+        XCTAssertNil(Viewport(bounds: bounds, content: .zero).pointer(nil))
+        XCTAssertNil(view.pointer(nil, movingBy: CGPoint(x: CGFloat.nan, y: 0)))
+        let landscape = Viewport(bounds: CGSize(width: 896, height: 414),
+                                 content: CGSize(width: 230, height: 408), zoom: 2, pan: motion)
+        XCTAssertEqual(landscape.pan, motion)
+        XCTAssertNil(landscape.normalized(.zero))
+    }
+
     func testFitPanZoomAndLetterbox() {
         let bounds = CGSize(width: 400, height: 300)
         let display = CGSize(width: 1600, height: 900)
@@ -373,6 +429,25 @@ final class ControlTests: XCTestCase {
         XCTAssertLessThan(try JSONEncoder().encode(Message.input(packet)).count, 1024)
     }
 
+    func testPointerRefusalsRemainDistinct() {
+        let frame = CGRect(x: 20, y: 20, width: 40, height: 40)
+        let point = CGPoint(x: 40, y: 40)
+        XCTAssertEqual(DesktopInput.windowFailure(number: 0, point: point, pinned: 1, frame: frame), .noWindow)
+        XCTAssertEqual(DesktopInput.windowFailure(number: 2, point: point, pinned: 1, frame: frame), .otherWindow)
+        XCTAssertEqual(DesktopInput.windowFailure(number: 2, point: .zero, pinned: 1, frame: frame), .outsideBounds)
+        XCTAssertNil(DesktopInput.windowFailure(number: 1, point: point, pinned: 1, frame: frame))
+        for cause: InputFailure in [.appLookup, .elementWindow, .unsafeElement, .systemLookup, .ownerMismatch, .elementMismatch] {
+            let stream = UUID(), sink = RecordingInput()
+            let session = ControlSession(stream: stream, sink: sink)
+            sink.rejectNext = cause
+            let packet = ControlPacket(stream: stream, grant: session.id, sequence: 1, sent: Date(), action: .click(.zero))
+            XCTAssertFalse(session.receive(packet))
+            XCTAssertFalse(session.receive(packet))
+            XCTAssertEqual(session.rejection, cause)
+            XCTAssertTrue(sink.actions.isEmpty)
+        }
+    }
+
     func testStaleOrInvalidGrantStopsExactlyOnce() {
         let stream = UUID()
         for issue in 0...6 {
@@ -388,6 +463,9 @@ final class ControlTests: XCTestCase {
                                      sent: time.addingTimeInterval(issue == 3 ? -3 : issue == 5 ? 3 : 0),
                                      action: issue == 6 ? .click(.zero) : .move(.zero))
             XCTAssertFalse(gate.receive(next))
+            let expected: [InputFailure] = [.wrongGrant, .wrongGrant, .outOfOrder, .late, .unavailable, .clockAhead, .invalidAction]
+            XCTAssertEqual(gate.rejection, expected[issue])
+            XCTAssertTrue(gate.releasedDrag)
             gate.stop()
             XCTAssertEqual(sink.releases, 1)
             XCTAssertEqual(sink.actions, [.begin(.zero)])

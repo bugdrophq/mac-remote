@@ -1,0 +1,199 @@
+import Foundation
+
+// Local detail only. Never encode the underlying system error or element.
+enum InputFailure: String {
+    case late, clockAhead, inactive, unavailable, dragTimeout, wrongGrant, outOfOrder, invalidAction, delivery
+    case articleChanged, editorChanged, takeover, monitor, permission, locked, secureInput, inactiveApp
+    case modifier, foreground, focus, windowRole, windowChildren, windowGeometry
+    case outsideBounds, noWindow, otherWindow, windowLookup, windowMismatch
+    case appLookup, elementWindow, unsafeElement, systemLookup, ownerMismatch, elementMismatch
+    case deadline, outsideEditor, outsideArticle, unsupported, notButton, buttonSetup, buttonPress
+}
+
+enum ControlReason: String, Codable {
+    case outside, target, focus, takeover, timeout, unavailable, unsupported, unknown
+    case disabled, context, switching, stopped, disconnected, suspended, captureFailed, switchFailed
+
+    var explanation: String {
+        switch self {
+        case .outside: "That point was outside the approved window."
+        case .target: "The Mac couldn’t verify the click target."
+        case .focus: "The approved window changed or lost focus."
+        case .takeover: "The Mac detected local input."
+        case .timeout: "Remote input timed out."
+        case .unavailable: "Mac input is unavailable."
+        case .unsupported: "That action isn’t allowed here."
+        case .disabled: "Control was turned off on the Mac."
+        case .context: "Control ended after the right-click."
+        case .switching: "Switching windows…"
+        default: "Control ended."
+        }
+    }
+
+    var normal: Bool {
+        switch self {
+        case .disabled, .context, .switching, .stopped: true
+        default: false
+        }
+    }
+}
+
+// This optional field can explain a transition but can never authorize one.
+// Even a future, malformed notice must allow a nil grant to take effect.
+struct ControlNotice: Codable, Equatable {
+    let label: UInt64?
+    let reason: ControlReason?
+    let trigger: UInt64?
+
+    init(label: UInt64?, reason: ControlReason? = nil, trigger: UInt64? = nil) {
+        self.label = label
+        self.reason = reason
+        self.trigger = trigger
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try? decoder.container(keyedBy: CodingKeys.self)
+        label = try? fields?.decode(UInt64.self, forKey: .label)
+        reason = try? fields?.decode(ControlReason.self, forKey: .reason)
+        trigger = try? fields?.decode(UInt64.self, forKey: .trigger)
+    }
+
+    func matched(to expected: UInt64?, sent: UInt64) -> ControlNotice {
+        guard let expected, expected == label, let reason,
+              trigger.map({ $0 > 0 && $0 <= sent }) ?? true else {
+            return ControlNotice(label: expected, reason: .unknown)
+        }
+        return ControlNotice(label: expected, reason: reason, trigger: trigger)
+    }
+}
+
+enum Delivery: String { case posted, press, reposition }
+
+enum GestureKind: String { case tap, pan, pinch, drag, scroll, aim, contact }
+enum GestureResult: String { case ended, cancelled, multiple, margin, viewOnly, unavailable }
+struct GestureSummary {
+    var kind: GestureKind = .contact
+    var result: GestureResult = .ended
+    var fingers = 1
+    var overlay = false
+    var landscape = false
+    var zoomed = false
+    var trackpad = false
+    var margin = false
+    var revision = 0
+    var clampedX = false
+    var clampedY = false
+}
+
+#if DEBUG
+// Main queue. Only closed categories and numbers cross the recording boundary.
+// No per-key or per-ack entries, even temporarily.
+final class ControlHistory {
+    enum Event: String {
+        case drawerOpen, drawerClosed, direct, trackpad, fit, stale, backpressure, switching
+        case stopped, disconnected, suspended, picture, viewing, switchFailed, captureFailed
+    }
+    enum Origin: String { case packet, timer, operatorAction, peer, lifecycle, transition }
+    private var events = [String]()
+    private var dropped = 0
+    private var started = ContinuousClock.now
+    private var frame: ContinuousClock.Instant?
+    private var count = 0
+    private var keyboard = 0
+    private var gestures = 0
+    private var lastMotion: (kind: String, start: UInt64)?
+    private(set) var incidents = [String]()
+    private(set) var normal: String?
+    private var lifecycle: String?
+    private var boundaries = [String]()
+    var report: String {
+        (incidents + [lifecycle, normal].compactMap { $0 } + [boundaries.joined(separator: " ")]).joined(separator: "\n")
+    }
+    var hasReport: Bool { !incidents.isEmpty || normal != nil || lifecycle != nil }
+
+    func picture() {
+        if frame == nil { note(.picture) }
+        frame = .now
+    }
+
+    private func band(_ age: Duration) -> String {
+        age < .seconds(1) ? "<1s" : age < .seconds(5) ? "1-5s" : "5s+"
+    }
+
+    private func append(_ item: String) {
+        if events.count == 256 { events.removeFirst(); dropped += 1 }
+        events.append("\(band(started.duration(to: .now))) \(item)")
+        lastMotion = nil
+    }
+
+    func note(_ event: Event) {
+        switch event {
+        case .viewing, .stopped, .disconnected, .suspended, .switching, .switchFailed, .captureFailed:
+            frame = nil
+            boundaries = Array((boundaries + [event.rawValue]).suffix(8))
+        default: break
+        }
+        append(event.rawValue)
+    }
+
+    func begin(_ scope: CaptureTarget?, switching: Bool) {
+        started = .now
+        events.removeAll(keepingCapacity: true)
+        dropped = 0
+        count = 0
+        gestures = 0
+        keyboard = 0
+        append("grant \(scope?.rawValue ?? "unknown") switch=\(switching)")
+    }
+
+    func action(_ action: RemoteAction, sequence: UInt64, age: TimeInterval? = nil, delivery: Delivery? = nil) {
+        count += 1
+        let kind: String
+        switch action {
+        case .delete, .text, .key: keyboard += 1; lastMotion = nil; return
+        case .click: kind = "click"
+        case .modifiedClick(_, let mode): kind = mode.rawValue
+        case .move: kind = "move"
+        case .scroll: kind = "scroll"
+        case .begin: kind = "begin"
+        case .end: kind = "end"
+        case .drop: kind = "drop"
+        }
+        let motion = kind == "move" || kind == "scroll"
+        let start = motion && lastMotion?.kind == kind ? lastMotion?.start : nil
+        if start != nil { events.removeLast() }
+        let span = start.map { "\($0)-" } ?? ""
+        let delay = age.map { $0 < -0.5 ? " ahead" : $0 > 1 ? " late" : " timely" } ?? ""
+        let method = delivery.map { " " + $0.rawValue } ?? ""
+        append("\(kind)#\(span)\(sequence)\(delay)\(method)")
+        if motion { lastMotion = (kind, start ?? sequence) }
+    }
+
+    func gesture(_ g: GestureSummary, before: UInt64, after: UInt64) {
+        gestures += 1
+        let commands = after > before ? "\(before + 1)-\(after)" : "none"
+        let clamps = (g.clampedX ? "X" : "") + (g.clampedY ? "Y" : "")
+        append("g\(gestures) \(g.trackpad ? "trackpad" : "direct") \(g.kind.rawValue) \(g.result.rawValue) " +
+               "fingers=\(g.fingers) overlay=\(g.overlay) \(g.landscape ? "wide" : "tall") " +
+               "v\(g.revision) \(g.zoomed ? "zoom" : "fit") \(g.margin ? "margin" : "image") " +
+               "clamp=\(clamps.isEmpty ? "none" : clamps) commands=\(commands)")
+    }
+
+    func finish(_ notice: ControlNotice, origin: Origin, handled: UInt64, releaseRequested: Bool? = nil,
+                check: InputFailure? = nil) {
+        let reason = notice.reason ?? .unknown
+        let tag = notice.label.map { String($0, radix: 16) } ?? "unmatched"
+        let trigger = notice.trigger.map(String.init) ?? "none"
+        let age = frame.map { band($0.duration(to: .now)) } ?? "unknown"
+        let detail = check.map { " check=\($0.rawValue)" } ?? ""
+        let release = releaseRequested.map { " releaseRequested=\($0)" } ?? ""
+        let header = "v1 \(tag) \(origin.rawValue) \(reason.rawValue)\(detail) trigger=\(trigger) " +
+            "actions=\(count) handled=\(handled) keyboard=\(keyboard)\(release) " +
+            "frame=\(age) eventsDropped=\(dropped)"
+        let snapshot = ([header] + events).joined(separator: "\n")
+        if reason == .disconnected || reason == .suspended { lifecycle = snapshot }
+        else if reason.normal { normal = snapshot }
+        else { incidents = Array((incidents + [snapshot]).suffix(2)) }
+    }
+}
+#endif

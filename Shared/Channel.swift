@@ -20,12 +20,15 @@ enum Message: Codable, Equatable {
     case ping
     case pong
     case revoked
-    case viewing(CaptureTarget, UUID)
+    case viewing(CaptureTarget, UUID, requestID: UUID? = nil)
     case acceptedFrame(UUID)
     case switching
     case stopped
     case displayed(UUID)
-    case control(UUID, UUID?, alternate: String? = nil)
+    case control(UUID, UUID?, alternate: String? = nil, notice: ControlNotice? = nil, mode: InputMode? = nil,
+                 requestID: UUID? = nil)
+    case askForControl(UUID)
+    case requestClosed(UUID)
     case switchApp(stream: UUID, grant: UUID, sent: Date)
     case input(ControlPacket)
     case applied(UUID, UInt64)

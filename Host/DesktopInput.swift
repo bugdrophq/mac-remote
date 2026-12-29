@@ -292,8 +292,7 @@ final class DesktopInput: InputSink {
     private let trial: ReadingTrial?
     func validates(_ article: ReadingTrial) -> Bool { trial === article }
     #if DEBUG && LOCAL_CALCULATOR_SETUP
-    private var inputIssue: String?
-    var trialIssue: String? { trial?.lastIssue ?? inputIssue }
+    var trialIssue: String? { trial?.lastIssue ?? failure?.rawValue }
     #endif
     private let document: ScratchDocument?
     var boundScratch: ScratchDocument? { document }
@@ -580,6 +579,14 @@ final class DesktopInput: InputSink {
             && item[kCGWindowLayer as String] as? Int == 0 && rect == bounds
     }
 
+    private(set) var delivery: Delivery?
+    private(set) var failure: InputFailure?
+
+    private func refuse(_ reason: InputFailure) -> Bool {
+        failure = reason
+        return false
+    }
+
     // A switched stream retains the verified document and window while
     // view-only. Only the current grant owns local takeover monitors.
     func freshInput() -> DesktopInput? {
@@ -588,24 +595,36 @@ final class DesktopInput: InputSink {
                             document: document, trial: trial, foreground: foreground)
     }
 
-    var available: Bool { monitor != nil && local != nil && captureValid }
+    var available: Bool {
+        guard monitor != nil, local != nil else { return refuse(.monitor) }
+        return captureValid
+    }
 
     var captureValid: Bool {
-        guard trial?.current != false, document?.current != false, !interrupted, !drag.timedOut, AXIsProcessTrusted(),
-              DisplayStream.unlocked, !IsSecureEventInputEnabled(), app.isActive,
-              CGEventSource.flagsState(.hidSystemState)
-                .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty,
-              window != nil || Foreground.current(on: originalBounds) == foreground,
-              let current = Self.focused(ax), CFEqual(current, front),
-              Self.attribute(front, kAXSubroleAttribute as CFString) as? String == kAXStandardWindowSubrole,
-              let children = Self.attribute(front, kAXChildrenAttribute as CFString) as? [AXUIElement],
+        failure = nil
+        guard trial?.current != false else { return refuse(.articleChanged) }
+        guard document?.current != false else { return refuse(.editorChanged) }
+        guard !interrupted else { return refuse(.takeover) }
+        guard !drag.timedOut else { return refuse(.dragTimeout) }
+        guard AXIsProcessTrusted() else { return refuse(.permission) }
+        guard DisplayStream.unlocked else { return refuse(.locked) }
+        guard !IsSecureEventInputEnabled() else { return refuse(.secureInput) }
+        guard app.isActive else { return refuse(.inactiveApp) }
+        guard CGEventSource.flagsState(.hidSystemState)
+                .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
+        else { return refuse(.modifier) }
+        guard window != nil || Foreground.current(on: originalBounds) == foreground else { return refuse(.foreground) }
+        guard let current = Self.focused(ax), CFEqual(current, front) else { return refuse(.focus) }
+        guard Self.attribute(front, kAXSubroleAttribute as CFString) as? String == kAXStandardWindowSubrole
+        else { return refuse(.windowRole) }
+        guard let children = Self.attribute(front, kAXChildrenAttribute as CFString) as? [AXUIElement],
               children.allSatisfy({ Self.permitsWindowChild(role: Self.attribute($0, kAXRoleAttribute as CFString) as? String) })
-        else { return false }
+        else { return refuse(.windowChildren) }
         if let window {
             guard let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[String: Any]],
                   windows.count == 1, let item = windows.first,
                   Self.matchesWindow(item, id: window, owner: app.processIdentifier, bounds: bounds)
-            else { return false }
+            else { return refuse(.windowGeometry) }
         }
         return true
     }
@@ -640,30 +659,43 @@ final class DesktopInput: InputSink {
         return window == nil || (id == window && rect == bounds)
     }
 
+    // Classify the actual AppKit result. The original window check remains
+    // authoritative. A point outside a pinned frame cannot identify its owner.
+    static func windowFailure(number: Int, point: CGPoint, pinned: CGWindowID?, frame: CGRect?) -> InputFailure? {
+        guard number > 0, let id = CGWindowID(exactly: number) else { return .noWindow }
+        guard let pinned, id != pinned else { return nil }
+        return frame?.contains(point) == false ? .outsideBounds : .otherWindow
+    }
+
     private func target(at point: CGPoint?, field: CFTypeRef? = nil, title: Bool = false) -> AXUIElement? {
         let pid = app.processIdentifier
         if let point {
-            guard bounds.contains(point) else { return nil }
+            func miss(_ reason: InputFailure) -> AXUIElement? { failure = reason; return nil }
+            guard bounds.contains(point) else { return miss(.outsideBounds) }
             // Window-list rectangles include noninteractive overlays. Ask AppKit which
             // window would actually receive mouseDown, excluding no windows.
             let location = Self.appKitPoint(point, primaryHeight: CGDisplayBounds(CGMainDisplayID()).height)
             let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
-            guard number > 0, let id = CGWindowID(exactly: number), foreground == nil || foreground?.window == id,
+            if let reason = Self.windowFailure(number: number, point: point, pinned: foreground?.window,
+                                               frame: foreground?.frame) { return miss(reason) }
+            guard let id = CGWindowID(exactly: number),
                   let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
-                  list.count == 1, let item = list.first,
-                  Self.acceptsHit(item, number: number, point: point, owner: pid, window: window, bounds: bounds)
-            else { return nil }
+                  list.count == 1, let item = list.first else { return miss(.windowLookup) }
+            guard Self.acceptsHit(item, number: number, point: point, owner: pid, window: window, bounds: bounds)
+            else { return miss(.windowMismatch) }
             var hit: AXUIElement?
             var global: AXUIElement?
             var hitOwner: pid_t = 0
             let x = Float(point.x), y = Float(point.y)
-            guard AXUIElementCopyElementAtPosition(ax, x, y, &hit) == .success, let hit,
-                  ((CFEqual(hit, front) && (document != nil || title)) ||
-                    Self.attribute(hit, kAXWindowAttribute as CFString).map { CFEqual($0, front) } == true),
-                  safeElement(hit),
-                  AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success,
-                  let global, AXUIElementGetPid(global, &hitOwner) == .success, hitOwner == pid,
-                  CFEqual(global, hit) else { return nil }
+            guard AXUIElementCopyElementAtPosition(ax, x, y, &hit) == .success, let hit else { return miss(.appLookup) }
+            guard (CFEqual(hit, front) && (document != nil || title)) ||
+                Self.attribute(hit, kAXWindowAttribute as CFString).map({ CFEqual($0, front) }) == true
+            else { return miss(.elementWindow) }
+            guard safeElement(hit) else { return miss(.unsafeElement) }
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success,
+                  let global else { return miss(.systemLookup) }
+            guard AXUIElementGetPid(global, &hitOwner) == .success, hitOwner == pid else { return miss(.ownerMismatch) }
+            guard CFEqual(global, hit) else { return miss(.elementMismatch) }
             return hit
         }
         guard let field, document.map({ CFEqual($0.editor, field) }) ?? (window == nil),
@@ -685,6 +717,7 @@ final class DesktopInput: InputSink {
     private func post(_ event: CGEvent, to pid: pid_t, flags: CGEventFlags = []) {
         event.flags = flags
         event.setIntegerValueField(.eventSourceUserData, value: marker)
+        delivery = .posted
         event.postToPid(pid)
     }
 
@@ -717,11 +750,26 @@ final class DesktopInput: InputSink {
         #endif
     }
 
+    private var requiresButtonPress: Bool {
+        window != nil || app.bundleIdentifier == "com.apple.calculator"
+    }
+
+    var inputMode: InputMode {
+        if trial != nil { return .reading }
+        if document != nil { return .editing }
+        // Advertise the safe subset common to a Calculator window and
+        // display capture. Both use the single-button press path below.
+        if requiresButtonPress { return .tap }
+        return .full
+    }
+
     func perform(_ action: RemoteAction, before deadline: ContinuousClock.Instant) -> Bool {
-        guard action.valid(dragging: dragging) else { return false }
+        failure = nil
+        delivery = nil
+        guard action.valid(dragging: dragging) else { return refuse(.invalidAction) }
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         if foreground != nil && app.bundleIdentifier == "com.apple.calculator" {
-            guard case .click = action else { return false }
+            guard case .click = action else { return refuse(.unsupported) }
         }
         #endif
         if let document, let mode = action.clickMode, let unit = action.point {
@@ -765,6 +813,7 @@ final class DesktopInput: InputSink {
                 defer { releaseDrag() }
                 guard let hit = target(at: move.anchor, title: true), CFEqual(hit, front), available else { return false }
                 if next == frame { return true }
+                delivery = .reposition
                 if let document {
                     guard document.reposition(next, before: deadline) else { return false }
                 } else {
@@ -792,26 +841,12 @@ final class DesktopInput: InputSink {
         if let unit = action.point {
             let area = foreground == nil ? (trial?.viewport ?? bounds) : originalBounds
             let point = CGPoint(x: area.minX + unit.x * area.width, y: area.minY + unit.y * area.height)
-            guard let hit = target(at: point) else {
-                #if DEBUG && LOCAL_CALCULATOR_SETUP
-                inputIssue = "Pointer hit could not be verified."
-                #endif
-                return false
-            }
-            guard available, ContinuousClock.now < deadline else {
-                #if DEBUG && LOCAL_CALCULATOR_SETUP
-                inputIssue = ContinuousClock.now >= deadline ? "Pointer deadline expired." : "Pointer target unavailable."
-                #endif
-                return false
-            }
-            if let document, !CFEqual(hit, document.editor) { return false }
+            guard let hit = target(at: point) else { return false }
+            guard available else { return false }
+            guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+            if let document, !CFEqual(hit, document.editor) { return refuse(.outsideEditor) }
             if let trial {
-                guard trial.contains(hit) else {
-                    #if DEBUG && LOCAL_CALCULATOR_SETUP
-                    inputIssue = "Pointer outside the approved article."
-                    #endif
-                    return false
-                }
+                guard trial.contains(hit) else { return refuse(.outsideArticle) }
                 if case .scroll(_, let delta) = action {
                     return trial.scroll(delta, before: deadline)
                 }
@@ -819,16 +854,22 @@ final class DesktopInput: InputSink {
                     guard let link = trial.arrivalLink(hit),
                           AXUIElementSetMessagingTimeout(link, 0.1) == .success,
                           available, ContinuousClock.now < deadline else { return false }
+                    delivery = .press
                     return AXUIElementPerformAction(link, kAXPressAction as CFString) == .success
                 }
             }
             // A posted event has no delivery result. For a captured window's native
             // buttons press the exact hit once, without replaying on failure.
-            if let mode = action.clickMode, window != nil || app.bundleIdentifier == "com.apple.calculator" {
-                guard mode == .single, Self.attribute(hit, kAXRoleAttribute as CFString) as? String == kAXButtonRole,
-                      AXUIElementSetMessagingTimeout(hit, 0.1) == .success,
-                      available, ContinuousClock.now < deadline else { return false }
-                return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
+            if let mode = action.clickMode, requiresButtonPress {
+                guard mode == .single else { return refuse(.unsupported) }
+                guard Self.attribute(hit, kAXRoleAttribute as CFString) as? String == kAXButtonRole
+                else { return refuse(.notButton) }
+                guard AXUIElementSetMessagingTimeout(hit, 0.1) == .success else { return refuse(.buttonSetup) }
+                guard available else { return false }
+                guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+                delivery = .press
+                guard AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success else { return refuse(.buttonPress) }
+                return true
             }
             switch action {
             case .click:

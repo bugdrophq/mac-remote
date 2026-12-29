@@ -14,15 +14,46 @@ final class ClientModel: ObservableObject {
     @Published private(set) var hasPicture = false
     @Published private(set) var target: CaptureTarget?
     @Published private(set) var contentSize: CGSize = .zero
+    enum ControlAsk: Equatable {
+        case unavailable, available(UUID), pending(UUID), closed
+    }
+    @Published private(set) var controlAsk = ControlAsk.unavailable
+    @Published private(set) var inputMode = InputMode.tap
     @Published private(set) var grant: UUID?
     @Published private(set) var alternate: String?
     @Published private(set) var switching = false
     @Published private(set) var nextClick = ClickMode.single
-    private var sent: UInt64 = 0
+    @Published private(set) var controlLoss: ControlReason?
+    private var label: UInt64?
+    private var requestedSwitch: UUID?
     #if DEBUG
+    private(set) var history = ControlHistory()
+    func clearReport() {
+        guard video == nil else { return }
+        history = ControlHistory()
+        objectWillChange.send()
+    }
+    #endif
+
+    var finishTouches: (() -> Void)?
+    func gestureStart() -> UInt64 { sent }
+    func record(_ gesture: GestureSummary, from start: UInt64, for expected: UUID?) {
+        #if DEBUG
+        guard grant == expected, video != nil else { return }
+        history.gesture(gesture, before: start, after: sent)
+        #endif
+    }
+
+    #if DEBUG
+    private(set) var sent: UInt64 = 0
+    var inputSummary: String {
+        guard let label, grant != nil else { return "" }
+        return "Sent \(sent) · " + String(label, radix: 16)
+    }
     @Published private(set) var applied: UInt64 = 0
     #else
-    private var applied: UInt64 = 0
+    private var sent: UInt64 = 0
+    private(set) var applied: UInt64 = 0
     #endif
     private var dragging = false
     private var active = true
@@ -108,6 +139,9 @@ final class ClientModel: ObservableObject {
                       self.streamID == id, renderer.isReadyForMoreMediaData else { return }
                 renderer.stopRequestingMediaData()
                 renderer.enqueue(sample)
+                #if DEBUG
+                self.history.picture()
+                #endif
                 self.waitingSince = nil
                 channel.send(.acceptedFrame(id))
             }
@@ -139,36 +173,60 @@ final class ClientModel: ObservableObject {
                 self.beginHeartbeat(channel)
             case (.connected, .pong):
                 self.lastResponse = .now
-            case (.connected, .viewing(let target, let id)) where self.video == nil:
+            case (.connected, .viewing(let target, let id, let requestID)) where self.video == nil:
                 guard self.active, only == nil || target == only else { channel.close(); return }
                 self.switching = false
                 self.target = target
+                #if DEBUG
+                self.history.note(.viewing)
+                #endif
                 self.streamID = id
+                self.controlAsk = requestID.map(ControlAsk.available) ?? .unavailable
                 let video = AVSampleBufferDisplayLayer()
                 video.videoGravity = .resizeAspect
                 self.video = video
-            case (.connected, .control(let id, let grant, let alternate)) where id == self.streamID:
+            case (.connected, .requestClosed(let id)):
+                if self.controlAsk == .pending(id) { self.controlAsk = .closed }
+            case (.connected, .control(let id, let grant, let alternate, let notice, let mode, let requestID))
+                where id == self.streamID:
                 guard self.active else { self.restore(); return }
+                if self.grant != nil || self.requestedSwitch != nil {
+                    let detail = (notice ?? ControlNotice(label: nil)).matched(to: self.label, sent: self.sent)
+                    self.finishGrant(detail)
+                    self.controlLoss = detail.reason == .switching || detail.reason == .stopped ? nil : detail.reason
+                }
+                self.label = grant == nil ? nil : notice?.label
+                if grant != nil {
+                    self.controlLoss = nil
+                    #if DEBUG
+                    self.history.begin(self.target, switching: alternate != nil)
+                    #endif
+                }
                 self.alternate = grant == nil ? nil : alternate
                 self.resetClick()
+                self.controlAsk = grant == nil ? requestID.map(ControlAsk.available) ?? .unavailable : .unavailable
+                self.inputMode = grant == nil ? .tap : mode ?? .tap
                 self.grant = grant
                 self.sent = 0
                 self.applied = 0
                 self.dragging = false
             case (.connected, .applied(let id, let count)):
-                guard id == self.grant else { return }
+                guard id == self.grant || id == self.requestedSwitch else { return }
                 guard count == self.applied + 1, count <= self.sent else { channel.close(); return }
                 self.applied = count
             case (.connected, .switching):
-                self.clearVideo()
+                self.clearVideo(.switching)
                 self.switching = true
             case (.connected, .stopped):
-                self.clearVideo()
+                self.clearVideo(.stopped)
             case (_, .denied) where invitation != nil && self.state != .connected:
                 if self.trust == nil { self.restore() }
                 else { self.forget() }
             case (_, .revoked):
                 self.disconnect()
+                #if DEBUG
+                self.clearReport()
+                #endif
                 self.state = .error("Mac revoked access.")
             default: channel.close()
             }
@@ -191,6 +249,9 @@ final class ClientModel: ObservableObject {
         disconnect()
         do {
             try store.remove()
+            #if DEBUG
+            clearReport()
+            #endif
             restore()
         } catch { state = .error("Couldn’t forget this Mac.") }
     }
@@ -223,7 +284,7 @@ final class ClientModel: ObservableObject {
     }
 
     func selectClick(_ mode: ClickMode, for expected: UUID) {
-        guard grant == expected, !dragging, target == .textEdit || target == .display else { return }
+        guard grant == expected, inputMode.edits, !dragging, target == .textEdit || target == .display else { return }
         nextClick = mode
     }
 
@@ -249,10 +310,14 @@ final class ClientModel: ObservableObject {
     @discardableResult
     func send(_ action: RemoteAction) -> Bool {
         guard active, state == .connected, hasPicture, let streamID, let grant, let peer,
-              action.valid(dragging: dragging) else { return false }
+              inputMode.permits(action), action.valid(dragging: dragging) else { return false }
         guard sent - applied < (action.finishesDrag ? 9 : 8) else {
             switch action {
-            case .move, .scroll: return false
+            case .move, .scroll:
+                #if DEBUG
+                history.note(.backpressure)
+                #endif
+                return false
             default: peer.close(); return false
             }
         }
@@ -266,20 +331,60 @@ final class ClientModel: ObservableObject {
         case .end, .drop: dragging = false
         default: break
         }
+        #if DEBUG
+        history.action(outgoing, sequence: sent)
+        #endif
         peer.send(.input(ControlPacket(stream: streamID, grant: grant, sequence: sent, sent: Date(), action: outgoing)))
         return true
+    }
+
+    func requestControl(_ id: UUID) {
+        guard active, state == .connected, hasPicture, !switching, grant == nil,
+              controlAsk == .available(id), let peer else { return }
+        controlAsk = .pending(id)
+        peer.send(.askForControl(id))
     }
 
     func switchApp() {
         guard active, state == .connected, hasPicture, target == .display, alternate != nil,
               let streamID, let grant, let peer else { return }
         resetClick()
+        // Stop sending now, but keep evidence until the host confirms
+        // whether it switched, refused the last action or ended control.
+        finishTouches?()
+        requestedSwitch = grant
         self.grant = nil
         alternate = nil
         peer.send(.switchApp(stream: streamID, grant: grant, sent: Date()))
     }
 
-    private func clearVideo() {
+    private func finishGrant(_ detail: ControlNotice) {
+        #if DEBUG
+        if grant != nil || requestedSwitch != nil {
+            if grant != nil { finishTouches?() }
+            history.finish(detail, origin: detail.reason == .switching ? .transition :
+                detail.reason == .disconnected || detail.reason == .suspended ? .lifecycle : .peer, handled: applied)
+        }
+        #endif
+        label = nil
+        requestedSwitch = nil
+        inputMode = .tap
+        controlAsk = .unavailable
+    }
+
+    private func clearVideo(_ reason: ControlReason) {
+        finishGrant(ControlNotice(label: label, reason: reason))
+        #if DEBUG
+        if video != nil || state == .connected {
+            switch reason {
+            case .stopped: history.note(.stopped)
+            case .switching: history.note(.switching)
+            case .suspended: history.note(.suspended)
+            default: history.note(.disconnected)
+            }
+        }
+        #endif
+        controlLoss = nil
         resetClick()
         alternate = nil
         switching = false
@@ -299,7 +404,7 @@ final class ClientModel: ObservableObject {
     private func disconnect() {
         heartbeat?.invalidate()
         heartbeat = nil
-        clearVideo()
+        clearVideo(active ? .disconnected : .suspended)
         timeout?.cancel()
         timeout = nil
         let old = peer

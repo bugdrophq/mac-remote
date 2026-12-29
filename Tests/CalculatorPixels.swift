@@ -5,6 +5,7 @@ import Vision
 // Calculator window occupies only a small fraction of the app screenshot.
 struct CalculatorPixels {
     let answers: Set<String>
+    let readout: CGPoint?
     let keypad: Bool
     let litPercent: Int
     var seven: CGPoint? { grid?.origin }
@@ -18,22 +19,33 @@ struct CalculatorPixels {
         let dy: CGFloat
         // Calibrate from at least four visible digit keys. Some phone PNGs
         // have the opposite backing rotation from the test recording.
-        static func locate(_ keys: [Int: CGPoint]) -> Grid? {
+        static func locate(_ keys: [Int: CGPoint], fullScreen: Bool = false) -> Grid? {
             guard keys.count >= 4 else { return nil }
             for inverted in [false, true] {
                 let samples = keys.map { digit, value in
                     (column: CGFloat((digit - 4) % 3), row: CGFloat(digit < 7 ? 1 : 0),
                      p: inverted ? CGPoint(x: 1 - value.x, y: 1 - value.y) : value)
                 }
-                guard let left = samples.min(by: { $0.column < $1.column }),
-                      let right = samples.max(by: { $0.column < $1.column }),
-                      let top = samples.first(where: { $0.row == 0 }),
-                      let bottom = samples.first(where: { $0.row == 1 }),
-                      right.column > left.column else { continue }
-                let dx = (right.p.x - left.p.x) / (right.column - left.column)
-                let dy = bottom.p.y - top.p.y
-                let start = CGPoint(x: left.p.x - left.column * dx, y: top.p.y)
-                guard (0.015...0.05).contains(dx), (0.035...0.1).contains(dy),
+                // OCR centers vary slightly even on one row. Use every
+                // observation in stable order, not a random dictionary pair.
+                func center(_ values: [CGFloat]) -> CGFloat? {
+                    guard !values.isEmpty else { return nil }
+                    return values.sorted().reduce(0, +) / CGFloat(values.count)
+                }
+                guard let first = samples.map(\.column).min(), let last = samples.map(\.column).max(),
+                      last > first,
+                      let left = center(samples.filter { $0.column == first }.map { $0.p.x }),
+                      let right = center(samples.filter { $0.column == last }.map { $0.p.x }),
+                      let top = center(samples.filter { $0.row == 0 }.map { $0.p.y }),
+                      let bottom = center(samples.filter { $0.row == 1 }.map { $0.p.y }) else { continue }
+                let dx = (right - left) / (last - first)
+                let dy = bottom - top
+                let start = CGPoint(x: left - first * dx, y: top)
+                // Full-height landscape surface on the test phone, through
+                // the 1.55x pinch. Keep the original limits on legacy replays.
+                let pitch = fullScreen ? (0.048...0.105) : (0.015...0.05)
+                let height = fullScreen ? (0.10...0.23) : (0.035...0.1)
+                guard pitch.contains(dx), height.contains(dy),
                       abs(start.x + 1.5 * dx - 0.5) < 0.012,
                       samples.allSatisfy({ abs(start.x + dx * $0.column - $0.p.x) < 0.005 &&
                                            abs(start.y + dy * $0.row - $0.p.y) < 0.008 }) else { continue }
@@ -47,9 +59,11 @@ struct CalculatorPixels {
         }
     }
 
-    init(_ image: CGImage, highContrast: Bool = false) throws {
+    init(_ image: CGImage, highContrast: Bool = false, fullScreen: Bool = false) throws {
         let w = CGFloat(image.width), h = CGFloat(image.height)
-        let rect = CGRect(x: w * 0.35, y: h * 0.35, width: w * 0.30, height: h * 0.30)
+        let span: CGFloat = fullScreen ? 0.80 : 0.30
+        let start = (1 - span) / 2
+        let rect = CGRect(x: w * start, y: h * start, width: w * span, height: h * span)
         guard let region = image.cropping(to: rect) else { throw CocoaError(.fileReadCorruptFile) }
         // Materialize the subimage in a new buffer with a fixed pixel format and
         // size. Verify the grid at both live screenshot and replay backing scales.
@@ -82,12 +96,12 @@ struct CalculatorPixels {
         func key(_ label: String) -> CGPoint? {
             let hits = (request.results ?? []).filter { $0.topCandidates(1).first?.string == label }
             guard hits.count == 1, let box = hits.first?.boundingBox else { return nil }
-            return CGPoint(x: 0.35 + box.midX * 0.30, y: 0.35 + (1 - box.midY) * 0.30)
+            return CGPoint(x: start + box.midX * span, y: start + (1 - box.midY) * span)
         }
         func locate() -> Grid? {
             var keys = [Int: CGPoint]()
             for digit in 4...9 { keys[digit] = key(String(digit)) }
-            return Grid.locate(keys)
+            return Grid.locate(keys, fullScreen: fullScreen)
         }
         if let found = locate() { grid = found }
         else if w < h && tokens.count >= 3 {
@@ -96,5 +110,13 @@ struct CalculatorPixels {
         } else { grid = nil }
         keypad = tokens.intersection(["4", "5", "6", "7", "8", "9", "%", "AC"]).count >= 3
         answers = tokens.filter { $0.count == 3 && $0.allSatisfy(\.isNumber) }
+        // Only the center of a single, fresh result above the calibrated keys.
+        // Resolve rotation independently of the grid's backing orientation.
+        if let grid, answers.count == 1, let answer = answers.first, let point = key(answer) {
+            readout = [point, CGPoint(x: 1 - point.x, y: 1 - point.y)].first {
+                let rows = (grid.origin.y - $0.y) / grid.dy
+                return (1.6...2.9).contains(rows) && (grid.origin.x ... grid.origin.x + 3.3 * grid.dx).contains($0.x)
+            }
+        } else { readout = nil }
     }
 }

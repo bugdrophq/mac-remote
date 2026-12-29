@@ -4,6 +4,7 @@ import ScreenCaptureKit
 protocol VideoSource: AnyObject {
     var target: CaptureTarget { get }
     var failureReason: String { get }
+    var canRequestControl: Bool { get }
     var foreground: DesktopInput.Foreground? { get }
     func makeInput(for focus: DesktopInput.Foreground?) -> InputSink?
     func start(frame: @escaping (Data, @escaping () -> Void) -> Void, failed: @escaping () -> Void)
@@ -94,6 +95,18 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         originalFocus = nil
         failureReason = "Foreground window changed. Share again to allow control."
         failure?()
+    }
+
+    // A request only shows a prompt. The normal grant still creates and
+    // validates the input sink against the exact offer at approval time.
+    var canRequestControl: Bool {
+        guard stream != nil, AXIsProcessTrusted(), Self.unlocked, contentValid else { return false }
+        if target == .display { return foreground != nil }
+        guard let capturedOwner, let capturedWindow, let capturedBounds,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == capturedOwner else { return false }
+        return DesktopInput.Foreground.current(on: CGDisplayBounds(CGMainDisplayID())).map {
+            $0.owner == capturedOwner && $0.window == capturedWindow && $0.frame == capturedBounds
+        } == true
     }
 
     func makeInput(for focus: DesktopInput.Foreground?) -> InputSink? {
