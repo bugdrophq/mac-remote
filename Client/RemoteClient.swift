@@ -61,6 +61,7 @@ struct RemoteClient: App {
                 case .connected:
                     if !typing { Text("Mac connected").accessibilityIdentifier("authenticated") }
                     if let video = client.video {
+                        let send = client.inputHandler
                         // Keep the visible keypad in place when the Mac grants control.
                         HStack {
                             Text(client.hasPicture ? "Live · " + (client.target?.rawValue ?? "") : "Waiting for video…")
@@ -83,12 +84,12 @@ struct RemoteClient: App {
                                     .focused($editing)
                                     .accessibilityIdentifier("remoteDraft")
                                 Button("Send") {
-                                    if client.send(.text(draft)) { draft = ""; editing = false; typing = false }
+                                    if send(.text(draft)) { draft = ""; editing = false; typing = false }
                                 }.disabled(!RemoteAction.text(draft).valid(dragging: false))
-                                Button("Delete") { client.send(.delete) }
+                                Button("Delete") { _ = send(.delete) }
                             }
                         }
-                        StreamSurface(video: video, size: client.contentSize, grant: client.grant, send: client.send)
+                        StreamSurface(video: video, size: client.contentSize, grant: client.grant, send: send)
                             .background(.black)
                             .accessibilityElement().accessibilityIdentifier("streamSurface")
                     } else {

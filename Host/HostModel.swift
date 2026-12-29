@@ -34,6 +34,13 @@ final class HostModel: ObservableObject {
     private var delivered = false
     private var resumeEncoder: (() -> Void)?
     private var receiptTimeout: DispatchWorkItem?
+    private var receiptDeadline: ContinuousClock.Instant?
+    private var videoCurrent: Bool { receiptDeadline.map { .now < $0 } ?? true }
+
+    private func videoExpired() {
+        stopSharing()
+        captureError = "The iPhone stopped accepting video. Start sharing again."
+    }
     private var source: VideoSource?
     private var listener: NWListener?
     private var peer: Channel?
@@ -152,6 +159,8 @@ final class HostModel: ObservableObject {
         peer = channel
         channel.onMessage = { [weak self, weak channel] message in
             guard let self, let channel, self.peer === channel else { return }
+            // A busy main queue can delay the timer beyond the deadline.
+            if !self.videoCurrent { self.videoExpired() }
             switch (self.state, message) {
             case (.inviting(var invitation), .request) where invitation.claim():
                 #if DEBUG
@@ -191,7 +200,7 @@ final class HostModel: ObservableObject {
             case (.connected, .input(let packet)):
                 guard let control = self.control, packet.stream == self.streamID, packet.grant == control.id
                 else { return }
-                guard control.receive(packet) else {
+                guard control.receive(packet, videoDeadline: self.receiptDeadline) else {
                     self.disableControl()
                     return
                 }
@@ -206,6 +215,7 @@ final class HostModel: ObservableObject {
                 let resume = self.resumeEncoder
                 self.receiptTimeout?.cancel()
                 self.receiptTimeout = nil
+                self.receiptDeadline = nil
                 self.resumeEncoder = nil
                 resume?()
             default: channel.close()
@@ -281,10 +291,10 @@ final class HostModel: ObservableObject {
             guard self.resumeEncoder == nil else { self.stopSharing(); return }
             self.resumeEncoder = sent
             // Heartbeats prove connectivity, not progress on a changed picture.
+            self.receiptDeadline = .now.advanced(by: .seconds(2))
             let timeout = DispatchWorkItem { [weak self, weak capture] in
                 guard let self, let capture, self.source === capture, self.resumeEncoder != nil else { return }
-                self.stopSharing()
-                self.captureError = "The iPhone stopped accepting video. Start sharing again."
+                self.videoExpired()
             }
             self.receiptTimeout = timeout
             DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: timeout)
@@ -297,7 +307,7 @@ final class HostModel: ObservableObject {
     }
 
     var controlRequest: ControlRequest? {
-        guard state == .connected, trust != nil, peer != nil, displayed, delivered,
+        guard state == .connected, trust != nil, peer != nil, displayed, delivered, videoCurrent,
               let sharing, source?.target == sharing, control == nil else { return nil }
         let foreground = source?.foreground
         guard (sharing == .display) == (foreground != nil) else { return nil }
@@ -351,6 +361,7 @@ final class HostModel: ObservableObject {
         source = nil
         receiptTimeout?.cancel()
         receiptTimeout = nil
+        receiptDeadline = nil
         resumeEncoder = nil
         sharing = nil
         old.stop()

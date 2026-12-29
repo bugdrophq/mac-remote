@@ -209,6 +209,14 @@ final class ClientModel: ObservableObject {
         }
     }
 
+    // UIKit may finish a gesture before SwiftUI observes a replacement grant.
+    var inputHandler: (RemoteAction) -> Bool {
+        { [weak self, grant] action in
+            guard let self, let grant, self.grant == grant else { return false }
+            return self.send(action)
+        }
+    }
+
     @discardableResult
     func send(_ action: RemoteAction) -> Bool {
         guard active, state == .connected, hasPicture, let streamID, let grant, let peer,

@@ -483,6 +483,17 @@ final class DesktopInput: InputSink {
         (0.25...0.75).contains(unit.x) && (0.4...0.6).contains(unit.y)
     }
 
+    static func pointerEvents(at point: CGPoint, dragging: Bool) -> (CGEvent, CGEvent)? {
+        let type: CGEventType = dragging ? .leftMouseDragged : .leftMouseDown
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
+                                  mouseButton: .left),
+              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point,
+                               mouseButton: .left) else { return nil }
+        event.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
+        return (event, up)
+    }
+
     func releaseDrag() {
         titleDrag = nil
         dragging = false
@@ -567,13 +578,7 @@ final class DesktopInput: InputSink {
             }
             switch action {
             case .click, .begin, .move, .drop:
-                let type: CGEventType = dragging ? .leftMouseDragged : .leftMouseDown
-                guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
-                                          mouseButton: .left),
-                      let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point,
-                                       mouseButton: .left) else { return false }
-                event.setIntegerValueField(.mouseEventClickState, value: 1)
-                up.setIntegerValueField(.mouseEventClickState, value: 1)
+                guard let (event, up) = Self.pointerEvents(at: point, dragging: dragging) else { return false }
                 up.flags = []
                 up.setIntegerValueField(.eventSourceUserData, value: marker)
                 guard drag.post(action, event: { post(event, to: pid) },

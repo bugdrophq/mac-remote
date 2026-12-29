@@ -25,10 +25,11 @@ final class ControlSession {
         active && sink.available && (lastDrag?.duration(to: now) ?? .zero) < .seconds(1)
     }
 
-    func receive(_ packet: ControlPacket, now: Date = Date()) -> Bool {
+    func receive(_ packet: ControlPacket, now: Date = Date(), videoDeadline: ContinuousClock.Instant? = nil) -> Bool {
         let age = now.timeIntervalSince(packet.sent)
         guard (-0.5...1.0).contains(age) else { stop(); return false }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(min(0.5, 1 - age)))
+        let actionDeadline = ContinuousClock.now.advanced(by: .seconds(min(0.5, 1 - age)))
+        let deadline = min(actionDeadline, videoDeadline ?? actionDeadline)
         guard eligible(), packet.stream == stream, packet.grant == id, packet.sequence == sequence + 1,
               packet.action.valid(dragging: lastDrag != nil), sink.perform(packet.action, before: deadline) else {
             stop()

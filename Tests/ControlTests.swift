@@ -260,15 +260,28 @@ final class ControlTests: XCTestCase {
         }
     }
 
-    func testDropUsesLiftPointWithoutAnIntermediateMove() {
+    func testExpiredFrameDeadlineBlocksDeliveryBeforeTimerRuns() {
+        let stream = UUID()
+        let sink = RecordingInput()
+        let control = ControlSession(stream: stream, sink: sink)
+        let packet = ControlPacket(stream: stream, grant: control.id, sequence: 1, sent: Date(), action: .click(.zero))
+        XCTAssertFalse(control.receive(packet, videoDeadline: .now.advanced(by: .milliseconds(-1))))
+        XCTAssertTrue(sink.actions.isEmpty)
+        XCTAssertFalse(control.active)
+    }
+
+    func testDropUsesLiftPointWithoutAnIntermediateMove() throws {
         let drag = DragRelease()
-        let end = CGPoint(x: 0.7, y: 0.3)
-        var points: [CGPoint] = []
-        XCTAssertTrue(drag.post(.begin(.zero), event: { points.append(.zero) },
+        let end = CGPoint(x: 700, y: 300)
+        let (down, _) = try XCTUnwrap(DesktopInput.pointerEvents(at: .zero, dragging: false))
+        let (move, up) = try XCTUnwrap(DesktopInput.pointerEvents(at: end, dragging: true))
+        var posted: [CGEvent] = []
+        XCTAssertTrue(drag.post(.begin(.zero), event: { posted.append(down) },
                                 release: { XCTFail("Released at the initial position") }))
-        XCTAssertTrue(drag.post(.drop(end), event: { points.append(end) },
-                                release: { points.append(end) }))
-        XCTAssertEqual(points, [.zero, end, end])
+        XCTAssertTrue(drag.post(.drop(CGPoint(x: 0.7, y: 0.3)), event: { posted.append(move) },
+                                release: { posted.append(up) }))
+        XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
+        XCTAssertEqual(posted.map(\.location), [.zero, end, end])
         XCTAssertFalse(drag.finish())
         XCTAssertFalse(drag.post(.drop(end), event: { XCTFail() }, release: { XCTFail() }))
     }

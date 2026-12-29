@@ -405,6 +405,7 @@ final class SessionTests: XCTestCase {
         // idle. No packet or drag timeout can trigger revocation in this case.
         host.enableControl(for: try XCTUnwrap(host.controlRequest))
         try await until { client.grant != nil }
+        let delayed = client.inputHandler
         let first = try XCTUnwrap(client.grant)
         source.sink.available = false
         try await until { !host.controlEnabled && client.grant == nil }
@@ -417,6 +418,8 @@ final class SessionTests: XCTestCase {
         host.enableControl(for: try XCTUnwrap(host.controlRequest))
         try await until { client.grant != nil }
         XCTAssertNotEqual(client.grant, first)
+        XCTAssertFalse(delayed(.click(.zero)))
+        XCTAssertFalse(delayed(.text("stale")))
         XCTAssertTrue(client.send(.begin(.zero)))
         try await until { source.sink.actions == [.begin(.zero)] }
         source.sink.available = false
