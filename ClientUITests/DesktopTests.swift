@@ -52,6 +52,16 @@ final class DesktopTests: XCTestCase {
         let detail = app.staticTexts["controlReport"]
         let report = app.buttons["Control report"]
         let reading = operation == "archive" || operation == "inspect"
+        if operation == "archive", env["DESK_SCROLL"] == "1" {
+            // Rehearse returning to an open report partway through reading it.
+            let scroll = app.scrollViews.containing(.staticText, identifier: "controlReport").firstMatch
+            XCTAssertTrue(detail.exists && scroll.isHittable)
+            let before = detail.frame.minY
+            scroll.swipeUp()
+            checkForeground()
+            XCTAssertLessThan(detail.frame.minY, before - 5)
+            print("Report scrolled before retrieval.")
+        }
         if !detail.exists {
             checkIdle(allowInterruptedReport: reading)
             if !report.exists {
