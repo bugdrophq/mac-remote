@@ -542,7 +542,7 @@ final class HostModel: ObservableObject {
         decision = UUID()
         let frame = inputVersion == .strict ? nil : source?.selectedFrame
         guard !desktop || frame != nil else { return }
-        (sink as? DesktopInput)?.allowsResize = desktop
+        (sink as? DesktopInput)?.entireDesktop = desktop
         let editKeys = desktop && peerEditKeys && sink.inputMode == .full
         let session = ControlSession(stream: streamID, sink: sink, selectedFrame: frame, desktopEditing: editKeys)
         #if DEBUG

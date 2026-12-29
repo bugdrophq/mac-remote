@@ -143,6 +143,37 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(DesktopInput.sameField(field, AXUIElementCreateApplication(12346)))
     }
 
+    func testNamedWindowGrantCannotWriteASelection() {
+        XCTAssertFalse(DesktopInput.permitsTextDrag(entireDesktop: false, role: kAXTextAreaRole))
+        XCTAssertFalse(DesktopInput.permitsTextDrag(entireDesktop: true, role: kAXTextFieldRole))
+        XCTAssertFalse(DesktopInput.permitsTextDrag(entireDesktop: true, role: nil))
+        XCTAssertTrue(DesktopInput.permitsTextDrag(entireDesktop: true, role: kAXTextAreaRole))
+    }
+
+    func testTextDragSelectsOnlyInteriorSpanInEitherDirection() throws {
+        func hit(_ index: Int, _ offset: CGFloat, length: Int = 1, count: Int = 19,
+                 selected: NSRange = NSRange(location: 0, length: 0)) -> TextBoundary? {
+            TextBoundary(point: CGPoint(x: 240 + offset, y: 118), glyph: NSRange(location: index, length: length),
+                         bounds: CGRect(x: 240, y: 100, width: 20, height: 36), count: count, selected: selected)
+        }
+        let start = try XCTUnwrap(hit(4, 2)), end = try XCTUnwrap(hit(13, 18))
+        let expected = NSRange(location: 4, length: 10)
+        XCTAssertEqual(start.selection(to: end, rechecked: start), expected)
+        XCTAssertEqual(end.selection(to: start, rechecked: end), expected)
+        XCTAssertEqual(hit(2, 19, length: 2)?.index, 4)
+        XCTAssertNil(hit(1, 22))
+        XCTAssertNil(hit(19, 5))
+        XCTAssertNil(hit(1, 9, length: Int.max))
+        XCTAssertNil(hit(1, 9, length: 0))
+        XCTAssertNil(hit(0, 2, count: 0))
+        XCTAssertNil(hit(4, 2, selected: NSRange(location: Int.max, length: 1)))
+        XCTAssertFalse(try XCTUnwrap(hit(4, 2, selected: expected)).canStart)
+        XCTAssertNil(start.selection(to: end, rechecked: hit(5, 2)))
+        XCTAssertNil(start.selection(to: end, rechecked: nil))
+        XCTAssertNil(start.selection(to: try XCTUnwrap(hit(13, 18, selected: expected)), rechecked: start))
+        XCTAssertNil(start.selection(to: try XCTUnwrap(hit(13, 18, count: 20)), rechecked: start))
+    }
+
     func testClickCarriesWindowRelativePositionAndCount() throws {
         let frame = CGRect(x: 213, y: 77, width: 610, height: 860)
         let point = CGPoint(x: 332, y: 292)
@@ -790,16 +821,26 @@ final class ControlTests: XCTestCase {
 
     func testDropUsesLiftPointWithoutAnIntermediateMove() throws {
         let drag = DragRelease()
-        let end = CGPoint(x: 700, y: 300)
-        let (down, _) = try XCTUnwrap(DesktopInput.pointerEvents(at: .zero, dragging: false))
-        let (move, up) = try XCTUnwrap(DesktopInput.pointerEvents(at: end, dragging: true))
+        let frame = CGRect(x: 242, y: 106, width: 610, height: 860)
+        let start = CGPoint(x: 345, y: 227), end = CGPoint(x: 700, y: 300)
+        let (down, initialUp) = try XCTUnwrap(DesktopInput.pointerEvents(window: 12345, frame: frame,
+                                                                        at: start, dragging: false))
+        let (move, up) = try XCTUnwrap(DesktopInput.pointerEvents(window: 12345, frame: frame,
+                                                                 at: end, dragging: true))
+        XCTAssertNil(DesktopInput.pointerEvents(window: 0, frame: frame, at: start, dragging: false))
+        XCTAssertNil(DesktopInput.pointerEvents(window: 12345, frame: frame, at: .zero, dragging: true))
         var posted: [CGEvent] = []
         XCTAssertTrue(drag.post(.begin(.zero), event: { posted.append(down) },
                                 release: { XCTFail("Released at the initial position") }))
         XCTAssertTrue(drag.post(.drop(CGPoint(x: 0.7, y: 0.3)), event: { posted.append(move) },
                                 release: { posted.append(up) }))
         XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
-        XCTAssertEqual(posted.map(\.location), [.zero, end, end])
+        for event in posted + [initialUp] {
+            let native = try XCTUnwrap(NSEvent(cgEvent: event))
+            XCTAssertEqual(native.windowNumber, 12345)
+            let first = event === down || event === initialUp
+            XCTAssertEqual(native.locationInWindow, first ? CGPoint(x: 103, y: 739) : CGPoint(x: 458, y: 666))
+        }
         XCTAssertFalse(drag.finish())
         XCTAssertFalse(drag.post(.drop(end), event: { XCTFail() }, release: { XCTFail() }))
     }

@@ -319,8 +319,9 @@ final class DesktopInput: InputSink {
     private let originalBounds: CGRect
     private var bounds: CGRect { document?.bounds ?? originalBounds }
     private var windowDrag: WindowDrag?
+    private var textDrag: (field: AXUIElement, anchor: TextBoundary)?
     private var committedWindowChange = false
-    var allowsResize = false
+    var entireDesktop = false
     private let drag = DragRelease()
     private var dragging = false
     private let marker = Int64.random(in: 1...Int64.max)
@@ -975,19 +976,18 @@ final class DesktopInput: InputSink {
         (0.25...0.75).contains(unit.x) && (0.4...0.6).contains(unit.y)
     }
 
-    static func pointerEvents(at point: CGPoint, dragging: Bool) -> (CGEvent, CGEvent)? {
-        let type: CGEventType = dragging ? .leftMouseDragged : .leftMouseDown
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
-                                  mouseButton: .left),
-              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point,
-                               mouseButton: .left) else { return nil }
-        event.setIntegerValueField(.mouseEventClickState, value: 1)
-        up.setIntegerValueField(.mouseEventClickState, value: 1)
+    static func pointerEvents(window: CGWindowID, frame: CGRect, at point: CGPoint,
+                              dragging: Bool) -> (CGEvent, CGEvent)? {
+        guard let event = clickEvent(dragging ? .leftMouseDragged : .leftMouseDown,
+                                     window: window, frame: frame, point: point, count: 1),
+              let up = clickEvent(.leftMouseUp, window: window, frame: frame, point: point, count: 1)
+        else { return nil }
         return (event, up)
     }
 
     func releaseDrag() {
         windowDrag = nil
+        textDrag = nil
         dragging = false
         #if DEBUG
         releasedMouseOnStop = drag.finish()
@@ -1003,7 +1003,7 @@ final class DesktopInput: InputSink {
     private func acceptsAnchor(_ move: WindowDrag) -> Bool {
         guard let hit = target(at: move.anchor, title: true) else { return false }
         if !move.resizing { return CFEqual(hit, front) || refuse(.dragAnchor) }
-        guard allowsResize, foreground != nil else { return false }
+        guard entireDesktop, foreground != nil else { return false }
         // A resize writes the pinned window's size, never clicks the view
         // beneath the touch. target() checked window, local and global hit.
         return true
@@ -1042,7 +1042,7 @@ final class DesktopInput: InputSink {
             let workArea = CGRect(x: visible.minX, y: screen.frame.maxY - visible.maxY,
                                   width: visible.width, height: visible.height)
             let candidate = WindowDrag(frame: frame, unit: unit, workArea: workArea,
-                                       allowsResize: allowsResize && foreground != nil)
+                                       allowsResize: entireDesktop && foreground != nil)
             switch action {
             case .begin where WindowDrag.corner(unit, in: frame) && candidate == nil:
                 return refuse(.unsupported)
@@ -1139,7 +1139,29 @@ final class DesktopInput: InputSink {
             case .modifiedClick(_, let mode):
                 return click(mode, at: point, hit: hit, before: deadline)
             case .begin, .move, .drop:
-                guard let (event, up) = Self.pointerEvents(at: point, dragging: dragging) else { return false }
+                // Process-directed drags can move the caret without extending
+                // a selection. Stage a range only for a real character hit
+                // in the focused desktop editor. No button is held.
+                if action.startsDrag, foreground != nil, document == nil,
+                   Self.permitsTextDrag(entireDesktop: entireDesktop,
+                                        role: Self.attribute(hit, kAXRoleAttribute as CFString) as? String),
+                   focusedEditor(hit), let anchor = Self.boundary(hit, at: point), anchor.canStart {
+                    guard available, ContinuousClock.now < deadline else { return false }
+                    textDrag = (hit, anchor)
+                    dragging = true
+                    return true
+                }
+                if let pending = textDrag {
+                    guard entireDesktop, CFEqual(hit, pending.field), focusedEditor(hit) else { return refuse(.editorChanged) }
+                    guard case .drop = action else { return true }
+                    defer { releaseDrag() }
+                    return select(in: hit, from: pending.anchor, to: point, before: deadline)
+                }
+                guard let number = foreground?.window ?? window,
+                      let (event, up) = Self.pointerEvents(window: number, frame: foreground?.frame ?? bounds,
+                                                          at: point, dragging: dragging),
+                      let current = target(at: point), CFEqual(current, hit),
+                      available, ContinuousClock.now < deadline else { return false }
                 up.flags = []
                 up.setIntegerValueField(.eventSourceUserData, value: marker)
                 guard drag.post(action, event: { post(event, to: pid) },
@@ -1179,6 +1201,60 @@ final class DesktopInput: InputSink {
         post(down, to: pid, flags: flags)
         post(up, to: pid, flags: flags)
         return true
+    }
+
+    static func permitsTextDrag(entireDesktop: Bool, role: String?) -> Bool {
+        entireDesktop && role == kAXTextAreaRole
+    }
+
+    private func focusedEditor(_ hit: AXUIElement) -> Bool {
+        var writable = DarwinBoolean(false)
+        let field = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString)
+        return Self.sameField(hit, field) && target(at: nil, field: field) != nil &&
+            AXUIElementIsAttributeSettable(hit, kAXSelectedTextRangeAttribute as CFString, &writable) == .success &&
+            writable.boolValue
+    }
+
+    private static func range(_ value: CFTypeRef?) -> NSRange? {
+        var span = CFRange()
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID(),
+              AXValueGetValue(value as! AXValue, .cfRange, &span) else { return nil }
+        return NSRange(location: span.location, length: span.length)
+    }
+
+    // Only numeric metadata crosses this boundary. Never request the
+    // document string, selected text or clipboard contents.
+    private static func boundary(_ field: AXUIElement, at point: CGPoint) -> TextBoundary? {
+        var position = point, box = CGRect.zero
+        var rangeValue: CFTypeRef?, boundsValue: CFTypeRef?
+        guard let count = attribute(field, kAXNumberOfCharactersAttribute as CFString) as? Int, count > 0,
+              let selected = range(attribute(field, kAXSelectedTextRangeAttribute as CFString)),
+              let parameter = AXValueCreate(.cgPoint, &position),
+              AXUIElementCopyParameterizedAttributeValue(field, kAXRangeForPositionParameterizedAttribute as CFString,
+                                                          parameter, &rangeValue) == .success,
+              let rangeValue, let glyph = range(rangeValue),
+              AXUIElementCopyParameterizedAttributeValue(field, kAXBoundsForRangeParameterizedAttribute as CFString,
+                                                          rangeValue, &boundsValue) == .success,
+              let boundsValue, CFGetTypeID(boundsValue) == AXValueGetTypeID(),
+              AXValueGetValue(boundsValue as! AXValue, .cgRect, &box) else { return nil }
+        return TextBoundary(point: point, glyph: glyph, bounds: box, count: count, selected: selected)
+    }
+
+    private func select(in field: AXUIElement, from start: TextBoundary, to point: CGPoint,
+                        before deadline: ContinuousClock.Instant) -> Bool {
+        guard Self.sameField(field, target(at: start.point)),
+              let end = Self.boundary(field, at: point),
+              let span = start.selection(to: end, rechecked: Self.boundary(field, at: start.point))
+        else { return refuse(.dragDestination) }
+        var selection = CFRange(location: span.location, length: span.length)
+        let key = kAXSelectedTextRangeAttribute as CFString
+        guard let value = AXValueCreate(.cfRange, &selection),
+              Self.sameField(field, target(at: point)), available, focusedEditor(field),
+              Self.range(Self.attribute(field, key)) == start.selected,
+              ContinuousClock.now < deadline else { return false }
+        delivery = .selection
+        return AXUIElementSetAttributeValue(field, key, value) == .success &&
+            Self.range(Self.attribute(field, key)) == span
     }
 
     // A process-directed mouse event needs the actual window number and
@@ -1469,6 +1545,36 @@ final class DesktopInput: InputSink {
         case .key(.down): return (CGKeyCode(kVK_DownArrow), [])
         default: return nil
         }
+    }
+}
+
+struct TextBoundary: Equatable {
+    let point: CGPoint
+    let selected: NSRange
+    private let count: Int
+    private let glyph: NSRange
+    private let bounds: CGRect
+
+    init?(point: CGPoint, glyph: NSRange, bounds: CGRect, count: Int, selected: NSRange) {
+        func valid(_ range: NSRange) -> Bool {
+            range.location >= 0 && range.location <= count && range.length >= 0 &&
+                range.length <= count - range.location
+        }
+        guard count > 0, valid(selected), valid(glyph), glyph.length > 0,
+              !bounds.isEmpty, !bounds.isInfinite, bounds.contains(point) else { return nil }
+        self.point = point
+        self.selected = selected
+        self.count = count
+        self.glyph = glyph
+        self.bounds = bounds
+    }
+
+    var canStart: Bool { NSIntersectionRange(selected, glyph).length == 0 }
+    var index: Int { point.x < bounds.midX ? glyph.location : NSMaxRange(glyph) }
+
+    func selection(to end: Self, rechecked: Self?) -> NSRange? {
+        guard canStart, rechecked == self, count == end.count, selected == end.selected else { return nil }
+        return NSRange(location: min(index, end.index), length: abs(index - end.index))
     }
 }
 
