@@ -17,8 +17,18 @@ struct RemoteClient: App {
     @FocusState private var editing: Bool
     @State private var draft = ""
     @State private var typing = false
+    @State private var fitRequest = 0
     @State private var camera = "Starting camera…"
     @Environment(\.scenePhase) private var scenePhase
+
+    private func keys(_ list: [EditorKey], grant: UUID) -> some View {
+        ForEach(list, id: \.self) { key in
+            Button(key.rawValue) {
+                guard client.grant == grant else { return }
+                client.send(.key(key))
+            }
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -71,6 +81,11 @@ struct RemoteClient: App {
                                     #if DEBUG
                                     .accessibilityValue("Acknowledged \(client.applied)")
                                     #endif
+                                if let alternate = client.alternate {
+                                    Button("Switch to " + alternate) { [grant = client.grant] in
+                                        if grant == client.grant { client.switchApp() }
+                                    }
+                                }
                                 if client.target == .display || client.target == .textEdit {
                                     Button(typing ? "Hide Keyboard" : "Keyboard") { typing.toggle() }
                                 }
@@ -89,13 +104,36 @@ struct RemoteClient: App {
                                 Button("Delete") { _ = send(.delete) }
                             }
                         }
-                        StreamSurface(video: video, size: client.contentSize, grant: client.grant, send: send)
+                        StreamSurface(video: video, size: client.contentSize, grant: client.grant,
+                                      resetClick: client.resetClick, fitRequest: fitRequest, send: send,
+                                      sendScroll: client.sendScroll)
                             .background(.black)
                             .accessibilityElement().accessibilityIdentifier("streamSurface")
+                    } else if client.switching {
+                        Text("Switching windows…")
                     } else {
                         Text("Sharing is off").accessibilityIdentifier("viewOff")
                     }
-                    Button("Disconnect", action: client.restore)
+                    HStack {
+                        if client.hasPicture {
+                            Button("Fit") { client.resetClick(); fitRequest += 1 }
+                        }
+                        if let grant = client.grant, client.target == .display || client.target == .textEdit {
+                            Menu(client.nextClick.rawValue) {
+                                ForEach(ClickMode.allCases, id: \.self) { mode in
+                                    Button(mode.rawValue) { client.selectClick(mode, for: grant) }
+                                }
+                            }
+                            .accessibilityHint("Applies to the next tap. Right-click ends control.")
+                            Menu("Keys") {
+                                keys([.selectAll, .undo, .enter, .tab, .escape], grant: grant)
+                                Menu("Arrows") {
+                                    keys([.left, .right, .up, .down], grant: grant)
+                                }
+                            }
+                        }
+                        Button("Disconnect", action: client.restore)
+                    }
                 case .error(let message):
                     Text(message)
                     Button("Back", action: client.restore)

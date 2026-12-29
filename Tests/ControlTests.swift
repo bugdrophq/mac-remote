@@ -1,7 +1,10 @@
+import AppKit
 import XCTest
 @testable import RemotePair
 
 final class RecordingInput: InputSink {
+    var interrupted = false
+    var movedWindow: DesktopInput.Foreground?
     var available = true
     var actions: [RemoteAction] = []
     var releases = 0
@@ -15,6 +18,55 @@ final class RecordingInput: InputSink {
 }
 
 final class ControlTests: XCTestCase {
+    func testClickCarriesWindowRelativePositionAndCount() throws {
+        let frame = CGRect(x: 213, y: 77, width: 610, height: 860)
+        let point = CGPoint(x: 332, y: 292)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp] {
+            let cg = try XCTUnwrap(DesktopInput.clickEvent(type, window: 12345, frame: frame, point: point, count: 2))
+            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+            XCTAssertEqual(event.type, type)
+            XCTAssertEqual(event.windowNumber, 12345)
+            XCTAssertEqual(event.locationInWindow, CGPoint(x: 119, y: 645))
+            XCTAssertEqual(event.clickCount, 2)
+        }
+        XCTAssertNil(DesktopInput.clickEvent(.leftMouseDown, window: 0, frame: frame, point: point, count: 1))
+        XCTAssertNil(DesktopInput.clickEvent(.leftMouseDown, window: 12, frame: frame, point: .zero, count: 1))
+    }
+
+    func testEditorKeysAreBoundedAndNeverLeaveACommandModifier() throws {
+        var codes = Set<UInt16>()
+        for key in EditorKey.allCases {
+            let action = RemoteAction.key(key)
+            XCTAssertFalse(action.valid(dragging: true))
+            XCTAssertTrue(action.valid(dragging: false))
+            XCTAssertEqual(try JSONDecoder().decode(RemoteAction.self, from: JSONEncoder().encode(action)), action)
+            let (code, flags) = try XCTUnwrap(DesktopInput.keystroke(action))
+            XCTAssertTrue(codes.insert(code).inserted)
+            XCTAssertEqual(flags, key == .selectAll || key == .undo ? .maskCommand : [])
+            XCTAssertTrue(try XCTUnwrap(DesktopInput.keystroke(.text("a"))).1.isEmpty)
+            XCTAssertTrue(try XCTUnwrap(DesktopInput.keystroke(.delete)).1.isEmpty)
+        }
+        XCTAssertNil(DesktopInput.keystroke(.begin(.zero)))
+        XCTAssertNil(EditorKey(rawValue: "Quit"))
+        XCTAssertTrue(DesktopInput.matchesCommand(.key(.selectAll), character: "a"))
+        XCTAssertTrue(DesktopInput.matchesCommand(.key(.undo), character: "z"))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.selectAll), character: "q"))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: "y"))
+        XCTAssertFalse(DesktopInput.matchesCommand(.key(.undo), character: nil))
+        XCTAssertFalse(DesktopInput.matchesCommand(.text("a"), character: "a"))
+    }
+
+    func testClickModesNeverPermitInvalidCoordinatesOrInterruptDrags() {
+        for mode in ClickMode.allCases {
+            XCTAssertEqual(mode.count, mode == .double ? 2 : 1)
+            let click = mode == .single ? RemoteAction.click(.zero) : .modifiedClick(.zero, mode)
+            XCTAssertEqual(click.clickMode, mode)
+            XCTAssertTrue(click.valid(dragging: false))
+            XCTAssertFalse(click.valid(dragging: true))
+            XCTAssertFalse(RemoteAction.modifiedClick(CGPoint(x: 1, y: 0), mode).valid(dragging: false))
+        }
+    }
+
     func testWindowRequiresReadableChildrenAndNoSheet() {
         XCTAssertTrue(DesktopInput.permitsWindowChild(role: "AXButton"))
         XCTAssertFalse(DesktopInput.permitsWindowChild(role: "AXSheet"))
@@ -23,6 +75,11 @@ final class ControlTests: XCTestCase {
     }
 
     func testWindowDragAnchorsAndRejectsChangedGeometry() throws {
+        let local = WindowDrag.local(CGPoint(x: 0.4, y: 0.1),
+                                     in: CGRect(x: 360, y: 92, width: 640, height: 860),
+                                     display: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        XCTAssertEqual(local.x, 0.6375, accuracy: 0.001)
+        XCTAssertEqual(local.y, 16.0 / 860, accuracy: 0.001)
         let area = CGRect(x: 0, y: 30, width: 1400, height: 900)
         let frame = CGRect(x: 10, y: 60, width: 600, height: 800)
         let start = CGPoint(x: 0.60, y: 0.02)
@@ -36,6 +93,60 @@ final class ControlTests: XCTestCase {
         XCTAssertNil(move.destination(CGPoint(x: 0.60, y: 0.15), workArea: area))
         XCTAssertNil(WindowDrag(frame: frame, unit: CGPoint(x: 0.05, y: 0.02), workArea: area))
         XCTAssertNil(WindowDrag(frame: frame, unit: CGPoint(x: 0.60, y: 0.1), workArea: area))
+    }
+
+    func testShortSwipeCommitsOnceAtLift() {
+        let size = CGSize(width: 300, height: 300)
+        let view = Viewport(bounds: size, content: size)
+        var sent = [Int]()
+        var rest: CGFloat = 0
+        for phase in [Viewport.ScrollPhase.moving, .moving, .moving, .lifted] {
+            rest = view.scrollRemainder(at: CGPoint(x: 20, y: 60), distance: rest - 20, phase: phase) {
+                _, delta, final in
+                XCTAssertTrue(final)
+                sent.append(delta)
+                return true
+            }
+        }
+        XCTAssertEqual(sent, [-80])
+        XCTAssertEqual(rest, 0)
+    }
+
+    func testScrollTimeLimitsRemainBounded() {
+        let stream = UUID(), now = Date(timeIntervalSince1970: 10)
+        for age in [-0.501, -0.5, 0, 0.999, 1.001] {
+            let sink = RecordingInput()
+            let gate = ControlSession(stream: stream, sink: sink)
+            let packet = ControlPacket(stream: stream, grant: gate.id, sequence: 1,
+                                       sent: now.addingTimeInterval(-age), action: .scroll(.zero, 80))
+            let allowed = (-0.5...1).contains(age)
+            XCTAssertEqual(gate.receive(packet, now: now), allowed)
+            XCTAssertEqual(sink.actions.count, allowed ? 1 : 0)
+            XCTAssertEqual(gate.active, allowed)
+        }
+    }
+
+    func testScrollCannotSurviveCancellationOrExitThePicture() {
+        let view = Viewport(bounds: CGSize(width: 200, height: 100), content: CGSize(width: 100, height: 100))
+        let middle = CGPoint(x: 100, y: 50)
+        for (point, phase) in [(middle, Viewport.ScrollPhase.cancelled), (CGPoint.zero, .lifted)] {
+            XCTAssertEqual(view.scrollRemainder(at: point, distance: 80, phase: phase) { _, _, _ in
+                XCTFail("Invalid gesture sent input")
+                return true
+            }, 0)
+        }
+        var sent: [Int] = []
+        for phase in [Viewport.ScrollPhase.moving, .lifted] {
+            let rest = view.scrollRemainder(at: middle, distance: 600, phase: phase) { point, delta, final in
+                XCTAssertEqual(point, CGPoint(x: 0.5, y: 0.5))
+                XCTAssertEqual(final, phase == .lifted)
+                sent.append(delta)
+                return true
+            }
+            XCTAssertEqual(rest, phase == .lifted ? 0 : 120)
+        }
+        XCTAssertEqual(sent, [480, 480])
+        XCTAssertEqual(view.scrollRemainder(at: middle, distance: 80, phase: .lifted) { _, _, _ in false }, 0)
     }
 
     func testAnimatedTitleMoveMustStayOnCourse() {
@@ -66,6 +177,37 @@ final class ControlTests: XCTestCase {
             XCTAssertFalse(send(.drop(.zero), stop ? 3 : 4))
             XCTAssertEqual(sink.releases, 1)
             XCTAssertFalse(sink.actions.contains(.drop(.zero)))
+        }
+    }
+
+    func testTrialViewportRefusesUnknownGeometryAndMovement() throws {
+        typealias Trial = DesktopInput.ReadingTrial
+        let window = CGRect(x: 20, y: 40, width: 900, height: 700)
+        var origin = CGPoint(x: 20, y: 100)
+        var size = CGSize(width: 800, height: 580)
+        let position = try XCTUnwrap(AXValueCreate(.cgPoint, &origin))
+        let dimensions = try XCTUnwrap(AXValueCreate(.cgSize, &size))
+        let frame = try Trial.viewport(from: [position, dimensions], in: window, expected: nil)
+        XCTAssertEqual(frame, CGRect(x: 26, y: 106, width: 788, height: 568))
+        func refuse(_ values: [AnyObject], _ reason: Trial.FrameError) {
+            XCTAssertThrowsError(try Trial.viewport(from: values, in: window, expected: frame)) {
+                XCTAssertEqual($0 as? Trial.FrameError, reason)
+            }
+        }
+        refuse([position], .unavailable)
+        refuse([dimensions, position], .unavailable)
+        refuse([position, NSNull()], .unavailable)
+        origin.x += 1
+        refuse([try XCTUnwrap(AXValueCreate(.cgPoint, &origin)), dimensions], .changed)
+        origin = CGPoint(x: 20, y: 101)
+        refuse([try XCTUnwrap(AXValueCreate(.cgPoint, &origin)), dimensions], .changed)
+        origin.y = 79
+        refuse([try XCTUnwrap(AXValueCreate(.cgPoint, &origin)), dimensions], .toolbar)
+        for (width, reason): (CGFloat, Trial.FrameError) in [
+            (-400, .tooSmall), (0, .tooSmall), (901, .outside), (.infinity, .nonfinite), (.nan, .nonfinite)
+        ] {
+            size.width = width
+            refuse([position, try XCTUnwrap(AXValueCreate(.cgSize, &size))], reason)
         }
     }
 

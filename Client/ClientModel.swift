@@ -15,6 +15,9 @@ final class ClientModel: ObservableObject {
     @Published private(set) var target: CaptureTarget?
     @Published private(set) var contentSize: CGSize = .zero
     @Published private(set) var grant: UUID?
+    @Published private(set) var alternate: String?
+    @Published private(set) var switching = false
+    @Published private(set) var nextClick = ClickMode.single
     private var sent: UInt64 = 0
     #if DEBUG
     @Published private(set) var applied: UInt64 = 0
@@ -138,13 +141,16 @@ final class ClientModel: ObservableObject {
                 self.lastResponse = .now
             case (.connected, .viewing(let target, let id)) where self.video == nil:
                 guard self.active, only == nil || target == only else { channel.close(); return }
+                self.switching = false
                 self.target = target
                 self.streamID = id
                 let video = AVSampleBufferDisplayLayer()
                 video.videoGravity = .resizeAspect
                 self.video = video
-            case (.connected, .control(let id, let grant)) where id == self.streamID:
+            case (.connected, .control(let id, let grant, let alternate)) where id == self.streamID:
                 guard self.active else { self.restore(); return }
+                self.alternate = grant == nil ? nil : alternate
+                self.resetClick()
                 self.grant = grant
                 self.sent = 0
                 self.applied = 0
@@ -153,6 +159,9 @@ final class ClientModel: ObservableObject {
                 guard id == self.grant else { return }
                 guard count == self.applied + 1, count <= self.sent else { channel.close(); return }
                 self.applied = count
+            case (.connected, .switching):
+                self.clearVideo()
+                self.switching = true
             case (.connected, .stopped):
                 self.clearVideo()
             case (_, .denied) where invitation != nil && self.state != .connected:
@@ -195,18 +204,38 @@ final class ClientModel: ObservableObject {
                 guard renderer.status != .failed, !renderer.requiresFlushToResumeDecoding,
                       (self.waitingSince?.duration(to: .now) ?? .zero) < .seconds(5)
                 else { channel.close(); return }
-                let wasLive = self.hasPicture
+                let ready: Bool
                 if #available(iOS 17.4, macOS 14.4, *) {
-                    self.hasPicture = video.isReadyForDisplay
+                    ready = video.isReadyForDisplay
                 } else {
-                    self.hasPicture = renderer.status == .rendering
+                    ready = renderer.status == .rendering
                 }
-                if !wasLive, self.hasPicture, let id = self.streamID { channel.send(.displayed(id)) }
-                if wasLive && !self.hasPicture { channel.close(); return }
+                // Don't invalidate an open input menu on an unchanged heartbeat.
+                if ready != self.hasPicture {
+                    self.hasPicture = ready
+                    guard ready else { channel.close(); return }
+                    if let id = self.streamID { channel.send(.displayed(id)) }
+                }
             }
             if self.lastResponse.duration(to: .now) > .seconds(5) { channel.close() }
             else { channel.send(.ping) }
         }
+    }
+
+    func selectClick(_ mode: ClickMode, for expected: UUID) {
+        guard grant == expected, !dragging, target == .textEdit || target == .display else { return }
+        nextClick = mode
+    }
+
+    func resetClick() {
+        if nextClick != .single { nextClick = .single }
+    }
+
+    func sendScroll(_ point: CGPoint, _ distance: Int, _ final: Bool, _ expectedGrant: UUID) -> Bool {
+        // Let the recognizer retain unsent movement until an acknowledgment
+        // or lift. Never queue a callback that could outlive the gesture.
+        guard grant == expectedGrant, final || sent == applied else { return false }
+        return send(.scroll(point, distance))
     }
 
     // UIKit may finish a gesture before SwiftUI observes a replacement grant.
@@ -227,17 +256,33 @@ final class ClientModel: ObservableObject {
             default: peer.close(); return false
             }
         }
+        let outgoing: RemoteAction
+        if case .click(let point) = action, nextClick != .single { outgoing = .modifiedClick(point, nextClick) }
+        else { outgoing = action }
+        resetClick()
         sent += 1
         switch action {
         case .begin: dragging = true
         case .end, .drop: dragging = false
         default: break
         }
-        peer.send(.input(ControlPacket(stream: streamID, grant: grant, sequence: sent, sent: Date(), action: action)))
+        peer.send(.input(ControlPacket(stream: streamID, grant: grant, sequence: sent, sent: Date(), action: outgoing)))
         return true
     }
 
+    func switchApp() {
+        guard active, state == .connected, hasPicture, target == .display, alternate != nil,
+              let streamID, let grant, let peer else { return }
+        resetClick()
+        self.grant = nil
+        alternate = nil
+        peer.send(.switchApp(stream: streamID, grant: grant, sent: Date()))
+    }
+
     private func clearVideo() {
+        resetClick()
+        alternate = nil
+        switching = false
         contentSize = .zero
         grant = nil
         dragging = false

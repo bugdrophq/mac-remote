@@ -22,9 +22,11 @@ enum Message: Codable, Equatable {
     case revoked
     case viewing(CaptureTarget, UUID)
     case acceptedFrame(UUID)
+    case switching
     case stopped
     case displayed(UUID)
-    case control(UUID, UUID?)
+    case control(UUID, UUID?, alternate: String? = nil)
+    case switchApp(stream: UUID, grant: UUID, sent: Date)
     case input(ControlPacket)
     case applied(UUID, UInt64)
 }

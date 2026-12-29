@@ -11,25 +11,46 @@ extension DesktopInput {
         private let ax: AXUIElement
         private let front: AXUIElement
         private let web: AXUIElement
+        private let scrollArea: AXUIElement
         private let window: CGWindowID
         private let bounds: CGRect
         private let page: URL
         let viewport: CGRect
         private let renderer = CIContext()
 
-        private static func articleFrame(_ area: AXUIElement, in window: CGRect) -> CGRect? {
+        private static func articleFrame(_ scroll: AXUIElement, in window: CGRect,
+                                         expected: CGRect? = nil) throws -> CGRect {
+            var values: CFArray?
+            let keys = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
+            guard AXUIElementCopyMultipleAttributeValues(scroll, keys, [], &values) == .success,
+                  let values = values as? [AnyObject] else { throw FrameError.unavailable }
+            return try viewport(from: values, in: window, expected: expected)
+        }
+
+        enum FrameError: String, Error {
+            case unavailable = "Cannot read the article position and size."
+            case nonfinite = "Invalid article coordinates."
+            case tooSmall = "Article area too small."
+            case outside = "Article extends beyond its window."
+            case toolbar = "Article overlaps browser controls."
+            case changed = "Page layout changed."
+        }
+
+        static func viewport(from values: [AnyObject], in window: CGRect, expected: CGRect?) throws -> CGRect {
             var origin = CGPoint.zero
             var size = CGSize.zero
-            guard let scroll = ancestor(area, role: kAXScrollAreaRole),
-                  let position = attribute(scroll, kAXPositionAttribute as CFString),
-                  let dimensions = attribute(scroll, kAXSizeAttribute as CFString),
-                  CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(dimensions) == AXValueGetTypeID(),
-                  AXValueGetValue(position as! AXValue, .cgPoint, &origin),
-                  AXValueGetValue(dimensions as! AXValue, .cgSize, &size) else { return nil }
+            guard values.count == 2, values.allSatisfy({ CFGetTypeID($0) == AXValueGetTypeID() }),
+                  AXValueGetValue(values[0] as! AXValue, .cgPoint, &origin),
+                  AXValueGetValue(values[1] as! AXValue, .cgSize, &size) else { throw FrameError.unavailable }
             let rect = CGRect(origin: origin, size: size)
-            guard window.contains(rect), rect.minY >= window.minY + 40,
-                  rect.width >= 300, rect.height >= 200 else { return nil }
-            return rect.insetBy(dx: 6, dy: 6)
+            guard origin.x.isFinite, origin.y.isFinite, size.width.isFinite, size.height.isFinite
+            else { throw FrameError.nonfinite }
+            guard size.width >= 300, size.height >= 200 else { throw FrameError.tooSmall }
+            guard window.contains(rect) else { throw FrameError.outside }
+            guard rect.minY >= window.minY + 40 else { throw FrameError.toolbar }
+            let frame = rect.insetBy(dx: 6, dy: 6)
+            if let expected, frame != expected { throw FrameError.changed }
+            return frame
         }
 
         static func validFrame(bounds: CGRect, pixels: CGSize, screen: CGRect, content: CGRect,
@@ -103,7 +124,9 @@ extension DesktopInput {
             ax = AXUIElementCreateApplication(owner)
             AXUIElementSetMessagingTimeout(ax, 0.1)
             guard let focused = DesktopInput.focused(ax), let area = Self.area(ax, bounds: bounds) else { return nil }
-            guard let rect = Self.articleFrame(area, in: bounds) else { return nil }
+            guard let scroll = Self.ancestor(area, role: kAXScrollAreaRole),
+                  let rect = try? Self.articleFrame(scroll, in: bounds) else { return nil }
+            scrollArea = scroll
             viewport = rect
             front = focused
             web = area
@@ -159,7 +182,26 @@ extension DesktopInput {
             return visit(root, depth: 0) && groups == 1 && areas == 1 && verifiedAddress
         }
 
-        var current: Bool { issue == nil }
+        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        private(set) var lastIssue: String?
+        #endif
+        var current: Bool {
+            let result = issue
+            #if DEBUG && LOCAL_CALCULATOR_SETUP
+            lastIssue = result
+            #endif
+            return result == nil
+        }
+
+        // Identity check only. Activation and capture still require the
+        // pinned window, and capture requires all live checks below.
+        var sameDocument: Bool {
+            guard let focused = DesktopInput.focused(ax), CFEqual(focused, front),
+                  let parent = attribute(web, kAXWindowAttribute as CFString), CFEqual(parent, front),
+                  let url = attribute(web, kAXURLAttribute as CFString) as? URL,
+                  Self.accepts(url, page: page) else { return false }
+            return Self.oneTab(front, web: web, page: page)
+        }
 
         // Report which prerequisite failed without exposing window titles,
         // addresses or the contents of any other tab.
@@ -170,7 +212,10 @@ extension DesktopInput {
                   let focused = DesktopInput.focused(ax), CFEqual(focused, front),
                   let title = attribute(front, kAXTitleAttribute as CFString) as? String,
                   title == "Mac Remote · Local reading trial" || title.hasSuffix(" — Mac Remote · Local reading trial") else { return "Check the single foreground trial window." }
-            guard Self.articleFrame(web, in: bounds) == viewport else { return "Page layout changed." }
+            guard let scroll = Self.ancestor(web, role: kAXScrollAreaRole) else { return "Cannot find article scroll area." }
+            guard CFEqual(scroll, scrollArea) else { return "Article scroll area replaced." }
+            do { _ = try Self.articleFrame(scroll, in: bounds, expected: viewport) }
+            catch { return (error as? FrameError ?? .unavailable).rawValue }
             guard let area = Self.area(ax, bounds: bounds), CFEqual(area, web),
                   let address = attribute(web, kAXURLAttribute as CFString) as? URL,
                   Self.accepts(address, page: page) else { return "Unverified web area." }
@@ -245,8 +290,11 @@ extension DesktopInput {
 
         func scroll(_ delta: Int, before deadline: ContinuousClock.Instant) -> Bool {
             var size = CGSize.zero
+            #if DEBUG && LOCAL_CALCULATOR_SETUP
+            lastIssue = "Cannot verify article scrollbar."
+            #endif
             var writable = DarwinBoolean(false)
-            guard let parent = Self.ancestor(web, role: kAXScrollAreaRole),
+            guard let parent = Self.ancestor(web, role: kAXScrollAreaRole), CFEqual(parent, scrollArea),
                   let value = attribute(parent, kAXVerticalScrollBarAttribute as CFString),
                   CFGetTypeID(value) == AXUIElementGetTypeID(),
                   let dimensions = attribute(web, kAXSizeAttribute as CFString),
@@ -259,8 +307,18 @@ extension DesktopInput {
                   let next = Self.scrollValue(amount, delta: delta, visibleHeight: viewport.height, pageHeight: size.height),
                   AXUIElementIsAttributeSettable(bar, kAXValueAttribute as CFString, &writable) == .success,
                   writable.boolValue, AXUIElementSetMessagingTimeout(bar, 0.1) == .success,
-                  current, ContinuousClock.now < deadline else { return false }
-            return AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as NSNumber) == .success
+                  current else { return false }
+            guard ContinuousClock.now < deadline else {
+                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                lastIssue = "Scroll deadline expired."
+                #endif
+                return false
+            }
+            let result = AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as NSNumber)
+            #if DEBUG && LOCAL_CALCULATOR_SETUP
+            if result != .success { lastIssue = "Safari refused the scrollbar change." }
+            #endif
+            return result == .success
         }
 
         func arrivalLink(_ hit: AXUIElement) -> AXUIElement? {

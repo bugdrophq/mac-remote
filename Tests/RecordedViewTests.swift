@@ -6,6 +6,26 @@ import XCTest
 // Independent evidence from the physical runner's recording. Does not replace
 // the live XCTest. Use only a private export of a Calculator-only run.
 final class RecordedViewTests: XCTestCase {
+    func testFreshLinkUsesOnlyUniqueStableLabelsFromNewScreenshot() {
+        let pier = CGPoint(x: 405, y: 224), link = CGPoint(x: 366, y: 252)
+        let fresh = CGPoint(x: 367, y: 251), shifted = CGPoint(x: 366, y: 255)
+        func read(_ piers: [CGPoint], _ links: [CGPoint], close: CGPoint? = nil) -> CGPoint? {
+            ReadingPixels.freshLink(piers: piers, links: links, prior: (pier, link)) {
+                XCTAssertTrue(links.isEmpty)
+                return close
+            }
+        }
+        XCTAssertEqual(read([pier], [fresh]), fresh)
+        XCTAssertEqual(read([pier], [], close: fresh), fresh)
+        XCTAssertNil(read([pier], []))
+        XCTAssertNil(read([], [fresh]))
+        XCTAssertNil(read([pier, pier], [fresh]))
+        XCTAssertNil(read([pier], [fresh, fresh], close: fresh))
+        XCTAssertNil(read([pier], [shifted], close: fresh))
+        XCTAssertNil(read([pier], [], close: shifted))
+        XCTAssertNil(read([CGPoint(x: 408, y: 224)], [fresh]))
+    }
+
     func testFreshArticleLabelRejectsMissingOrMovedLink() throws {
         let surface = CGRect(x: 0, y: 115, width: 896, height: 214)
         let context = CIContext()
@@ -15,6 +35,28 @@ final class RecordedViewTests: XCTestCase {
         }
         let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1792, height: 828))
         XCTAssertNil(try link(black, 303))
+        if let files = ProcessInfo.processInfo.environment["DESKTOP_SCROLL_FRAMES"]?.split(separator: ":") {
+            for name in files {
+                let image = try XCTUnwrap(CIImage(contentsOf: URL(fileURLWithPath: String(name))))
+                for y in [299.0, 299.6, 293, 305] {
+                    let found = try ReadingPixels.link(in: image, context: context,
+                        screen: CGSize(width: 896, height: 414), surface: surface,
+                        near: CGPoint(x: 366.25, y: y))
+                    XCTAssertEqual(found != nil, abs(y - 300) <= 2)
+                }
+            }
+        }
+        if let files = ProcessInfo.processInfo.environment["DESKTOP_LINK_FRAMES"]?.split(separator: ":") {
+            for name in files {
+                let image = try XCTUnwrap(CIImage(contentsOf: URL(fileURLWithPath: String(name))))
+                let screen = CGSize(width: 896, height: 414)
+                for offset: CGFloat in [0, -6, 6] {
+                    let found = try ReadingPixels.link(in: image, context: context, screen: screen,
+                        surface: surface, near: CGPoint(x: 366.5, y: 295.2 + offset))
+                    XCTAssertEqual(found != nil, offset == 0)
+                }
+            }
+        }
         if let files = ProcessInfo.processInfo.environment["READING_FRAMES"]?.split(separator: ":") {
             // Two private pairs six seconds apart, then the departure page.
             XCTAssertEqual(files.count, 5)
@@ -34,6 +76,10 @@ final class RecordedViewTests: XCTestCase {
         XCTAssertEqual(frame.litPercent, 0)
         XCTAssertFalse(frame.keypad)
         XCTAssertTrue(frame.answers.isEmpty)
+        let contrast = try CalculatorPixels(XCTUnwrap(bitmap.makeImage()), highContrast: true)
+        XCTAssertFalse(contrast.keypad)
+        XCTAssertNil(contrast.grid)
+        XCTAssertTrue(contrast.answers.isEmpty)
     }
 
     func testVisualGridRequiresConsistentKeysInBothRotations() throws {

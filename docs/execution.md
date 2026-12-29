@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Resume at Phase 1.** Start with a fresh saved reconnect and a full-display TextEdit correction. Keep the last Safari failure open. See the log for tested revisions. Check boxes only against recorded evidence, and reopen cases invalidated by later changes.
+**Phase 5 paused at 0/3.** The Safari-only run passed at 9def2b7. Two switched runs stopped on article geometry checks. Diagnose the retained article across Spaces before another integrated attempt. Keep checking all display layers and preserve earlier failures. Reopen checks invalidated by changes to the revision or setup.
 
 ## How to run each phase
 
@@ -26,10 +26,11 @@ Use this checklist with the [MVP specification](mvp.md), [test procedures](../RE
 
 ## Phase 1 — Full desktop
 
-- [ ] Confirm a cleared test desktop and authorized display scope. Verify a fresh saved reconnect, explicit sharing, view-only denial and a separate named grant.
-- [ ] Run the cleared-display keyboard case with a new private, local blank editor. Compare the draft and correction exactly on both devices with the phone keyboard hidden. Require both fresh visible changes.
-- [ ] Verify a new Calculator result, including an accurate zoomed tap. Scroll the local article, follow **Cross the bay** and verify the arrival fragment on the Mac and **Juniper Harbor** on the phone.
-- [ ] Exercise unexpected focus loss, both across applications and between two disposable windows in one app. Leave the same-app check pending if the second window cannot be isolated. Check cancellation, rejection of old input and fresh approval on recovery. Verify Stop clears the image and disables input.
+- [x] Confirm a cleared test desktop and authorized display scope. Verify a fresh saved reconnect, explicit sharing, view-only denial and a separate named grant.
+- [x] Repeat the cleared-display keyboard case with a new private, local blank editor. Compare the draft and correction exactly on both devices with the phone keyboard hidden. Require both fresh visible changes. Clean repeat passed at 23c294e.
+- [x] Verify a new Calculator result, including an accurate zoomed tap. Scroll the local article, follow **Cross the bay** and verify the arrival fragment on the Mac and **Juniper Harbor** on the phone.
+- [x] Verify cross-app focus loss, draft cancellation, fresh approval and Stop. Stale packet rejection is covered by loopback.
+- [ ] Exercise focus loss between two disposable windows in one app if the second window can be isolated. Deferred to preserve the one-document rule.
 
 **Done when** the full display supports these real interactions and safe termination. Separate sessions are acceptable here. Window-only passes do not establish desktop coverage. Checkpoint the desktop PR.
 
@@ -37,24 +38,29 @@ Use this checklist with the [MVP specification](mvp.md), [test procedures](../RE
 
 Start transfer work only after physical Phase 1 focus-loss and fresh-grant recovery checks pass.
 
-- [ ] Require explicit approval for each destination within the live session. On a phone-requested switch, release held input, invalidate the prior grant and reject queued actions. Keep the unexpected-focus stop rule.
-- [ ] Prepare two cleared Spaces off-stream. Start with approved apps on different desktops. Suspend input and video during transitions. Require no unrelated frames during switching. Verify the exact destination, a fresh displayed frame and a valid new grant before accepting input. Abort safely on ambiguity.
-- [ ] From the phone, calculate on desktop A, switch to B, type the result and return to A. Independently verify the original result, the edit and absence of input on the wrong desktop. Clean up only test Spaces.
+- [x] Require explicit approval for each destination within the live session. On a phone-requested switch, release held input, invalidate the prior grant and reject queued actions. Keep the unexpected-focus stop rule.
+- [x] Prepare two cleared Spaces off-stream. Start with approved apps on different desktops. Suspend input and video during transitions. Require no unrelated frames during switching. Verify the exact destination, a fresh displayed frame and a valid new grant before accepting input. Abort safely on ambiguity.
+- [x] From the phone, calculate on desktop A, switch to B, type the result and return to A. Independently verify the original result, the edit and absence of input on the wrong desktop. Clean up only test Spaces.
 
 **Done when** the phone completes the round trip without local focus assistance and no stale action crosses targets. Checkpoint the navigation PR.
 
 ## Phase 3 — Essential interaction
 
-- [ ] Prove single-click, double-click, right-click, precision targeting, drag and drop, and moving, minimizing and restoring a disposable window.
-- [ ] Verify pinch, two-finger pan, fit-to-screen and orientation changes. Check tap accuracy after each transformation. A margin swipe is separate from a two-finger pan.
-- [ ] Verify Return, Escape, Tab, deletion, arrow keys, modifier release, Select All and Undo in disposable content. Keep the toolbar compact.
+- [x] Prove single-click, double-click, right-click, precision targeting and moving a disposable window.
+- [ ] General drag and drop and minimize/restore remain deferred. The target must stay visible and in front. Do not weaken that guard for file transfers or hidden windows.
+- [x] Verify pinch, margin pan, Fit and accurate taps before and after Fit.
+- [x] Check targeting after orientation changes in both directions.
+- [ ] Check true two-finger pan and tap accuracy by hand. The automated margin gesture uses one finger.
+- [x] Verify deletion, Left, Right, typing after shortcuts, Select All and Undo in disposable content.
+- [x] Verify Return and Tab in the editor. Keep the toolbar compact.
+- [ ] Up and Down and visible Escape dismissal remain unverified. An Escape receipt on a blank document only proves dispatch.
 
 **Done when** an everyday editing and navigation task succeeds entirely from the phone. Log any nonessential deferral with its reason. Reserve gestures unavailable to public automation for supervised physical proof. Checkpoint the interaction PR.
 
 ## Phase 4 — Recovery
 
-- [ ] On the integrated build, verify backgrounding, reopening, explicit saved reconnect and host restart. Preserve the earlier three physical restart passes.
-- [ ] Interrupt a drag and typing. Verify release, image clearing, no replay and no inherited grant. Check revocation rejection against existing evidence and repeat only if affected and authorized.
+- [x] On the integrated build, verify backgrounding, reopening, explicit saved reconnect and host restart. Preserve the earlier three physical restart passes.
+- [x] Interrupt a drag and typing. Verify release, image clearing, no replay and no inherited grant. Check revocation rejection against existing evidence and repeat only if affected and authorized.
 - [ ] Track supervised phone-only LAN interruption separately until authorized. Leave USB and the Mac network alone.
 
 **Done when** routine interruptions recover safely and deferred cases are explicitly identified. Saved trust authenticates the phone. Unattended control after reconnect requires a separate design and authorization. Checkpoint the recovery PR.
@@ -63,7 +69,7 @@ Start transfer work only after physical Phase 1 focus-loss and fresh-grant recov
 
 Run with fresh content each time. Connect, verify the desktop, calculate, browse and follow a link, switch to the editor, type and correct a sentence containing the result, select and undo, move a window, switch Spaces and return, disconnect and reconnect. After reconnect, verify authenticated state, sharing off, no inherited grant and no replay. End the run there. Record the initial Mac grant as setup. Any later grant starts a separate session. Record each run in the log.
 
-- [ ] Run 1
+- [ ] Run 1 — reset after independent complete passes (783 and 696) on earlier revisions
 - [ ] Run 2
 - [ ] Run 3
 

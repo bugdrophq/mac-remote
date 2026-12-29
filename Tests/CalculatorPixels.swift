@@ -11,7 +11,7 @@ struct CalculatorPixels {
     let grid: Grid?
 
     // Only infer multiplication and equals positions from a verified
-    // basic Calculator layout on the disposable, window-only rig.
+    // centered basic Calculator layout on the disposable rig.
     struct Grid {
         let origin: CGPoint
         let dx: CGFloat
@@ -47,23 +47,27 @@ struct CalculatorPixels {
         }
     }
 
-    init(_ image: CGImage) throws {
+    init(_ image: CGImage, highContrast: Bool = false) throws {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let rect = CGRect(x: w * 0.35, y: h * 0.35, width: w * 0.30, height: h * 0.30)
         guard let region = image.cropping(to: rect) else { throw CocoaError(.fileReadCorruptFile) }
         // Materialize the subimage in a new buffer with a fixed pixel format and
-        // size. The original screenshot and movie have different backing scales.
-        let scale = 1076 / CGFloat(max(region.width, region.height))
+        // size. Verify the grid at both live screenshot and replay backing scales.
+        let scale = 1280 / CGFloat(max(region.width, region.height))
         let width = Int((CGFloat(region.width) * scale).rounded())
         let height = Int((CGFloat(region.height) * scale).rounded())
         guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
         else { throw CocoaError(.fileReadCorruptFile) }
         bitmap.draw(region, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self), let image = bitmap.makeImage()
-        else { throw CocoaError(.fileReadCorruptFile) }
+        guard let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { throw CocoaError(.fileReadCorruptFile) }
         let count = width * height
         litPercent = 100 * stride(from: 0, to: count, by: 16).filter { pixels[$0] > 20 }.count * 16 / count
+        if highContrast {
+            // Separate white labels from the gray key faces on the test rig.
+            for i in 0..<count { pixels[i] = UInt8(clamping: (Int(pixels[i]) - 135) * 4) }
+        }
+        guard let image = bitmap.makeImage() else { throw CocoaError(.fileReadCorruptFile) }
         let request = VNRecognizeTextRequest()
         request.usesLanguageCorrection = false
         request.minimumTextHeight = 0.015
