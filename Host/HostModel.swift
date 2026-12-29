@@ -82,6 +82,7 @@ final class HostModel: ObservableObject {
     func clearReport() {
         guard sharing == nil else { return }
         history = ControlHistory()
+        mouseUpOnStop = false
         objectWillChange.send()
     }
     #endif
