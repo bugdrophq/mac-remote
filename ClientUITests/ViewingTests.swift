@@ -1281,9 +1281,10 @@ final class ScratchTests: XCTestCase {
         XCTAssertTrue(live.waitForExistence(timeout: 60))
         XCTAssertTrue(live.label == "Live · " + target && surface.exists)
         XCTAssertFalse(control.exists || app.buttons["Keyboard"].exists)
+        var backing: CGImagePropertyOrientation?
         if display && selection {
             XCTAssertTrue(app.frame == surface.frame && app.frame.width > app.frame.height)
-            try confirmWindow(app, rect: editorRect(app.frame), desktop: true)
+            backing = try confirmWindow(app, rect: editorRect(app.frame), desktop: true)
         }
         print("Scratch view only. Waiting for the session grant.")
         XCTAssertTrue(control.waitForExistence(timeout: 60))
@@ -1295,7 +1296,7 @@ final class ScratchTests: XCTestCase {
             XCTAssertFalse(grant == "")
         }
         try exerciseEditor(app, number: number, display: display, commands: commands, selection: selection,
-                           desktop: grant != nil, desktopGrant: grant)
+                           desktop: grant != nil, desktopGrant: grant, editorBacking: backing)
         XCTAssertTrue(off.waitForExistence(timeout: 40))
         XCTAssertFalse(control.exists || live.exists || surface.exists || app.buttons["Keyboard"].exists)
         foreground()
@@ -1331,7 +1332,8 @@ private extension XCTestCase {
 
     func exerciseEditor(_ app: XCUIApplication, number: Int, display: Bool = true, commands: Bool = false,
                         selection: Bool = false, integrated: Bool = false, totalOnly: Bool = false,
-                        desktop: Bool = false, desktopGrant: String? = nil) throws {
+                        desktop: Bool = false, desktopGrant: String? = nil,
+                        editorBacking: CGImagePropertyOrientation? = nil) throws {
         let target = display ? "Main display" : "TextEdit"
         let control = app.staticTexts["Control on"], live = app.staticTexts["liveView"]
         let surface = app.otherElements["streamSurface"]
@@ -1438,14 +1440,19 @@ private extension XCTestCase {
             return
         }
         if selection {
+            @discardableResult
+            func readLine(_ text: String, enlarge: Bool = true) throws -> CGPoint {
+                try verifyText(text, app: app, surface: surface, enlarge: enlarge, editorBacking: editorBacking,
+                               check: check)
+            }
             let first = "port " + String(number)
             if !desktop { command("Escape", index: 1) }
             send(first, deleting: false, index: desktop ? 1 : 2)
-            try verifyText(first, app: app, surface: surface, enlarge: desktop, check: check)
+            try readLine(first, enlarge: desktop)
             command("Return", index: desktop ? 2 : 3)
             if !desktop { command("Tab", index: 4) }
             send("harbor", deleting: false, index: desktop ? 3 : 5)
-            try verifyText("harbor", app: app, surface: surface, enlarge: desktop, check: check)
+            try readLine("harbor", enlarge: desktop)
             print("Scratch second line verified. Check the Mac.")
 
             let device = XCUIDevice.shared
@@ -1486,7 +1493,7 @@ private extension XCTestCase {
                 check()
                 let frame = surface.frame
                 let orientation = device.orientation
-                let point = try verifyText(word, app: app, surface: surface, enlarge: true, check: check)
+                let point = try readLine(word)
                 check()
                 XCTAssertEqual(device.orientation, orientation)
                 XCTAssertEqual(surface.frame, frame)
@@ -1500,8 +1507,8 @@ private extension XCTestCase {
             if desktop {
                 let screen = app.frame, rect = editorRect(screen)
                 func lines(_ top: String, _ bottom: String) throws -> CGPoint {
-                    let a = try verifyText(top, app: app, surface: surface, enlarge: true, check: check)
-                    let b = try verifyText(bottom, app: app, surface: surface, enlarge: true, check: check)
+                    let a = try readLine(top)
+                    let b = try readLine(bottom)
                     XCTAssertTrue(a.y < b.y && rect.contains(a) && rect.contains(b))
                     print("Both editor lines verified. Check Mac.")
                     return a
@@ -1622,14 +1629,22 @@ private extension XCTestCase {
     @discardableResult
     func verifyText(_ expected: String, app: XCUIApplication, surface: XCUIElement,
                     enlarge: Bool = false, onMatch: ((CGImagePropertyOrientation) -> Void)? = nil,
+                    editorBacking: CGImagePropertyOrientation? = nil,
                     check: () -> Void) throws -> CGPoint {
         let context = enlarge ? CIContext() : nil
         var prior: CGPoint?
+        var lastCrop: CGImage?
         for _ in 0..<6 {
             check()
             XCTAssertFalse(app.textFields["remoteDraft"].exists || app.keyboards.firstMatch.exists)
             let screen = app.frame
-            let region = surface.frame
+            var region = surface.frame
+            if editorBacking != nil {
+                XCTAssertTrue(enlarge && screen == region && screen.width > screen.height)
+                let rect = editorRect(screen), scale = rect.width / 610
+                region = CGRect(x: rect.minX, y: rect.minY + 60 * scale, width: 440 * scale, height: 235 * scale)
+                XCTAssertTrue(rect.contains(region))
+            }
             XCTAssertTrue(screen.contains(region) && region.height > 60)
             let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
             check()
@@ -1637,7 +1652,7 @@ private extension XCTestCase {
             let orientations: [CGImagePropertyOrientation] = wide == (screen.width > screen.height)
                 ? [.up, .down] : [.left, .right]
             var found: CGPoint?
-            for orientation in orientations {
+            for orientation in orientations where editorBacking == nil || editorBacking == orientation {
                 let request = VNRecognizeTextRequest()
                 request.usesLanguageCorrection = false
                 request.minimumTextHeight = 0.008
@@ -1649,6 +1664,7 @@ private extension XCTestCase {
                     let upright = CIImage(cgImage: image).oriented(orientation)
                     let rect = roi.applying(.init(scaleX: upright.extent.width, y: upright.extent.height))
                     let crop = upright.cropped(to: rect)
+                    if editorBacking != nil { lastCrop = context.createCGImage(crop, from: crop.extent) }
                     // Undo highlights the restored line. If enlargement loses
                     // it, read the same screenshot at native resolution.
                     for scale: CGFloat in [2, 1] {
@@ -1676,6 +1692,12 @@ private extension XCTestCase {
             if let prior, let found, hypot(prior.x - found.x, prior.y - found.y) < 3 { return found }
             prior = found
             Thread.sleep(forTimeInterval: 0.3)
+        }
+        if let lastCrop {
+            let evidence = XCTAttachment(image: UIImage(cgImage: lastCrop))
+            evidence.name = "Synthetic editor lines"
+            evidence.lifetime = .keepAlways
+            add(evidence)
         }
         XCTFail("Could not verify two matching scratch lines in the returned video")
         throw CocoaError(.fileReadUnknown)
@@ -2151,14 +2173,15 @@ private extension XCTestCase {
         return rect
     }
 
-    func confirmWindow(_ app: XCUIApplication, rect: CGRect, desktop: Bool = false) throws {
+    @discardableResult
+    func confirmWindow(_ app: XCUIApplication, rect: CGRect, desktop: Bool = false) throws -> CGImagePropertyOrientation {
         let screen = app.frame
         XCTAssertEqual(app.state, .runningForeground)
         XCTAssertFalse(app.alerts.firstMatch.exists)
         let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
         let upright: [CGImagePropertyOrientation] = image.width < image.height ? [.right, .left] : [.up, .down]
         let context = CIContext()
-        var matches = 0
+        var matches = [CGImagePropertyOrientation]()
         for orientation in upright {
             let source = CIImage(cgImage: image).oriented(orientation)
             let sx = source.extent.width / screen.width, sy = source.extent.height / screen.height
@@ -2184,13 +2207,14 @@ private extension XCTestCase {
                 let below = sample(CGRect(x: rect.midX, y: rect.maxY + 4, width: 25, height: 8))
                 if toolbar.bright > 15 && toolbar.average > blank.average && blank.bright == 0 &&
                     blank.average > 10 && abs(inside.average - blank.average) < 8 &&
-                    [left, right, below].allSatisfy({ abs($0.average - blank.average) >= 8 }) { matches += 1 }
+                    [left, right, below].allSatisfy({ abs($0.average - blank.average) >= 8 }) { matches.append(orientation) }
                 continue
             }
             if toolbar.bright > 15 && toolbar.average > blank.average && blank.bright == 0 &&
-                blank.average > 10 && left.average < 5 && right.average < 5 { matches += 1 }
+                blank.average > 10 && left.average < 5 && right.average < 5 { matches.append(orientation) }
         }
-        XCTAssertEqual(matches, 1)
+        XCTAssertEqual(matches.count, 1)
+        return try XCTUnwrap(matches.first)
     }
 }
 
