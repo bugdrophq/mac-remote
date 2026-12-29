@@ -20,14 +20,14 @@ final class HostModel: ObservableObject {
     @Published private(set) var controlledApp: String?
     @Published private(set) var desktopControl = false
     var controlEnabled: Bool { controlledApp != nil }
-    #if DEBUG && LOCAL_CALCULATOR_SETUP
+    #if DEBUG
     @Published private(set) var moving = false
     @Published private(set) var mouseUpOnStop = false
     #endif
     typealias Focus = DesktopInput.Foreground
     struct Navigation {
         var current: () -> Focus? = { Focus.current(on: CGDisplayBounds(CGMainDisplayID())) }
-        var valid: (Focus) -> Bool = { $0.soleApplication != nil }
+        var valid: (Focus) -> Bool = { $0.validDestination }
         var activate: (Focus) -> Bool = { $0.soleApplication?.activate(options: []) == true }
         var awaitingSpace: (Focus) -> Bool = { $0.awaitingSpace }
         var sliding: (Focus, Focus, CGRect) -> Bool = { $0.slidingFrom($1, on: $2) }
@@ -44,6 +44,7 @@ final class HostModel: ObservableObject {
     @Published private(set) var switchingTo: String?
     private var transfer: Timer?
     private var activationObserver: NSObjectProtocol?
+    private var moveObserver: AnyCancellable?
     private var approvedFocus: Focus?
     // Disabling control clears the switch list, not the capture boundary.
     private var pinnedCapture: Focus?
@@ -81,6 +82,7 @@ final class HostModel: ObservableObject {
     func clearReport() {
         guard sharing == nil else { return }
         history = ControlHistory()
+        mouseUpOnStop = false
         objectWillChange.send()
     }
     #endif
@@ -314,7 +316,7 @@ final class HostModel: ObservableObject {
                     channel.send(.ignoredOutside(control.id, packet.sequence))
                     return
                 }
-                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                #if DEBUG
                 if case .move = packet.action, !self.moving { self.moving = true }
                 if packet.action.finishesDrag { self.moving = false }
                 #endif
@@ -322,10 +324,10 @@ final class HostModel: ObservableObject {
                 if let moved = control.movedWindow {
                     guard case .drop = packet.action, self.sharing == .display,
                           let from = self.approvedFocus,
-                          moved.isTranslation(of: from) || self.desktopControl && moved.isResize(of: from),
-                          !control.interrupted, self.navigation.current() == moved,
-                          self.navigation.valid(moved) else { self.stopSharing(.switchFailed); return }
-                    self.transition(control, from: from, to: moved, moving: true)
+                          let destination = moved.afterDrop(from: from, desktop: self.desktopControl),
+                          !control.interrupted, self.navigation.current() == destination,
+                          self.navigation.valid(destination) else { self.stopSharing(.switchFailed); return }
+                    self.transition(control, from: from, to: destination, moving: true)
                 } else if packet.action.clickMode == .secondary {
                     // A context menu is outside the approved window.
                     self.endControl(.context, trigger: packet.sequence)
@@ -543,7 +545,7 @@ final class HostModel: ObservableObject {
         (sink as? DesktopInput)?.allowsResize = desktop
         let editKeys = desktop && peerEditKeys && sink.inputMode == .full
         let session = ControlSession(stream: streamID, sink: sink, selectedFrame: frame, desktopEditing: editKeys)
-        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        #if DEBUG
         mouseUpOnStop = false
         #endif
         captureError = nil
@@ -615,6 +617,13 @@ final class HostModel: ObservableObject {
             }
         }
         transferToken = token
+        if moving, target?.continuingWindow == true {
+            moveObserver = source?.retainFocusObserver { [weak self] in
+                guard let self, self.transferToken == token else { return }
+                self.stopSharing(.switchFailed)
+            }
+            guard moveObserver != nil else { stopSharing(.switchFailed); return }
+        }
         endCapture(.switching)
         switchingTo = target?.name ?? launch?.url.deletingPathExtension().lastPathComponent
         let remaining = moving || desktop ? destinations : Array(destinations.dropFirst()) + [from]
@@ -712,6 +721,7 @@ final class HostModel: ObservableObject {
 
     private func cancelTransfer() {
         transferToken = nil
+        moveObserver = nil
         if let activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
             self.activationObserver = nil
@@ -735,7 +745,7 @@ final class HostModel: ObservableObject {
         self.control = nil
         desktopControl = false
         control.stop()
-        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        #if DEBUG
         moving = false
         #endif
         controlledApp = nil
@@ -771,6 +781,15 @@ final class HostModel: ObservableObject {
         peer?.send(.control(streamID, nil, notice: notice, requestID: requestID))
     }
 
+    // A delayed click must never disconnect a replacement session.
+    var disconnectAction: (() -> Void)? {
+        guard state == .connected, trust != nil, let peer else { return nil }
+        return { [weak self, weak peer] in
+            guard let self, let peer, self.state == .connected, self.peer === peer else { return }
+            peer.close()
+        }
+    }
+
     func stopSharing() { stopSharing(.stopped) }
 
     private func stopSharing(_ cause: End) {
@@ -788,7 +807,7 @@ final class HostModel: ObservableObject {
 
     private func endCapture(_ cause: End) {
         let switching = cause == .switching
-        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        #if DEBUG
         let stopping = moving ? control : nil
         #endif
         clearRequest()
@@ -797,8 +816,6 @@ final class HostModel: ObservableObject {
         if cause == .switchFailed { history.note(.switchFailed) }
         if cause == .captureFailed { history.note(.captureFailed) }
         history.note(switching ? .switching : .stopped)
-        #endif
-        #if DEBUG && LOCAL_CALCULATOR_SETUP
         if let stopping { mouseUpOnStop = stopping.releasedMouseOnStop }
         #endif
         displayed = false

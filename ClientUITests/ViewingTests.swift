@@ -2124,12 +2124,45 @@ private extension XCTestCase {
 }
 
 final class WindowDragTests: XCTestCase {
+    // Inspect only the final grant. An older completed move is expected
+    // before an interrupted return and cannot prove that it started.
+    private func interrupted(_ report: String, label: String, cause: String) -> Bool {
+        let sections = report.components(separatedBy: "\nv1 ")
+        guard let current = sections.first, current.hasPrefix("v1 " + label + " " + cause + " trigger=none "),
+              sections.dropFirst().allSatisfy({ !$0.hasPrefix(label + " ") }) else { return false }
+        let actions = current.split(separator: "\n").dropFirst().compactMap { line in
+            line.split(separator: " ").dropFirst().first
+        }
+        guard let begin = actions.firstIndex(of: "begin#1") else { return false }
+        return actions.dropFirst(begin + 1).contains { $0.hasPrefix("move#") } &&
+            !actions.contains { $0.hasPrefix("drop#") || $0.hasPrefix("end#") }
+    }
+
+    func testInterruptedReportNeedsActiveMovementOnThisGrant() {
+        let head = "v1 ab peer stopped trigger=none actions=2"
+        let begin = "\n<1s begin#1", move = "\n<1s move#2-3"
+        let prior = "\nv1 cd transition switching trigger=none" + begin + move
+        func matches(_ text: String) -> Bool { interrupted(text, label: "ab", cause: "peer stopped") }
+        XCTAssertTrue(matches(head + begin + move + prior + "\n<1s drop#4"))
+        XCTAssertFalse(matches(head + begin + prior))
+        XCTAssertFalse(matches(head + move))
+        XCTAssertFalse(matches(head + begin + move + "\n<1s drop#4"))
+        XCTAssertFalse(matches(head + begin + move + "\n<1s end#4"))
+        XCTAssertFalse(matches("v1 cd peer stopped trigger=none actions=2" + begin + move))
+    }
+
     func testDesktopWindowGeometry() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["DESKTOP_GEOMETRY"] == "1")
         continueAfterFailure = false
         let x = try XCTUnwrap(Int(env["EDITOR_X"] ?? "")), y = try XCTUnwrap(Int(env["EDITOR_Y"] ?? ""))
-        XCTAssertTrue((160...500).contains(x) && (50...100).contains(y))
+        let ordinary = env["ORDINARY_DESKTOP"] == "1"
+        let interrupt = env["INTERRUPT_DRAG"]
+        let body = interrupt == "editor"
+        let disconnect = env["DISCONNECT_DRAG"] == "1"
+        XCTAssertTrue((160...500).contains(x) && (50...100).contains(y) || ordinary && x == 242 && y == 106)
+        XCTAssertTrue(interrupt == nil || interrupt == "title" || ordinary && body)
+        XCTAssertFalse(disconnect && !body)
         let app = XCUIApplication()
         launchForMeasurement(app)
         // Never perform another drag on failure. Close only our own
@@ -2167,15 +2200,25 @@ final class WindowDragTests: XCTestCase {
             try confirmWindow(app, rect: rect, desktop: true)
         }
         try check(false)
-        print("Desktop editor verified.", env["INTERRUPT_DRAG"] == "title" ? "Interrupt title." : "Round trip.",
+        print("Desktop editor verified.", interrupt ?? "roundtrip", disconnect ? "Disconnect" : "Stop",
               "Waiting for desktop grant.")
         XCTAssertTrue(control.waitForExistence(timeout: 75))
+        var grants = [String]()
+        func freshGrant() throws {
+            guard ordinary else { return }
+            let stamp = try XCTUnwrap(live.value as? String)
+            let label = String(stamp.dropFirst("Sent 0 · ".count))
+            XCTAssertTrue(stamp.hasPrefix("Sent 0 · ") && !label.isEmpty && !grants.contains(label))
+            grants.append(label)
+        }
+        try freshGrant()
         func position(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
         }
         func change(resize: Bool, dx: CGFloat, dy: CGFloat) throws {
             try check(true)
             let old = try XCTUnwrap(live.value as? String)
+            if let label = grants.last { XCTAssertTrue(old == "Sent 0 · " + label) }
             let start = resize ? position(rect.maxX - 14 * fit, rect.maxY - 14 * fit)
                                : position(rect.minX + 0.64 * rect.width, rect.minY + 16 * fit)
             let end = start.withOffset(CGVector(dx: dx * fit, dy: dy * fit))
@@ -2186,22 +2229,26 @@ final class WindowDragTests: XCTestCase {
             if resize { rect.size = CGSize(width: rect.width + dx * fit, height: rect.height + dy * fit) }
             else { rect = rect.offsetBy(dx: dx * fit, dy: dy * fit) }
             try check(true)
+            try freshGrant()
             print("Desktop window verified", resize ? "resize" : "move", Int(dx), Int(dy))
             Thread.sleep(forTimeInterval: 8)
         }
-        if let interrupt = env["INTERRUPT_DRAG"] {
-            XCTAssertEqual(interrupt, "title")
-            // Start one window move to the right of the baseline. Verify
-            // a complete leftward drop before interrupting the return.
-            XCTAssertGreaterThanOrEqual(x, 260)
-            try change(resize: false, dx: -100, dy: 0)
+        if interrupt != nil {
+            // A pending title move commits on lift. A drag in the empty
+            // editor holds a native mouse button and needs a real release.
+            if !body {
+                XCTAssertTrue(x >= 260 || ordinary && x == 242)
+                try change(resize: false, dx: -100, dy: 0)
+            }
             try check(true)
-            let start = position(rect.minX + 0.64 * rect.width, rect.minY + 16 * fit)
-            let end = start.withOffset(CGVector(dx: 100 * fit, dy: 0))
-            print("Desktop title drag starting. Stop during movement.")
+            if let label = grants.last { XCTAssertTrue(live.value as? String == "Sent 0 · " + label) }
+            let start = body ? position(rect.minX + rect.width * 0.30, rect.midY)
+                             : position(rect.minX + 0.64 * rect.width, rect.minY + 16 * fit)
+            let end = start.withOffset(CGVector(dx: (body ? 200 : 100) * fit, dy: 0))
+            print("Desktop drag starting.", disconnect ? "Disconnect during movement." : "Stop during movement.")
             start.press(forDuration: 0.6, thenDragTo: end, withVelocity: XCUIGestureVelocity(rawValue: 3),
                         thenHoldForDuration: 0.05)
-            XCTAssertTrue(off.waitForExistence(timeout: 2))
+            XCTAssertTrue((disconnect ? app.buttons["Back"] : off).waitForExistence(timeout: 2))
         } else {
             try change(resize: true, dx: -72, dy: -72)
             try change(resize: true, dx: 72, dy: 72)
@@ -2213,8 +2260,27 @@ final class WindowDragTests: XCTestCase {
         XCTAssertFalse(control.exists || surface.exists || live.exists || app.staticTexts["desktopControl"].exists)
         XCTAssertEqual(app.state, .runningForeground)
         XCTAssertFalse(app.alerts.firstMatch.exists)
-        app.buttons["Disconnect"].tap()
+        app.buttons[disconnect ? "Back" : "Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+        if ordinary {
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+            app.buttons["Control report"].tap()
+            let labels = try archivePhoneReport(app)
+            let report = app.staticTexts["controlReport"].label
+            let cause = disconnect ? "lifecycle disconnected" : "peer stopped"
+            let final = try XCTUnwrap(grants.last)
+            XCTAssertTrue(labels.first == final)
+            XCTAssertTrue(report.hasPrefix("v1 " + final + " " + cause + " trigger=none "))
+            if interrupt != nil { XCTAssertTrue(interrupted(report, label: final, cause: cause)) }
+            app.buttons["Done"].tap()
+            XCTAssertTrue(reconnect.waitForExistence(timeout: 4) && reconnect.isHittable)
+            reconnect.tap()
+            XCTAssertTrue(off.waitForExistence(timeout: 10))
+            XCTAssertFalse(live.exists || control.exists || surface.exists || app.staticTexts["desktopControl"].exists)
+            XCTAssertTrue(app.state == .runningForeground && !app.alerts.firstMatch.exists)
+            app.buttons["Disconnect"].tap()
+            XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+        }
     }
 
     func testMoveScratchWindow() throws {

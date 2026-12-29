@@ -163,6 +163,11 @@ final class SessionTests: XCTestCase {
         var entireDisplayID: CGDirectDisplayID?
         var focus: DesktopInput.Foreground? = SyntheticSource.makeFocus(1)
         var foreground: DesktopInput.Foreground? { target == .display ? focus : nil }
+        var focusChanged: (() -> Void)?
+        func retainFocusObserver(onChange: @escaping () -> Void) -> AnyCancellable? {
+            focusChanged = onChange
+            return AnyCancellable { [weak self] in self?.focusChanged = nil }
+        }
         static func makeFocus(_ id: CGWindowID) -> DesktopInput.Foreground {
             DesktopInput.Foreground(name: "Synthetic", owner: getpid(), window: id,
                                     frame: CGRect(x: 0, y: 0, width: 320, height: 240),
@@ -600,6 +605,58 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor
+    func testMacDisconnectDuringDragPreservesPairingAndIgnoresStaleClick() async throws {
+        let (host, client, mac, phone, _) = fixture()
+        defer { host.shutdown() }
+        let saved = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        mac.record = saved
+        phone.record = saved
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        XCTAssertNil(host.disconnectAction)
+        client.reconnect(only: .calculator)
+        try await until { host.state == .connected && client.state == .connected }
+        let close = try XCTUnwrap(host.disconnectAction)
+        let source = SyntheticSource(.calculator)
+        host.startSharing(source)
+        source.deliver?(try await VideoTests.frame()) {}
+        try await until { host.displayed && client.hasPicture }
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        XCTAssertTrue(client.send(.begin(.zero)))
+        try await until { client.applied == 1 }
+        XCTAssertTrue(client.send(.move(CGPoint(x: 0.1, y: 0.1))))
+        try await until { client.applied == 2 }
+        #if DEBUG
+        XCTAssertTrue(host.moving)
+        #endif
+        close()
+        close()
+        try await until { host.state == .paired && client.video == nil }
+        XCTAssertNil(host.disconnectAction)
+        XCTAssertNil(host.sharing)
+        XCTAssertFalse(host.controlEnabled || client.hasPicture)
+        XCTAssertNil(client.grant)
+        XCTAssertFalse(client.send(.drop(.zero)))
+        XCTAssertEqual(source.sink.releases, 1)
+        #if DEBUG
+        XCTAssertFalse(host.moving)
+        XCTAssertTrue(host.history.report.contains("lifecycle disconnected"))
+        XCTAssertTrue(host.history.report.contains("releaseRequested=true"))
+        #endif
+        client.restore()
+        client.reconnect()
+        try await until { host.state == .connected && client.state == .connected }
+        close()
+        XCTAssertNotNil(host.disconnectAction)
+        XCTAssertNil(client.video)
+        XCTAssertNil(client.grant)
+        XCTAssertFalse(host.controlEnabled)
+        XCTAssertEqual(source.sink.releases, 1)
+    }
+
+    @MainActor
     func testTwoLossesAndDisableInOneStream() async throws {
         let (host, client, mac, phone, _) = fixture()
         defer { host.shutdown() }
@@ -783,10 +840,15 @@ final class SessionTests: XCTestCase {
     func testDesktopResizeAfterCancellationNeedsFreshGrantAndPicture() async throws {
         try await exerciseGeometryChange(resize: true)
         try await exerciseGeometryChange(resize: true, loseInventory: true)
+        try await exerciseGeometryChange(resize: true, changeFocus: true)
+        #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+        try await exerciseGeometryChange(resize: true, transientFocus: true)
+        #endif
     }
 
     @MainActor
-    private func exerciseGeometryChange(resize: Bool, loseInventory: Bool = false) async throws {
+    private func exerciseGeometryChange(resize: Bool, loseInventory: Bool = false,
+                                        changeFocus: Bool = false, transientFocus: Bool = false) async throws {
         let before = SyntheticSource(.display), after = SyntheticSource(.display)
         let original = try XCTUnwrap(before.focus)
         let translation = original.translated(to: original.frame.offsetBy(dx: 123, dy: 0), scratch: nil)
@@ -800,6 +862,13 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(resized.isTranslation(of: original))
         XCTAssertFalse(resized.isResize(of: translation))
         XCTAssertFalse(resized.isResize(of: SyntheticSource.makeFocus(2)))
+        let sibling = SyntheticSource.makeFocus(2).translated(to: resized.frame, scratch: nil)
+        XCTAssertNil(sibling.afterDrop(from: original, desktop: true))
+        XCTAssertNil(resized.afterDrop(from: original, desktop: false))
+        XCTAssertTrue(translation.afterDrop(from: original, desktop: false)?.continuingWindow == false)
+        #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+        XCTAssertTrue(translation.afterDrop(from: original, desktop: true)?.continuingWindow == true)
+        #endif
         let moved = resize ? resized : translation
         for source in [before, after] {
             source.entireDisplayID = CGMainDisplayID()
@@ -807,7 +876,14 @@ final class SessionTests: XCTestCase {
         }
         after.focus = moved
         var unambiguous = true
-        let navigation = HostModel.Navigation(current: { moved }, valid: { _ in unambiguous },
+        var current = moved
+        let navigation = HostModel.Navigation(current: { current }, valid: { candidate in
+            #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+            // Only a same-window desktop change can continue with a sibling.
+            if resize && !candidate.continuingWindow { return false }
+            #endif
+            return unambiguous
+        },
             activate: { _ in XCTFail("Move must never activate an app"); return false },
             capture: { focus in XCTAssertEqual(focus, moved); return after },
             desktopCapture: { focus, _ in XCTAssertTrue(resize); XCTAssertEqual(focus, moved); return after })
@@ -844,10 +920,20 @@ final class SessionTests: XCTestCase {
         try await until { after.deliver != nil }
         XCTAssertNil(client.grant)
         XCTAssertFalse(host.controlEnabled || client.hasPicture)
-        if loseInventory {
-            unambiguous = false
+        if loseInventory || changeFocus || transientFocus {
+            if transientFocus {
+                // Both polls see the intended window. Only the original
+                // observer saw the sibling gain focus while video was off.
+                let changed = try XCTUnwrap(before.focusChanged)
+                current = sibling
+                changed()
+                current = moved
+            }
+            if changeFocus { current = sibling }
+            if loseInventory { unambiguous = false }
             after.deliver?(frame) {}
             try await until { host.sharing == nil && !client.hasPicture }
+            XCTAssertNil(before.focusChanged)
             XCTAssertFalse(host.controlEnabled)
             XCTAssertNil(client.grant)
             XCTAssertTrue(after.sink.actions.isEmpty)
@@ -855,6 +941,7 @@ final class SessionTests: XCTestCase {
         }
         after.deliver?(frame) {}
         try await until { client.grant != nil }
+        XCTAssertNil(before.focusChanged)
         XCTAssertNotEqual(old, client.grant)
         XCTAssertEqual(client.desktopControl, resize)
         XCTAssertEqual(before.sink.actions, [.begin(.zero), .drop(.zero)])

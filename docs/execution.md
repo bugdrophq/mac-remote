@@ -91,7 +91,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 - [ ] **Dock.** Launch a closed eligible app. Activate a running one, then return. Verify the foreground, fresh image and next working tap after each switch.
 - [ ] **Window focus.** Click a visible inactive window, then switch between two disposable windows of one app. Confirm which receives the next action and that the old one remains unchanged.
-- [ ] **Geometry.** Move a window, resize smaller and larger, and cancel a move. Compare bounds and retest a control at its new position.
+- [x] **Geometry.** Resize smaller and larger using the relocated corner. Move and return via the relocated title bar. Compare independent bounds and returned images. Cancel a separate return move before lift.
 - [ ] **Window state.** Minimize and restore. Enter and exit full screen. Confirm the intended window and usable controls after each transition.
 - [ ] **Menus.** Open and dismiss an application menu and a popover. Invoke a harmless toolbar action once. Check the next tap is delivered to the correct surface.
 - [ ] **Close.** Close only a disposable window. Confirm the remaining window is usable and no queued input crosses over.
@@ -114,7 +114,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 #### B8 · Safety and recovery
 
 - [x] **Control lifecycle.** Prove view-only denial, enable, Disable with the image still live, another denied input and a fresh explicit grant. Verify exactly one intended effect after regrant.
-- [ ] **Interruption.** Stop mid-drag, then separately disconnect mid-drag. Verify release, cleared video, no delayed drop and no inherited action after reconnect.
+- [x] **Interruption.** Stop mid-drag, then separately disconnect mid-drag. Verify release, cleared video, no delayed drop and no inherited action after reconnect.
 - [x] **Suspension.** Background the phone with an unsent draft. Resume and reconnect. Verify discarded draft, fresh picture and fresh authorization.
 - [ ] **Host restart.** Restart only the test host. Verify the old session ends, saved pairing works and neither viewing nor control resumes without approval.
 - [ ] **Unexpected loss.** Preserve paired reports. Verify the displayed explanation, request control once, reauthorize locally and confirm the next tap succeeds without replay.
