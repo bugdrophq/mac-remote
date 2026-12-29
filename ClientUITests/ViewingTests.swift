@@ -276,18 +276,26 @@ final class ViewingTests: XCTestCase {
         let swipe = env["CHECK_SWIPE"] == "1"
         let ordinary = env["ORDINARY_DESKTOP"] == "1"
         let dock = env["CHECK_DOCK"]
+        let continuity = dock == "continuity"
         let exposed = env["CHECK_VISIBLE_WINDOW"] == "1"
+        var scratchLine: String?
+        if continuity {
+            guard ordinary, !exposed, env["CHECK_INTERRUPTED_REPORT"] == nil,
+                  let id = Int(env["SCRATCH_NUMBER"] ?? ""), (100...999).contains(id)
+            else { return XCTFail("Use a dedicated editor return with a fresh three-digit number") }
+            scratchLine = "boat \(id) is ready."
+        }
         if exposed && !(ordinary && dock == "roundtrip") {
             return XCTFail("Visible selection requires a dedicated desktop round trip")
         }
         if ordinary {
-            guard display && !roundTrip && ["roundtrip", "handoff", "route", nil].contains(dock)
+            guard display && !roundTrip && ["roundtrip", "handoff", "route", "continuity", nil].contains(dock)
             else { return XCTFail("Expected an ordinary desktop workflow") }
         }
         let handoff = dock == "handoff"
         let disconnectLive = dock == "route" || handoff
         if let dock {
-            guard ["inspect", "roundtrip", "editor", "route", "handoff"].contains(dock), display, !roundTrip,
+            guard ["inspect", "roundtrip", "editor", "route", "handoff", "continuity"].contains(dock), display, !roundTrip,
                   env["CHECK_OUTSIDE"] == nil else { return XCTFail("Use a cleared desktop with no other scenarios") }
         }
         let desktopMiss = env["CHECK_OUTSIDE"] == "desktop"
@@ -311,7 +319,7 @@ final class ViewingTests: XCTestCase {
                                     (regrant && refusal) || env["CHECK_INTERRUPTED_REPORT"] != nil) {
             return XCTFail("Use a standalone ordinary desktop calculation for each regrant case")
         }
-        let startsInEditor = dock == "editor" || dock == "route"
+        let startsInEditor = dock == "editor" || dock == "route" || continuity
         if miss && (!display || roundTrip || dock != nil) { return XCTFail("Use the centered display Calculator only") }
         if swipe && (!roundTrip || integrated || !display) { return XCTFail("Use the two-window route") }
         let diagnostics = env["CHECK_DIAGNOSTICS"]
@@ -415,7 +423,16 @@ final class ViewingTests: XCTestCase {
             verifySession()
             let prior = try XCTUnwrap(live.value as? String)
             let point: CGPoint
-            if exposed && item == .safari {
+            if let scratchLine, item == .editor {
+                let before = try XCTUnwrap(pinnedDesktopLabel)
+                XCTAssertEqual(prior, "Sent 5 · " + before)
+                XCTAssertEqual(enabled.value as? String, "Acknowledged 5")
+                point = try verifyText(scratchLine, app: app, surface: surface, enlarge: true,
+                                       editorBacking: try XCTUnwrap(dockRotation), check: verifySession)
+                let fit = app.frame.height / 1080
+                XCTAssertTrue(editorRect(app.frame).insetBy(dx: 10, dy: 10).contains(point))
+                XCTAssertLessThan(point.x, app.frame.midX + (800 - 960) * fit)
+            } else if exposed && item == .safari {
                 // Only the known article heading, above the front Calculator.
                 // Selecting the window must not send a click into its page.
                 XCTAssertTrue(app.staticTexts["desktopControl"].exists)
@@ -439,24 +456,47 @@ final class ViewingTests: XCTestCase {
             let changed = NSPredicate(format: "value BEGINSWITH %@ AND value != %@", "Sent 0 · ", prior)
             let ready = XCTNSPredicateExpectation(predicate: changed, object: live)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
-            if handoff || exposed {
+            if handoff || exposed || continuity {
                 // A counter reset alone is insufficient proof of a new grant.
                 let old = prior.components(separatedBy: " · ")
                 let new = try XCTUnwrap(live.value as? String).components(separatedBy: " · ")
                 XCTAssertTrue(old.count == 2 && new.count == 2 && !old[1].isEmpty &&
                               !new[1].isEmpty && new[0] == "Sent 0" && old[1] != new[1])
+                if continuity {
+                    pinnedDesktopLabel = new[1]
+                    XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
+                }
             }
             XCTAssertTrue(app.staticTexts["desktopControl"].exists)
             verifySession()
         }
         if startsInEditor {
+            if continuity {
+                XCTAssertEqual(try confirmWindow(app, rect: editorRect(initialSurface), desktop: true), dockRotation)
+            }
             print("Editor view only. Verify empty scratch and grant desktop control.")
             XCTAssertTrue(enabled.waitForExistence(timeout: 90))
             verifySession()
             XCTAssertTrue(app.staticTexts["desktopControl"].exists)
-            try exerciseEditor(app, number: a * b, desktop: true)
+            if continuity {
+                let start = try XCTUnwrap(live.value as? String)
+                let label = String(start.dropFirst("Sent 0 · ".count))
+                XCTAssertTrue(!label.isEmpty && start == "Sent 0 · " + label)
+                pinnedDesktopLabel = label
+                verifySession()
+                XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
+                XCTAssertEqual(try confirmWindow(app, rect: editorRect(initialSurface), desktop: true), dockRotation)
+            }
+            let number = continuity ? try XCTUnwrap(Int(env["SCRATCH_NUMBER"] ?? "")) : a * b
+            if continuity { XCTAssertNotEqual(number, a * b) }
+            try exerciseEditor(app, number: number, desktop: true, desktopGrant: pinnedDesktopLabel)
             print("Corrected editor text verified. Check Mac before the Dock switch.")
-            Thread.sleep(forTimeInterval: 8)
+            Thread.sleep(forTimeInterval: continuity ? 45 : 8)
+            if let scratchLine {
+                try verifyText(scratchLine, app: app, surface: surface, enlarge: true,
+                               editorBacking: try XCTUnwrap(dockRotation), check: verifySession)
+                XCTAssertEqual(enabled.value as? String, "Acknowledged 3")
+            }
             try selectApp(.calculator)
             print("New desktop picture. Check Calculator focus and zero.")
             Thread.sleep(forTimeInterval: 7)
@@ -769,6 +809,42 @@ final class ViewingTests: XCTestCase {
             XCTAssertEqual(matches, 2)
         }
         try verifyAnswer(expected)
+        if let scratchLine {
+            verifySession()
+            print("Calculator result verified. Check Mac before returning to scratch.")
+            Thread.sleep(forTimeInterval: 10)
+            verifySession()
+            app.openControls()
+            app.buttons["Fit"].tap()
+            try selectApp(.editor)
+            let grant = try XCTUnwrap(pinnedDesktopLabel)
+            func checkLine(_ line: String) throws -> CGPoint {
+                try verifyText(line, app: app, surface: surface, enlarge: true,
+                               editorBacking: try XCTUnwrap(dockRotation), check: verifySession)
+            }
+            _ = try checkLine(scratchLine)
+            print("Editor restored. Check original window, text and caret before insertion.")
+            Thread.sleep(forTimeInterval: 15)
+            _ = try checkLine(scratchLine)
+            verifySession()
+            XCTAssertEqual(live.value as? String, "Sent 0 · " + grant)
+            XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
+            try exerciseEditor(app, number: a * b, totalOnly: true, desktop: true, desktopGrant: grant)
+            let first = try checkLine(scratchLine), second = try checkLine("total " + expected)
+            XCTAssertLessThan(first.y, second.y)
+            verifySession()
+            XCTAssertEqual(live.value as? String, "Sent 2 · " + grant)
+            print("Editor return complete. Verify both lines and Stop sharing.")
+            XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 45))
+            XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
+            app.buttons["Disconnect"].tap()
+            XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+            app.buttons["Control report"].tap()
+            XCTAssertEqual(try archivePhoneReport(app), [grant])
+            XCTAssertTrue(app.staticTexts["controlReport"].label.contains("peer stopped trigger=none actions=2 handled=2 keyboard=2 "))
+            app.buttons["Done"].tap()
+            return
+        }
         if dock == "roundtrip" || disconnectLive {
             print("Calculator verified twice. Check the Mac before switching.")
             Thread.sleep(forTimeInterval: 7)
@@ -1441,7 +1517,7 @@ private extension XCTestCase {
             check()
             app.openControls()
             if desktop { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
-            if integrated || totalOnly { XCTAssertTrue(app.buttons["Switch to Calculator"].isHittable) }
+            if integrated || (totalOnly && !desktop) { XCTAssertTrue(app.buttons["Switch to Calculator"].isHittable) }
             app.buttons["Keyboard"].tap()
             let field = app.textFields["remoteDraft"]
             XCTAssertTrue(field.waitForExistence(timeout: 3))
@@ -1491,7 +1567,8 @@ private extension XCTestCase {
             receipt(index)
         }
         if totalOnly {
-            send("total " + String(number), deleting: false)
+            if desktop { command("Return", index: 1) }
+            send("total " + String(number), deleting: false, index: desktop ? 2 : 1)
             print("Check Mac TextEdit independently.")
             return
         }
