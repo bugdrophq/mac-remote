@@ -106,8 +106,10 @@ final class ControlSession {
         return true
     }
 
-    #if DEBUG && LOCAL_CALCULATOR_SETUP
+    #if DEBUG
     var releasedMouseOnStop: Bool { (sink as? DesktopInput)?.releasedMouseOnStop == true }
+    #endif
+    #if DEBUG && LOCAL_CALCULATOR_SETUP
     var trialIssue: String? { (sink as? DesktopInput)?.trialIssue }
     #endif
 

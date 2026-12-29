@@ -168,7 +168,7 @@ struct PairingView: View {
                         }
                         Text("This iPhone can control " + app + " until sharing ends.")
                             .foregroundStyle(.red)
-                        #if DEBUG && LOCAL_CALCULATOR_SETUP
+                        #if DEBUG
                         if host.moving { Text("Drag in progress") }
                         #endif
                         Button("Disable Control", action: host.disableControl)
@@ -220,8 +220,10 @@ struct PairingView: View {
                         Text("Selected " + host.destinations.map(\.name).joined(separator: " → ") +
                              ". Bring the starting app forward before sharing the main display.")
                     }
+                    #if DEBUG
+                    if host.mouseUpOnStop { Text("Mouse release posted when sharing ended") }
+                    #endif
                     #if DEBUG && LOCAL_CALCULATOR_SETUP
-                    if host.mouseUpOnStop { Text("Mouse release completed during Stop") }
                     if host.state == .paired && captureAccess {
                         if !host.destinations.isEmpty {
                             let selected = host.destinations
@@ -340,7 +342,12 @@ struct PairingView: View {
                         }
                 }
                 #endif
-                Button("Revoke pairing", role: .destructive, action: host.revoke)
+                HStack(spacing: 24) {
+                    if let disconnect = host.disconnectAction {
+                        Button("Disconnect iPhone", action: disconnect)
+                    }
+                    Button("Revoke pairing", role: .destructive, action: host.revoke)
+                }
             }
         }
         .onAppear {

@@ -20,7 +20,7 @@ final class HostModel: ObservableObject {
     @Published private(set) var controlledApp: String?
     @Published private(set) var desktopControl = false
     var controlEnabled: Bool { controlledApp != nil }
-    #if DEBUG && LOCAL_CALCULATOR_SETUP
+    #if DEBUG
     @Published private(set) var moving = false
     @Published private(set) var mouseUpOnStop = false
     #endif
@@ -314,7 +314,7 @@ final class HostModel: ObservableObject {
                     channel.send(.ignoredOutside(control.id, packet.sequence))
                     return
                 }
-                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                #if DEBUG
                 if case .move = packet.action, !self.moving { self.moving = true }
                 if packet.action.finishesDrag { self.moving = false }
                 #endif
@@ -543,7 +543,7 @@ final class HostModel: ObservableObject {
         (sink as? DesktopInput)?.allowsResize = desktop
         let editKeys = desktop && peerEditKeys && sink.inputMode == .full
         let session = ControlSession(stream: streamID, sink: sink, selectedFrame: frame, desktopEditing: editKeys)
-        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        #if DEBUG
         mouseUpOnStop = false
         #endif
         captureError = nil
@@ -735,7 +735,7 @@ final class HostModel: ObservableObject {
         self.control = nil
         desktopControl = false
         control.stop()
-        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        #if DEBUG
         moving = false
         #endif
         controlledApp = nil
@@ -771,6 +771,15 @@ final class HostModel: ObservableObject {
         peer?.send(.control(streamID, nil, notice: notice, requestID: requestID))
     }
 
+    // A delayed click must never disconnect a replacement session.
+    var disconnectAction: (() -> Void)? {
+        guard state == .connected, trust != nil, let peer else { return nil }
+        return { [weak self, weak peer] in
+            guard let self, let peer, self.state == .connected, self.peer === peer else { return }
+            peer.close()
+        }
+    }
+
     func stopSharing() { stopSharing(.stopped) }
 
     private func stopSharing(_ cause: End) {
@@ -788,7 +797,7 @@ final class HostModel: ObservableObject {
 
     private func endCapture(_ cause: End) {
         let switching = cause == .switching
-        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        #if DEBUG
         let stopping = moving ? control : nil
         #endif
         clearRequest()
@@ -797,8 +806,6 @@ final class HostModel: ObservableObject {
         if cause == .switchFailed { history.note(.switchFailed) }
         if cause == .captureFailed { history.note(.captureFailed) }
         history.note(switching ? .switching : .stopped)
-        #endif
-        #if DEBUG && LOCAL_CALCULATOR_SETUP
         if let stopping { mouseUpOnStop = stopping.releasedMouseOnStop }
         #endif
         displayed = false

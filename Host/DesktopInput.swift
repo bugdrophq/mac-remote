@@ -949,7 +949,7 @@ final class DesktopInput: InputSink {
         event.postToPid(pid)
     }
 
-    #if DEBUG && LOCAL_CALCULATOR_SETUP
+    #if DEBUG
     private(set) var releasedMouseOnStop = false
     #endif
 
@@ -971,7 +971,7 @@ final class DesktopInput: InputSink {
     func releaseDrag() {
         windowDrag = nil
         dragging = false
-        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        #if DEBUG
         releasedMouseOnStop = drag.finish()
         #else
         drag.finish()

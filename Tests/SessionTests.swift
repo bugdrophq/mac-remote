@@ -600,6 +600,58 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor
+    func testMacDisconnectDuringDragPreservesPairingAndIgnoresStaleClick() async throws {
+        let (host, client, mac, phone, _) = fixture()
+        defer { host.shutdown() }
+        let saved = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        mac.record = saved
+        phone.record = saved
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        XCTAssertNil(host.disconnectAction)
+        client.reconnect(only: .calculator)
+        try await until { host.state == .connected && client.state == .connected }
+        let close = try XCTUnwrap(host.disconnectAction)
+        let source = SyntheticSource(.calculator)
+        host.startSharing(source)
+        source.deliver?(try await VideoTests.frame()) {}
+        try await until { host.displayed && client.hasPicture }
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        XCTAssertTrue(client.send(.begin(.zero)))
+        try await until { client.applied == 1 }
+        XCTAssertTrue(client.send(.move(CGPoint(x: 0.1, y: 0.1))))
+        try await until { client.applied == 2 }
+        #if DEBUG
+        XCTAssertTrue(host.moving)
+        #endif
+        close()
+        close()
+        try await until { host.state == .paired && client.video == nil }
+        XCTAssertNil(host.disconnectAction)
+        XCTAssertNil(host.sharing)
+        XCTAssertFalse(host.controlEnabled || client.hasPicture)
+        XCTAssertNil(client.grant)
+        XCTAssertFalse(client.send(.drop(.zero)))
+        XCTAssertEqual(source.sink.releases, 1)
+        #if DEBUG
+        XCTAssertFalse(host.moving)
+        XCTAssertTrue(host.history.report.contains("lifecycle disconnected"))
+        XCTAssertTrue(host.history.report.contains("releaseRequested=true"))
+        #endif
+        client.restore()
+        client.reconnect()
+        try await until { host.state == .connected && client.state == .connected }
+        close()
+        XCTAssertNotNil(host.disconnectAction)
+        XCTAssertNil(client.video)
+        XCTAssertNil(client.grant)
+        XCTAssertFalse(host.controlEnabled)
+        XCTAssertEqual(source.sink.releases, 1)
+    }
+
+    @MainActor
     func testTwoLossesAndDisableInOneStream() async throws {
         let (host, client, mac, phone, _) = fixture()
         defer { host.shutdown() }
