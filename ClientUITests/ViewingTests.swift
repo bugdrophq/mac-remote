@@ -266,6 +266,8 @@ final class ViewingTests: XCTestCase {
         let trackpad = env["CHECK_TRACKPAD"] == "1"
         let desktopAim = display && trackpad
         let viewport = env["CHECK_DESKTOP_VIEWPORT"] == "1"
+        let rotate = env["CHECK_FITTED_ROTATION"] == "1"
+        if rotate && !viewport { return XCTFail("Use rotation with the ordinary desktop viewport case") }
         if desktopAim || viewport {
             guard ordinary && dock == nil && !miss && !regrant && !(desktopAim && viewport)
                     && env["CHECK_INTERRUPTED_REPORT"] == nil else {
@@ -335,6 +337,7 @@ final class ViewingTests: XCTestCase {
             }
         }
         let orientation = XCUIDevice.shared.orientation
+        var portrait = false
         // Center the basic Calculator on the test display before reconnecting.
         // Both pinches are phone gestures. A grant resets the viewport to fit.
         func enlargeDesktop() {
@@ -347,8 +350,12 @@ final class ViewingTests: XCTestCase {
             XCTAssertTrue(enabled.exists && live.exists && live.label == "Live · " + target)
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.alerts.firstMatch.exists)
-            XCTAssertEqual(surface.frame, initialSurface)
-            XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
+            if portrait {
+                XCTAssertEqual(surface.frame, app.frame)
+                XCTAssertEqual(surface.frame.width, initialSurface.height, accuracy: 1)
+                XCTAssertEqual(surface.frame.height, initialSurface.width, accuracy: 1)
+            } else { XCTAssertEqual(surface.frame, initialSurface) }
+            XCTAssertEqual(XCUIDevice.shared.orientation, portrait ? .portrait : orientation)
             if let pinnedDesktopLabel {
                 XCTAssertTrue(app.staticTexts["desktopControl"].exists &&
                               (live.value as? String)?.hasSuffix(" · " + pinnedDesktopLabel) == true)
@@ -570,6 +577,29 @@ final class ViewingTests: XCTestCase {
             Thread.sleep(forTimeInterval: 9)
         }
         // Basic Calculator has four columns. Multiplication is next to 9.
+        func fittedTap(_ column: Int, index: Int) throws {
+            func locate() throws -> CGPoint {
+                verifySession()
+                let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+                verifySession()
+                return try XCTUnwrap(CalculatorPixels.fittedKey(image, screen: app.frame.size, column: column))
+            }
+            let first = try locate()
+            let fresh = try locate()
+            XCTAssertLessThan(hypot((first.x - fresh.x) * app.frame.width,
+                                    (first.y - fresh.y) * app.frame.height), 2)
+            verifySession()
+            XCTAssertTrue(enabled.value as? String == "Acknowledged \(index)" &&
+                          live.value as? String == "Sent \(index) · " + (pinnedDesktopLabel ?? ""))
+            app.coordinate(withNormalizedOffset: CGVector(dx: fresh.x, dy: fresh.y)).tap()
+            let receipt = NSPredicate(format: "value == %@", "Acknowledged \(index + 1)")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: receipt, object: enabled)],
+                                          timeout: 3), .completed)
+            try inspectCenter(portrait ? "Portrait fitted digit" : "Landscape fitted multiply")
+            print("Fitted tap \(index + 1) acknowledged. Check Mac Calculator.")
+            Thread.sleep(forTimeInterval: 9)
+            verifySession()
+        }
         let keys = [(a - 7, 0), (3, 0), (digits[1] - 7, 0), (digits[2] - 7, 0), (3, 3)]
         for (index, (column, row)) in keys.enumerated() {
             if viewport && index == 1 {
@@ -578,10 +608,30 @@ final class ViewingTests: XCTestCase {
                 XCTAssertFalse(app.buttons["Keyboard"].exists)
                 app.buttons["Fit"].tap()
                 try inspectCenter("Desktop after Fit")
+                if rotate {
+                    try fittedTap(column, index: index)
+                    continue
+                }
                 enlargeDesktop()
                 verifySession()
                 XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
                 reference = baseline
+            }
+            if rotate && index == 2 {
+                verifySession()
+                XCUIDevice.shared.orientation = .portrait
+                portrait = true
+                verifySession()
+                app.checkControls(keyboard: false)
+                try inspectCenter("Portrait fitted")
+                try fittedTap(column, index: index)
+                XCUIDevice.shared.orientation = orientation
+                portrait = false
+                verifySession()
+                app.checkControls(keyboard: false)
+                enlargeDesktop()
+                reference = baseline
+                continue
             }
             if zoomed && index == 1 {
                 verifySession()

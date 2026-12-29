@@ -57,6 +57,38 @@ struct CalculatorPixels {
         func point(column: Int, row: Int) -> CGPoint {
             CGPoint(x: origin.x + CGFloat(column) * dx, y: origin.y + CGFloat(row) * dy)
         }
+
+        // The top digit row on the centered 1920 × 1080 fixture. Reject a
+        // shifted, stretched or still-zoomed crop before mapping into Fit.
+        func fittedKey(column: Int, screen: CGSize) -> CGPoint? {
+            guard (0...3).contains(column), screen.width > 0, screen.height > 0,
+                  abs(dx * 640 - 54) < 4, abs(dy * 320 - 54) < 4,
+                  abs((origin.x - 0.5) * 640 + 81) < 5,
+                  abs((origin.y - 0.5) * 320 + 19) < 5 else { return nil }
+            let scale = min(screen.width / 1920, screen.height / 1080)
+            let key = point(column: column, row: 0)
+            return CGPoint(x: 0.5 + (key.x - 0.5) * 640 * scale / screen.width,
+                           y: 0.5 + (key.y - 0.5) * 320 * scale / screen.height)
+        }
+    }
+
+    // Read a small, centered area at the fitted desktop scale. Only the
+    // current image supplies the key positions, including after rotation.
+    static func fittedKey(_ image: CGImage, screen: CGSize, column: Int) throws -> CGPoint? {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let rotated = w < h && screen.width > screen.height
+        guard screen.width > 0, screen.height > 0,
+              abs((rotated ? h / w : w / h) - screen.width / screen.height) < 0.005 else { return nil }
+        let scale = min((rotated ? h : w) / 1920, (rotated ? w : h) / 1080)
+        let width = (rotated ? 320 : 640) * scale
+        let height = (rotated ? 640 : 320) * scale
+        guard let patch = image.cropping(to: CGRect(x: (w - width) / 2, y: (h - height) / 2,
+                                                    width: width, height: height)) else { return nil }
+        for contrast in [false, true] {
+            let sample = try CalculatorPixels(patch, highContrast: contrast, fullScreen: true)
+            if sample.keypad, let grid = sample.grid { return grid.fittedKey(column: column, screen: screen) }
+        }
+        return nil
     }
 
     init(_ image: CGImage, highContrast: Bool = false, fullScreen: Bool = false) throws {
