@@ -691,6 +691,26 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(accepts(5, window: nil))
     }
 
+    func testSwitchedCaptureNeedsOriginalAndBindingForSameWindowAndSelectionMode() {
+        let frame = CGRect(x: 100, y: 60, width: 610, height: 860)
+        let focus = DesktopInput.Foreground(name: "Editor", owner: 7, window: 11, frame: frame,
+                                             element: AXUIElementCreateApplication(7))
+        let sibling = DesktopInput.Foreground(name: "Editor", owner: 7, window: 12, frame: frame,
+                                               element: focus.element)
+        for visible in [false, true] {
+            var destination = focus
+            destination.visibleSelection = visible
+            var wrongMode = focus
+            wrongMode.visibleSelection = !visible
+            XCTAssertTrue(destination.matchesCapture(original: focus, bound: destination))
+            XCTAssertFalse(destination.matchesCapture(original: nil, bound: destination))
+            XCTAssertFalse(destination.matchesCapture(original: sibling, bound: destination))
+            XCTAssertFalse(destination.matchesCapture(original: focus, bound: nil))
+            XCTAssertFalse(destination.matchesCapture(original: focus, bound: sibling))
+            XCTAssertFalse(destination.matchesCapture(original: focus, bound: wrongMode))
+        }
+    }
+
     func testExposedDocumentRejectsOcclusionAndNewSiblingWithoutFocusChange() {
         let display = CGRect(x: 0, y: 0, width: 1920, height: 1080)
         let frame = CGRect(x: 200, y: 80, width: 920, height: 800)

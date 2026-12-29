@@ -60,7 +60,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                 // foreground. Use that check once on every validation, both
                 // before and after encoding. Never carry it across frames.
                 guard stream != nil, expectedDisplayID == displayID, requiredFocus == nil,
-                      originalFocus == destination, captureBinding?.validates(destination) == true
+                      destination.matchesCapture(original: originalFocus, bound: captureBinding?.boundDisplayFocus)
                 else { return false }
             } else if originalFocus != nil && foreground == nil { return false }
         }

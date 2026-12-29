@@ -310,7 +310,7 @@ final class DesktopInput: InputSink {
     private(set) var movedWindow: Foreground?
     private let trial: ReadingTrial?
     func validates(_ article: ReadingTrial) -> Bool { trial === article }
-    func validates(_ destination: Foreground) -> Bool { window == nil && foreground == destination }
+    var boundDisplayFocus: Foreground? { window == nil ? foreground : nil }
     #if DEBUG && LOCAL_CALCULATOR_SETUP
     var trialIssue: String? { trial?.lastIssue ?? failure?.rawValue }
     #endif
@@ -364,6 +364,12 @@ final class DesktopInput: InputSink {
         var scratch: ScratchDocument?
         private(set) var continuingWindow = false
         var visibleSelection = false
+
+        func matchesCapture(original: Self?, bound: Self?) -> Bool {
+            // Original focus records window identity. The input binding must
+            // also retain the stricter checks of a visible-window selection.
+            original == self && bound == self && bound?.visibleSelection == visibleSelection
+        }
 
         // A desktop drag changes the bounds of the already focused window.
         // It must never activate the application or pick a sibling window.
