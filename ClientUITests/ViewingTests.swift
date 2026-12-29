@@ -2105,6 +2105,8 @@ private extension XCTestCase {
         let roundTrip = ordinary && display && connected == nil
         let lengths = ProcessInfo.processInfo.environment["CHECK_LENGTHS"] == "1"
         guard !lengths || roundTrip else { return XCTFail("Use the isolated article on the ordinary desktop") }
+        let drawer = ProcessInfo.processInfo.environment["CHECK_DRAWER"] == "1"
+        guard !drawer || roundTrip && !lengths else { return XCTFail("Use the standalone desktop article") }
         let shortStrokes = roundTrip || dockRotation != nil
         var grant: String?
         func foreground() {
@@ -2234,6 +2236,59 @@ private extension XCTestCase {
         var page = try read()
         let departure = try XCTUnwrap(page[first])
         XCTAssertEqual(departure.y, try XCTUnwrap(initial[first]).y, accuracy: 3)
+        if drawer {
+            let label = try XCTUnwrap(grant)
+            func localOnly() {
+                check(granted: true)
+                XCTAssertTrue(live.value as? String == "Sent 0 · " + label)
+                XCTAssertEqual(control.value as? String, "Acknowledged 0")
+            }
+            // Start between the two buttons, never on Disconnect or Done.
+            localOnly()
+            app.openControls(swipe: true)
+            let left = app.buttons["Disconnect"].frame
+            let right = app.buttons["Done"].frame
+            XCTAssertTrue(frame.contains(left) && frame.contains(right) && left.width > 0 && right.width > 0)
+            XCTAssertEqual(left.midY, right.midY, accuracy: 3)
+            XCTAssertGreaterThan(right.minX - left.maxX, 80)
+            let grip = CGPoint(x: (left.maxX + right.minX) / 2, y: left.midY)
+            localOnly()
+            at(grip).press(forDuration: 0.05, thenDragTo: at(CGPoint(x: grip.x, y: grip.y + 65)))
+            XCTAssertTrue(app.buttons["Done"].waitForNonExistence(timeout: 3))
+            XCTAssertTrue(app.buttons["Controls"].isHittable)
+            localOnly()
+            surface.pinch(withScale: 1.12, velocity: 1)
+            let enlarged = try XCTUnwrap(read()[first])
+            XCTAssertLessThan(enlarged.y, departure.y - 4)
+            localOnly()
+            // Locate a real black margin before the local one-finger pan.
+            let shot = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+            let image = CIImage(cgImage: shot).oriented(try XCTUnwrap(rotation))
+            let strip = image.transformed(by: CGAffineTransform(scaleX: screen.width / image.extent.width,
+                                                               y: screen.height / image.extent.height))
+            var samples = [UInt8](repeating: 0, count: 100 * 4)
+            context.render(strip, toBitmap: &samples, rowBytes: samples.count,
+                           bounds: CGRect(x: 0, y: floor(frame.midY), width: 100, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            let edge = try XCTUnwrap((0..<100).first { x in samples[(4*x)...(4*x+2)].contains { $0 > 15 } })
+            XCTAssertTrue((30...70).contains(edge), "Recheck zoomed letterbox")
+            // Keep the entire stroke below the landscape camera cutout.
+            let margin = CGPoint(x: CGFloat(edge) * 0.65, y: frame.height * 0.70)
+            localOnly()
+            at(margin).press(forDuration: 0.05, thenDragTo: at(CGPoint(x: margin.x, y: margin.y + 55)))
+            let shifted = try XCTUnwrap(read()[first])
+            XCTAssertGreaterThan(shifted.y, enlarged.y + 6)
+            XCTAssertEqual(shifted.x, enlarged.x, accuracy: 3)
+            localOnly()
+            print("Reading drawer and margin pan verified. Check zero scroll on Mac.")
+            Thread.sleep(forTimeInterval: 6)
+            localOnly()
+            app.openControls()
+            app.buttons["Fit"].tap()
+            let reset = try XCTUnwrap(read()[first])
+            XCTAssertLessThan(hypot(reset.x - departure.x, reset.y - departure.y), 3)
+            localOnly()
+        }
         let bottom = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.81)
         let top = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.43)
         XCTAssertLessThan(departure.y, bottom.y)
@@ -2261,6 +2316,21 @@ private extension XCTestCase {
                 app.buttons["Done"].tap()
                 XCTAssertTrue(grants == [grant])
                 XCTAssertTrue(detail.contains("peer stopped trigger=none actions=\(count) handled=\(count) keyboard=0 "))
+                if drawer {
+                    let lines = detail.split(separator: "\n")
+                    XCTAssertEqual(lines.filter { $0.hasSuffix(" drawerOpen") }.count, 3)
+                    XCTAssertEqual(lines.filter { $0.hasSuffix(" drawerClosed") }.count, 3)
+                    let gestures = lines.filter { $0.contains("commands=") }
+                    XCTAssertEqual(gestures.count, count + 2)
+                    XCTAssertTrue(gestures[0].contains("direct pinch") && gestures[0].hasSuffix("commands=none"))
+                    XCTAssertTrue(gestures[1].contains("direct pan") && gestures[1].contains("zoom margin ") &&
+                                  gestures[1].hasSuffix("commands=none"))
+                    for (index, line) in gestures.dropFirst(2).enumerated() {
+                        let kind = index == count - 1 ? "tap" : "scroll"
+                        XCTAssertTrue(line.contains("direct \(kind) ended fingers=1") &&
+                                      line.hasSuffix("commands=\(index + 1)-\(index + 1)"))
+                    }
+                }
                 if lengths {
                     let gestures = detail.split(separator: "\n").filter { $0.contains("commands=") }
                     XCTAssertEqual(gestures.count, 4)

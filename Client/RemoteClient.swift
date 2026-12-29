@@ -239,7 +239,16 @@ private struct DesktopView: View {
         VStack(spacing: 12) {
             HStack {
                 Button("Disconnect", role: .destructive, action: client.restore)
-                Spacer()
+                Capsule()
+                    .fill(.secondary)
+                    .frame(width: 38, height: 5)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 12).onEnded { drag in
+                        let travel = drag.translation
+                        if travel.height >= 32 && travel.height > abs(travel.width) { closePanel() }
+                    })
+                    .accessibilityHidden(true)
                 Button("Done", action: closePanel).bold()
             }
             if grant == nil {
