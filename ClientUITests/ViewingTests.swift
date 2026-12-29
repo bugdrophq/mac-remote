@@ -971,7 +971,7 @@ final class ScratchTests: XCTestCase {
             XCTAssertTrue(field.waitForExistence(timeout: 4))
             let value = field.value as? String ?? ""
             XCTAssertTrue(value.isEmpty || value == "Plain text")
-            XCTAssertTrue(app.buttons["Send"].exists && !app.buttons["Send"].isEnabled)
+            XCTAssertTrue(app.buttons["sendDraft"].exists && !app.buttons["sendDraft"].isEnabled)
             if attempt == 1 {
                 field.tap()
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
@@ -1118,8 +1118,24 @@ private extension XCTestCase {
             field.typeText(text)
             check()
             XCTAssertTrue(field.value as? String == text)
-            app.buttons["Send"].tap()
-            receipt(deleting ? 3 : index)
+            let send = app.buttons["sendDraft"]
+            XCTAssertTrue(send.isEnabled && send.isHittable && send.label == "Send")
+            let bounds = send.frame
+            XCTAssertTrue(bounds.width >= 44 && bounds.height >= 44 && app.frame.contains(bounds))
+            XCTAssertFalse(app.keyboards.firstMatch.frame.intersects(bounds))
+            check()
+            XCTAssertTrue(send.frame == bounds && field.value as? String == text)
+            send.tap()
+            let sequence = deleting ? 3 : index
+            if let desktopGrant {
+                let sent = NSPredicate(format: "value == %@", "Sent \(sequence) · " + desktopGrant)
+                let dispatch = XCTNSPredicateExpectation(predicate: sent, object: live)
+                if XCTWaiter.wait(for: [dispatch], timeout: 3) != .completed {
+                    print("Draft dispatch missing. Editor open: \(field.exists), button visible: \(send.exists).")
+                    return XCTFail("No verified dispatch after one Send tap")
+                }
+            }
+            receipt(sequence)
             XCTAssertFalse(field.exists)
         }
         func command(_ title: String, index: Int) {

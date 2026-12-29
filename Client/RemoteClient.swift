@@ -316,18 +316,24 @@ private struct DesktopView: View {
                 .textInputAutocapitalization(.never)
                 .focused($editing)
                 .accessibilityIdentifier("remoteDraft")
-            Button("Delete") {
+            Button {
                 if client.grant == grant { client.send(.delete) }
+            } label: {
+                Text("Delete").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
-            Button("Send") {
+            Button {
                 if client.grant == grant && client.send(.text(draft)) {
                     draft = ""
                     closePanel()
                 }
+            } label: {
+                Text("Send").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
+            .accessibilityIdentifier("sendDraft")
             .disabled(!RemoteAction.text(draft).valid(dragging: false))
         }
-        .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal).padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
         .padding(6)
         .onAppear { editing = true }
     }
