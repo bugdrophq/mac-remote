@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase 0 in progress.** Pairing through handheld controls are integrated. Verify the desktop grant merge next. Preserve unfinished phone testing work for A.
+**Phase A in progress.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). Preserve both reports before replacing either running app.
 
 ## Active plan
 
@@ -18,8 +18,8 @@ Phase 0 and the A–D checklists below replace the previous scheduling order. Th
 - [x] **Control and recovery.** Review the separate input grant, foreground checks, cancellation and recovery together. Combine dependent changes if an intermediate state is unsuitable to merge.
 - [x] **Window switching.** Reconcile the selected-window, navigation, editing, interruption and integration checkpoints. Preserve evidence of partial and failed runs.
 - [x] **Handheld controls and diagnostics.** Review gestures, the full-screen layout, scoped reports and recovery behavior.
-- [ ] **Desktop control.** Review desktop authorization, window targeting, Dock transitions and known limitations. Keep the restricted-host evidence distinct from ordinary desktop acceptance.
-- [ ] **Reconcile.** Compare the merged tree to the intended implementation and account for every difference. Preserve local recovery refs, move continuing work onto current main and verify the Phase A edits survived. No release or distribution.
+- [x] **Desktop control.** Review desktop authorization, window targeting, Dock transitions and known limitations. Keep the restricted-host evidence distinct from ordinary desktop acceptance.
+- [x] **Reconcile.** Compare the merged tree to the intended implementation and account for every difference. Preserve local recovery refs, move continuing work onto current main and verify the Phase A edits survived. No release or distribution.
 
 **For each PR** check the complete diff, branch ancestry, PR text and publication hygiene. Obtain independent review on the actual change. Verify local tests, both builds where applicable and relevant physical evidence. Address findings and repeat affected checks. Mark ready when useful and monitor CI, required reviews and unresolved feedback. Recheck the base and reviewed head immediately before merge. Respect branch protections. After merging, verify the resulting main tree and post-merge jobs. Record the PR, revision, evidence and any remaining limits in the experiment log. Distinguish absent CI from passing CI.
 

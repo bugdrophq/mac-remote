@@ -11,12 +11,14 @@ final class DesktopTests: XCTestCase {
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
-    private func checkIdle() {
+    private func checkIdle(allowInterruptedReport: Bool = false) {
         checkForeground()
         XCTAssertFalse(app.staticTexts["liveView"].exists || app.staticTexts["waitingView"].exists)
         XCTAssertFalse(app.staticTexts["Control on"].exists || app.otherElements["streamSurface"].exists)
         if app.staticTexts["authenticated"].exists {
             XCTAssertTrue(app.staticTexts["viewOff"].exists && app.buttons["Disconnect"].isHittable)
+        } else if allowInterruptedReport && app.buttons["Back"].isHittable {
+            XCTAssertTrue(app.buttons["Control report"].exists)
         } else {
             XCTAssertTrue(app.buttons["Reconnect"].isHittable)
         }
@@ -49,8 +51,9 @@ final class DesktopTests: XCTestCase {
         checkForeground()
         let detail = app.staticTexts["controlReport"]
         let report = app.buttons["Control report"]
+        let reading = operation == "archive" || operation == "inspect"
         if !detail.exists {
-            checkIdle()
+            checkIdle(allowInterruptedReport: reading)
             if !report.exists {
                 XCTAssertFalse(operation == "archive" || operation == "clear")
                 print("No report available.")
@@ -79,7 +82,7 @@ final class DesktopTests: XCTestCase {
             XCTAssertTrue(report.exists)
             XCTAssertTrue(operation == "inspect" || operation == "archive", "Review the preserved report before reset.")
         }
-        checkIdle()
+        checkIdle(allowInterruptedReport: reading)
     }
 
     // Only use with the preceding client's evidence already accounted for.

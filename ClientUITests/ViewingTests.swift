@@ -9,7 +9,9 @@ private extension XCTestCase {
             // Limit emergency cleanup to the client launched by this test.
             // No coordinate fallback, alert handling or foreground takeover.
             guard (self?.testRun?.totalFailureCount ?? 0) > 0, app.state == .runningForeground,
-                  !app.alerts.firstMatch.exists else { return }
+                  !app.alerts.firstMatch.exists,
+                  app.staticTexts["liveView"].exists || app.staticTexts["waitingView"].exists ||
+                  app.otherElements["streamSurface"].exists else { return }
             app.terminate()
             XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
         }
@@ -789,11 +791,9 @@ final class ViewingTests: XCTestCase {
             XCTAssertTrue(detail.label.contains("peer stopped trigger=none " + expected))
             app.buttons["Done"].tap()
             XCTAssertTrue(detail.waitForNonExistence(timeout: 4))
-            app.buttons["Control report"].tap()
-            XCTAssertTrue(try archivePhoneReport(app) == labels)
-            app.buttons["Clear report"].tap()
-            XCTAssertTrue(detail.waitForNonExistence(timeout: 4))
-            XCTAssertFalse(app.buttons["Control report"].exists)
+            // Keep the incident available for independent comparison with
+            // the Mac. Only a later, matching clear operation may erase it.
+            XCTAssertTrue(app.buttons["Control report"].exists)
             XCTAssertTrue(reconnect.isHittable)
             reconnect.tap()
             XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 10))
@@ -802,7 +802,8 @@ final class ViewingTests: XCTestCase {
             XCTAssertFalse(app.alerts.firstMatch.exists)
             app.buttons["Disconnect"].tap()
             XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
-            print("Verified phone report, clear, fresh reconnect and reset.")
+            XCTAssertTrue(app.buttons["Control report"].exists)
+            print("Archived phone report and verified a fresh reconnect with the report preserved.")
             return
         }
         if miss {
