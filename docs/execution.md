@@ -118,7 +118,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [x] **Suspension.** Background the phone with an unsent draft. Resume and reconnect. Verify discarded draft, fresh picture and fresh authorization.
 - [x] **Host restart.** Restart only the test host. Verify the old session ends, saved pairing works and neither viewing nor control resumes without approval.
 - [ ] **Unexpected loss.** Preserve paired reports. Verify the displayed explanation, request control once, reauthorize locally and confirm the next tap succeeds without replay.
-- [ ] **Synthetic safeguards.** Exercise lock, secure input, system prompts, ambiguous targets, local takeover, stale commands, old frames and invalid grants. Assert no delivery and release of held input as applicable.
+- [x] **Synthetic safeguards.** Exercise lock, secure input, system prompts, ambiguous targets, local takeover, stale commands, old frames and invalid grants. Assert no delivery and release of held input as applicable.
 - [ ] **Deferred.** Physical LAN interruption needs separate scheduling. Keep it distinct from app disconnect and host restart.
 
 #### B9 · Integrated everyday use
