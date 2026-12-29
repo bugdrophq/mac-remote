@@ -1041,20 +1041,37 @@ final class ScratchTests: XCTestCase {
         XCTAssertFalse(control.exists || app.buttons["Keyboard"].exists)
         print("Scratch view only. Waiting for the session grant.")
         XCTAssertTrue(control.waitForExistence(timeout: 60))
+        var grant: String?
+        if display && commands {
+            let start = try XCTUnwrap(live.value as? String)
+            XCTAssertTrue(start.hasPrefix("Sent 0 · "))
+            grant = try XCTUnwrap(start.components(separatedBy: " · ").last)
+            XCTAssertFalse(grant == "")
+        }
         try exerciseEditor(app, number: number, display: display, commands: commands, selection: selection,
-                           desktop: display && commands)
+                           desktop: grant != nil, desktopGrant: grant)
         XCTAssertTrue(off.waitForExistence(timeout: 40))
         XCTAssertFalse(control.exists || live.exists || surface.exists || app.buttons["Keyboard"].exists)
         foreground()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+        if let grant {
+            foreground()
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+            app.buttons["Control report"].tap()
+            let grants = try archivePhoneReport(app)
+            let detail = app.staticTexts["controlReport"].label
+            app.buttons["Done"].tap()
+            XCTAssertTrue(grants == [grant])
+            XCTAssertTrue(detail.contains("peer stopped trigger=none actions=13 handled=13 keyboard=13 "))
+        }
     }
 }
 
 private extension XCTestCase {
     func exerciseEditor(_ app: XCUIApplication, number: Int, display: Bool = true, commands: Bool = false,
                         selection: Bool = false, integrated: Bool = false, totalOnly: Bool = false,
-                        desktop: Bool = false) throws {
+                        desktop: Bool = false, desktopGrant: String? = nil) throws {
         let target = display ? "Main display" : "TextEdit"
         let control = app.staticTexts["Control on"], live = app.staticTexts["liveView"]
         let surface = app.otherElements["streamSurface"]
@@ -1066,12 +1083,16 @@ private extension XCTestCase {
             foreground()
             XCTAssertTrue(live.exists && live.label == "Live · " + target && control.exists && surface.exists)
             if desktop { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
+            if let desktopGrant { XCTAssertTrue((live.value as? String)?.hasSuffix(" · " + desktopGrant) == true) }
         }
         func receipt(_ index: Int) {
             #if DEBUG
             let match = NSPredicate(format: "value == %@", "Acknowledged \(index)")
             let wait = XCTNSPredicateExpectation(predicate: match, object: control)
             XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 4), .completed)
+            if let desktopGrant {
+                XCTAssertTrue(live.value as? String == "Sent \(index) · " + desktopGrant)
+            }
             print("Scratch receipt \(index)")
             #endif
             check()
