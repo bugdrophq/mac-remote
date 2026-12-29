@@ -92,7 +92,7 @@ extension DesktopInput {
             return [base, base + "#start", base + "#arrival"].contains(url.absoluteString)
         }
 
-        private static func ancestor(_ hit: AXUIElement, role: String) -> AXUIElement? {
+        static func ancestor(_ hit: AXUIElement, role: String) -> AXUIElement? {
             var item = hit
             for _ in 0..<12 {
                 guard let name = attribute(item, kAXRoleAttribute as CFString) as? String else { return nil }
@@ -309,37 +309,53 @@ extension DesktopInput {
             return min(1, max(0, value - Double(delta) / distance))
         }
 
-        func scroll(_ delta: Int, before deadline: ContinuousClock.Instant) -> Bool {
+        struct ScrollChange: Equatable {
+            let bar: AXUIElement
+            let current: Double
+            let next: Double
+
+            func apply() -> Bool {
+                AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as NSNumber) == .success
+            }
+        }
+
+        static func change(web: AXUIElement, area: AXUIElement, window: AXUIElement,
+                           height: CGFloat, delta: Int) -> ScrollChange? {
             var size = CGSize.zero
-            #if DEBUG && LOCAL_CALCULATOR_SETUP
-            lastIssue = "Cannot verify article scrollbar."
-            #endif
             var writable = DarwinBoolean(false)
-            guard let parent = Self.ancestor(web, role: kAXScrollAreaRole), CFEqual(parent, scrollArea),
+            guard let parent = ancestor(web, role: kAXScrollAreaRole), CFEqual(parent, area),
                   let value = attribute(parent, kAXVerticalScrollBarAttribute as CFString),
                   CFGetTypeID(value) == AXUIElementGetTypeID(),
                   let dimensions = attribute(web, kAXSizeAttribute as CFString),
                   CFGetTypeID(dimensions) == AXValueGetTypeID(),
-                  AXValueGetValue(dimensions as! AXValue, .cgSize, &size) else { return false }
+                  AXValueGetValue(dimensions as! AXValue, .cgSize, &size) else { return nil }
             let bar = value as! AXUIElement
             guard attribute(bar, kAXRoleAttribute as CFString) as? String == kAXScrollBarRole,
-                  let window = attribute(bar, kAXWindowAttribute as CFString), CFEqual(window, front),
+                  let front = attribute(bar, kAXWindowAttribute as CFString), CFEqual(window, front),
                   let amount = attribute(bar, kAXValueAttribute as CFString) as? Double,
-                  let next = Self.scrollValue(amount, delta: delta, visibleHeight: viewport.height, pageHeight: size.height),
+                  let next = scrollValue(amount, delta: delta, visibleHeight: height, pageHeight: size.height),
                   AXUIElementIsAttributeSettable(bar, kAXValueAttribute as CFString, &writable) == .success,
-                  writable.boolValue, AXUIElementSetMessagingTimeout(bar, 0.1) == .success,
-                  current else { return false }
+                  writable.boolValue, AXUIElementSetMessagingTimeout(bar, 0.1) == .success else { return nil }
+            return ScrollChange(bar: bar, current: amount, next: next)
+        }
+
+        func scroll(_ delta: Int, before deadline: ContinuousClock.Instant) -> Bool {
+            #if DEBUG && LOCAL_CALCULATOR_SETUP
+            lastIssue = "Cannot verify article scrollbar."
+            #endif
+            guard let change = Self.change(web: web, area: scrollArea, window: front,
+                                           height: viewport.height, delta: delta), current else { return false }
             guard ContinuousClock.now < deadline else {
                 #if DEBUG && LOCAL_CALCULATOR_SETUP
                 lastIssue = "Scroll deadline expired."
                 #endif
                 return false
             }
-            let result = AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as NSNumber)
+            let applied = change.apply()
             #if DEBUG && LOCAL_CALCULATOR_SETUP
-            if result != .success { lastIssue = "Safari refused the scrollbar change." }
+            if !applied { lastIssue = "Safari refused the scrollbar change." }
             #endif
-            return result == .success
+            return applied
         }
 
         func arrivalLink(_ hit: AXUIElement) -> AXUIElement? {
