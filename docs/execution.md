@@ -105,7 +105,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B7 · Finder and files
 
-- [x] **Navigate.** Start in a Finder window opened directly to the run folder. Visit its child and return. Verify the expected synthetic names. Keep all navigation and file operations inside that folder.
+- [ ] **Navigate.** Start in a Finder window opened directly to the run folder. Visit its child and return. Verify the expected synthetic names. Keep all navigation and file operations inside that folder.
 - [ ] **Select.** Select one and then multiple test items. Confirm the exact selection without changing other files.
 - [ ] **Organize.** Create and rename a folder. Move a disposable file into it. Verify it exists once at the destination and no longer at the source.
 - [ ] **Open and save.** Open the test file, edit it, save under a fresh name inside the test folder and reopen to verify text. Cancel another dialog and verify no file was created. Never overwrite an existing file.
