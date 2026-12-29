@@ -1111,8 +1111,10 @@ final class ScratchTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["CLEARED_DISPLAY_EDITOR"] == "1" && env["SCRATCH_ONLY"] == nil)
         let editing = env["CHECK_EDIT_KEYS"] == "1"
+        let selection = env["CHECK_SELECTION"] == "1"
+        if selection && !editing { return XCTFail("Selection needs desktop editing") }
         if editing && env["ORDINARY_DESKTOP"] != "1" { return XCTFail("Use the ordinary desktop") }
-        try correction(display: true, commands: editing)
+        try correction(display: true, commands: editing, selection: selection)
     }
 
     // The operator changes focus only between verified disposable windows.
@@ -1261,6 +1263,7 @@ final class ScratchTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         launchForMeasurement(app)
+        if display && selection { XCUIDevice.shared.orientation = .landscapeLeft }
         let reconnect = app.buttons[display ? "Reconnect" : "textEditOnly"]
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         func foreground() {
@@ -1278,6 +1281,10 @@ final class ScratchTests: XCTestCase {
         XCTAssertTrue(live.waitForExistence(timeout: 60))
         XCTAssertTrue(live.label == "Live · " + target && surface.exists)
         XCTAssertFalse(control.exists || app.buttons["Keyboard"].exists)
+        if display && selection {
+            XCTAssertTrue(app.frame == surface.frame && app.frame.width > app.frame.height)
+            try confirmWindow(app, rect: editorRect(app.frame), desktop: true)
+        }
         print("Scratch view only. Waiting for the session grant.")
         XCTAssertTrue(control.waitForExistence(timeout: 60))
         var grant: String?
@@ -1302,12 +1309,26 @@ final class ScratchTests: XCTestCase {
             let detail = app.staticTexts["controlReport"].label
             app.buttons["Done"].tap()
             XCTAssertTrue(grants == [grant])
-            XCTAssertTrue(detail.contains("peer stopped trigger=none actions=13 handled=13 keyboard=13 "))
+            if selection {
+                XCTAssertTrue(detail.contains("peer stopped trigger=none") && detail.contains(" keyboard=9 "))
+                XCTAssertTrue(detail.contains("Double-click#4") && detail.contains("begin#8") &&
+                              detail.contains(" move#") && detail.contains(" drop#"))
+            } else {
+                XCTAssertTrue(detail.contains("peer stopped trigger=none actions=13 handled=13 keyboard=13 "))
+            }
         }
     }
 }
 
 private extension XCTestCase {
+    // Calibrated ordinary desktop fixture. The operator verifies these
+    // bounds independently before the phone checks all three visible edges.
+    func editorRect(_ screen: CGRect) -> CGRect {
+        let fit = min(screen.width / 1920, screen.height / 1080)
+        return CGRect(x: screen.midX + (242 - 960) * fit, y: screen.midY + (106 - 540) * fit,
+                      width: 610 * fit, height: 860 * fit)
+    }
+
     func exerciseEditor(_ app: XCUIApplication, number: Int, display: Bool = true, commands: Bool = false,
                         selection: Bool = false, integrated: Bool = false, totalOnly: Bool = false,
                         desktop: Bool = false, desktopGrant: String? = nil) throws {
@@ -1417,14 +1438,15 @@ private extension XCTestCase {
             return
         }
         if selection {
-            command("Escape", index: 1)
-            send("port " + String(number), deleting: false, index: 2)
-            try verifyText("port " + String(number), app: app, surface: surface, check: check)
-            command("Return", index: 3)
-            command("Tab", index: 4)
-            send("harbor", deleting: false, index: 5)
-            try verifyText("harbor", app: app, surface: surface, check: check)
-            print("Scratch second line verified. Check the tab on Mac.")
+            let first = "port " + String(number)
+            if !desktop { command("Escape", index: 1) }
+            send(first, deleting: false, index: desktop ? 1 : 2)
+            try verifyText(first, app: app, surface: surface, enlarge: desktop, check: check)
+            command("Return", index: desktop ? 2 : 3)
+            if !desktop { command("Tab", index: 4) }
+            send("harbor", deleting: false, index: desktop ? 3 : 5)
+            try verifyText("harbor", app: app, surface: surface, enlarge: desktop, check: check)
+            print("Scratch second line verified. Check the Mac.")
 
             let device = XCUIDevice.shared
             let original = device.orientation
@@ -1468,11 +1490,60 @@ private extension XCTestCase {
                 check()
                 XCTAssertEqual(device.orientation, orientation)
                 XCTAssertEqual(surface.frame, frame)
+                if desktop { XCTAssertTrue(editorRect(frame).insetBy(dx: 5, dy: 5).contains(point)) }
                 XCTAssertTrue(frame.insetBy(dx: 5, dy: 5).contains(point))
                 XCTAssertFalse(app.buttons[other].exists || app.buttons["Click"].exists)
                 XCTAssertTrue(app.staticTexts[mode].exists)
                 app.coordinate(withNormalizedOffset: CGVector(dx: point.x / app.frame.width,
                                                              dy: point.y / app.frame.height)).tap()
+            }
+            if desktop {
+                let screen = app.frame, rect = editorRect(screen)
+                func lines(_ top: String, _ bottom: String) throws -> CGPoint {
+                    let a = try verifyText(top, app: app, surface: surface, enlarge: true, check: check)
+                    let b = try verifyText(bottom, app: app, surface: surface, enlarge: true, check: check)
+                    XCTAssertTrue(a.y < b.y && rect.contains(a) && rect.contains(b))
+                    print("Both editor lines verified. Check Mac.")
+                    return a
+                }
+                try click("Double-click", word: "harbor")
+                receipt(4)
+                XCTAssertFalse(app.staticTexts["Double-click"].exists)
+                print("Check Mac word selection.")
+                Thread.sleep(forTimeInterval: 10)
+                send("anchor", deleting: false, index: 5)
+                _ = try lines(first, "anchor")
+                command("Undo", index: 6)
+                _ = try lines(first, "harbor")
+                command("Redo", index: 7)
+                let line = try lines(first, "anchor")
+                // Stay within the first line of the verified blank fixture.
+                // Sweep left to its margin without touching the title or edge.
+                let start = CGPoint(x: rect.midX, y: line.y)
+                let end = CGPoint(x: rect.minX + 7 * rect.width / 610, y: line.y)
+                XCTAssertTrue(line.y > rect.minY + 0.1 * rect.height && line.y < rect.midY)
+                XCTAssertTrue(start.x > line.x && line.x > end.x && rect.contains(start) && rect.contains(end))
+                func coord(_ p: CGPoint) -> XCUICoordinate {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: p.x / screen.width, dy: p.y / screen.height))
+                }
+                check()
+                XCTAssertEqual(screen, surface.frame)
+                coord(start).press(forDuration: 0.6, thenDragTo: coord(end), withVelocity: .slow,
+                                   thenHoldForDuration: 0.05)
+                let count = try XCTUnwrap((live.value as? String)?.split(separator: " ").dropFirst().first.flatMap { Int($0) })
+                XCTAssertGreaterThanOrEqual(count, 10)
+                receipt(count)
+                print("Check Mac first line selection.")
+                Thread.sleep(forTimeInterval: 10)
+                let revised = "pier " + String(number)
+                send(revised, deleting: false, index: count + 1)
+                _ = try lines(revised, "anchor")
+                command("Undo", index: count + 2)
+                _ = try lines(first, "anchor")
+                command("Redo", index: count + 3)
+                _ = try lines(revised, "anchor")
+                print("Check both final lines on the Mac. Stop sharing.")
+                return
             }
             rotate(.portrait)
             try click("Double-click", word: "harbor")
