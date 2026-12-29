@@ -279,6 +279,7 @@ final class ViewingTests: XCTestCase {
         let readingReturn = dock == "readingReturn"
         let continuity = dock == "continuity" || readingReturn
         let exposed = env["CHECK_VISIBLE_WINDOW"] == "1"
+        let dockReturn = ordinary && dock == "roundtrip"
         var scratchLine: String?
         if continuity {
             guard ordinary, !exposed, env["CHECK_INTERRUPTED_REPORT"] == nil,
@@ -432,7 +433,7 @@ final class ViewingTests: XCTestCase {
             let changed = NSPredicate(format: "value BEGINSWITH %@ AND value != %@", "Sent 0 · ", prior)
             let ready = XCTNSPredicateExpectation(predicate: changed, object: live)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
-            if continuity { try pinFreshDesktop() }
+            if continuity || dockReturn { try pinFreshDesktop() }
         }
         enum DockItem: Int { case safari, calculator, editor, blankEditor }
         func selectApp(_ item: DockItem) throws {
@@ -596,6 +597,7 @@ final class ViewingTests: XCTestCase {
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
             if display { enlargeDesktop() }
         }
+        if dockReturn { try pinFreshDesktop() }
         let startLabel = (live.value as? String)?.components(separatedBy: " · ").last
         if desktopAim || viewport || refusal {
             let label = try XCTUnwrap(startLabel)
@@ -917,8 +919,9 @@ final class ViewingTests: XCTestCase {
             app.buttons["Fit"].tap()
             try selectApp(.safari)
             print("New desktop picture. Check browser focus.")
-            if exposed { Thread.sleep(forTimeInterval: 8) }
-            try scrollAndLink(display: true, connected: app, dockRotation: try XCTUnwrap(dockRotation))
+            if dockReturn { Thread.sleep(forTimeInterval: 8) }
+            try scrollAndLink(display: true, connected: app, dockRotation: try XCTUnwrap(dockRotation),
+                              pinned: pinnedDesktopLabel)
             print("Phone verified the link twice. Check arrival on the Mac.")
             Thread.sleep(forTimeInterval: 8)
             if handoff {
@@ -1197,6 +1200,16 @@ final class ViewingTests: XCTestCase {
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
         XCTAssertFalse(surface.exists || enabled.exists)
+        if dockReturn {
+            XCTAssertEqual(seen.count, 3)
+            let last = try XCTUnwrap(pinnedDesktopLabel)
+            app.buttons["Control report"].tap()
+            let labels = try archivePhoneReport(app)
+            XCTAssertEqual(labels.first, last)
+            XCTAssertTrue(labels.allSatisfy { seen.contains($0) })
+            XCTAssertTrue(app.staticTexts["controlReport"].label.contains("trigger=none actions=3 handled=3 "))
+            app.buttons["Done"].tap()
+        }
         if ordinary && dock == nil {
             let label = try XCTUnwrap(startLabel)
             XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))

@@ -309,7 +309,7 @@ final class HostModel: ObservableObject {
                               control.eligible(), !control.interrupted,
                               self.navigation.current() == from else { self.stopSharing(.switchFailed); return }
                         #if DEBUG
-                        self.history.note(selection.destination?.visibleSelection == true ? .windowSelection : .dock)
+                        self.history.note(selection.windowTap ? .windowSelection : .dock)
                         #endif
                         self.transition(control, from: from, to: selection.destination, moving: false,
                                         selection: selection, sent: packet.sent)

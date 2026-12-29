@@ -128,6 +128,36 @@ final class VideoTests: XCTestCase {
         XCTAssertFalse(retained([window(19, frame: second.offsetBy(dx: 1, dy: 0))]))
     }
 
+    func testDockCandidateNeedsOneVisibleWindowAndStableHiddenInventory() throws {
+        let frame = CGRect(x: 60, y: 40, width: 800, height: 700)
+        let panel = CGRect(x: 120, y: 180, width: 500, height: 500)
+        func row(_ id: Int, _ rect: CGRect, shown: Bool = false) -> [String: Any] {
+            ["kCGWindowOwnerPID": pid_t(9), "kCGWindowNumber": CGWindowID(id), "kCGWindowLayer": 0,
+             "kCGWindowIsOnscreen": shown, "kCGWindowBounds": rect.dictionaryRepresentation]
+        }
+        let visible = row(17, frame, shown: true), hidden = row(18, panel)
+        let inventory = [visible, hidden]
+        XCTAssertNil(DesktopInput.dockWindow(in: inventory, owner: 9, frame: frame))
+        func candidate(_ rows: [[String: Any]]) -> DesktopInput.VisibleDockCandidate? {
+            DesktopInput.VisibleDockCandidate(in: rows, owner: 9, frame: frame)
+        }
+        let first = try XCTUnwrap(candidate(inventory))
+        XCTAssertEqual(first.window, 17)
+        XCTAssertEqual(first, candidate([hidden, visible]))
+        XCTAssertNil(candidate([]))
+        XCTAssertNil(candidate([visible]))
+        XCTAssertNil(candidate([row(17, frame), hidden]))
+        XCTAssertNil(candidate([visible, row(18, frame)]))
+        XCTAssertNil(candidate([visible, row(18, panel, shown: true), hidden]))
+        XCTAssertNil(candidate([visible, row(19, panel, shown: true), hidden]))
+        XCTAssertNil(candidate([visible, row(17, panel)]))
+        XCTAssertNil(candidate([visible, row(0, panel)]))
+        XCTAssertNil(candidate(inventory + [["kCGWindowOwnerPID": pid_t(9), "kCGWindowLayer": 0]]))
+        XCTAssertNotEqual(first, candidate([row(42, frame, shown: true), hidden]))
+        XCTAssertNotEqual(first, candidate([visible, row(19, panel)]))
+        XCTAssertNotEqual(first, candidate([visible, row(18, panel.offsetBy(dx: 1, dy: 0))]))
+    }
+
     func testCalculatorContentWindowOnly() {
         let main = CGSize(width: 230, height: 408)
         let helper = CGSize(width: 66, height: 20)

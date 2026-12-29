@@ -393,7 +393,7 @@ final class DesktopInput: InputSink {
 
         // For a tap on a visible document, the point identifies the window.
         // Require that exact document to be the only one on screen. This
-        // cannot authorize an app-only selection from the Dock.
+        // cannot by itself authorize a selection from the Dock.
         func visibleDocument(at point: CGPoint? = nil) -> Bool {
             let ax = AXUIElementCreateApplication(owner)
             guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success,
@@ -615,6 +615,7 @@ final class DesktopInput: InputSink {
     struct AppAction {
         var destination: Foreground? = nil
         var launch: DockLaunch? = nil
+        var windowTap = false
         let press: (_ stillValid: () -> Bool) -> Bool
     }
 
@@ -743,6 +744,39 @@ final class DesktopInput: InputSink {
         return id
     }
 
+    // Hidden surfaces can make an app-only Dock activation ambiguous. On
+    // this Space only, bind the full inventory and require a separate hit
+    // on the app's exposed, focused main document before using activation.
+    struct VisibleDockCandidate: Equatable {
+        let window: CGWindowID
+        let hidden: [Accessory]
+
+        init?(in list: [[String: Any]], owner: pid_t, frame: CGRect) {
+            var document: CGWindowID?
+            var hidden: [Accessory] = []
+            var ids = Set<CGWindowID>()
+            for row in list where row[kCGWindowOwnerPID as String] as? pid_t == owner {
+                guard let layer = row[kCGWindowLayer as String] as? Int else { return nil }
+                if layer != 0 { continue }
+                guard let data = row[kCGWindowBounds as String] as? [String: Any],
+                      let rect = CGRect(dictionaryRepresentation: data as CFDictionary),
+                      let id = row[kCGWindowNumber as String] as? CGWindowID,
+                      id != kCGNullWindowID, ids.insert(id).inserted else { return nil }
+                if rect.height <= 30 { continue }
+                if row[kCGWindowIsOnscreen as String] as? Bool == true {
+                    guard document == nil, rect == frame else { return nil }
+                    document = id
+                } else {
+                    guard rect != frame else { return nil }
+                    hidden.append(Accessory(id: id, frame: rect))
+                }
+            }
+            guard let document, !hidden.isEmpty else { return nil }
+            window = document
+            self.hidden = hidden.sorted { $0.id < $1.id }
+        }
+    }
+
     #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
     private static func exposedWindow(at point: CGPoint, from: Foreground) -> Foreground? {
         let display = CGDisplayBounds(CGMainDisplayID())
@@ -779,7 +813,7 @@ final class DesktopInput: InputSink {
         guard display.contains(point), !from.frame.contains(point) else { return nil }
         #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
         if let target = exposedWindow(at: point, from: from) {
-            return AppAction(destination: target) { stillValid in
+            return AppAction(destination: target, windowTap: true) { stillValid in
                 guard let app = NSRunningApplication(processIdentifier: target.owner),
                       exposedWindow(at: point, from: from) == target,
                       DisplayStream.unlocked, !IsSecureEventInputEnabled(), stillValid() else { return false }
@@ -788,9 +822,12 @@ final class DesktopInput: InputSink {
         }
         #endif
         guard let (item, url) = dockItem(at: point) else { return nil }
-        let matches = NSWorkspace.shared.runningApplications.filter {
-            $0.bundleURL?.standardizedFileURL == url && $0.activationPolicy == .regular
+        func instances() -> [NSRunningApplication] {
+            NSWorkspace.shared.runningApplications.filter {
+                $0.bundleURL?.standardizedFileURL == url && $0.activationPolicy == .regular
+            }
         }
+        let matches = instances()
         if matches.isEmpty {
             guard let launch = DockLaunch(url), launch.canStart else { return nil }
             return AppAction(launch: launch) { stillValid in
@@ -809,12 +846,31 @@ final class DesktopInput: InputSink {
               let only = activationWindow(ax, listed: windows), let frame = windowFrame(only),
               display.contains(frame), !frame.isEmpty,
               attribute(only, kAXMinimizedAttribute as CFString) as? Bool == false else { return nil }
-        func windowID() -> CGWindowID? {
-            guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
-                                                        kCGNullWindowID) as? [[String: Any]] else { return nil }
-            return dockWindow(in: list, owner: app.processIdentifier, frame: frame)
+        func inventory() -> [[String: Any]]? {
+            CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         }
-        guard let id = windowID() else { return nil }
+        guard let list = inventory() else { return nil }
+        #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+        let owner = app.processIdentifier
+        if let candidate = VisibleDockCandidate(in: list, owner: owner, frame: frame) {
+            // This is a hit test, never a second click. Refuse even a
+            // partially visible app if this point is covered or ambiguous.
+            let probe = CGPoint(x: frame.minX + frame.width / 4, y: frame.minY + frame.height / 4)
+            guard let target = exposedWindow(at: probe, from: from), target.owner == owner,
+                  target.window == candidate.window, target.frame == frame, CFEqual(target.element, only)
+            else { return nil }
+            return AppAction(destination: target) { stillValid in
+                guard !app.isTerminated, instances() == [app],
+                      let (hit, current) = dockItem(at: point), CFEqual(hit, item), current == url,
+                      let fresh = inventory(),
+                      VisibleDockCandidate(in: fresh, owner: owner, frame: frame) == candidate,
+                      exposedWindow(at: probe, from: from) == target,
+                      DisplayStream.unlocked, !IsSecureEventInputEnabled(), stillValid() else { return false }
+                return app.activate(options: [])
+            }
+        }
+        #endif
+        guard let id = dockWindow(in: list, owner: app.processIdentifier, frame: frame) else { return nil }
         let next = Foreground(name: name, owner: app.processIdentifier, window: id, frame: frame, element: only)
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         func disposableTarget() -> Bool {
@@ -838,7 +894,8 @@ final class DesktopInput: InputSink {
             #if DEBUG && LOCAL_CALCULATOR_SETUP
             guard disposableTarget() else { return false }
             #endif
-            guard next.soleApplication == app, !app.isTerminated, windowFrame(only) == frame, windowID() == id,
+            guard next.soleApplication == app, !app.isTerminated, windowFrame(only) == frame,
+                  let fresh = inventory(), dockWindow(in: fresh, owner: app.processIdentifier, frame: frame) == id,
                   let (hit, current) = dockItem(at: point), CFEqual(hit, item), current == url,
                   stillValid() else { return false }
             return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
