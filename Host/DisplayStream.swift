@@ -31,13 +31,28 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
 
     private var articleSize = (width: 0, height: 0)
     private var trial: DesktopInput.ReadingTrial?
+    private var captureBinding: DesktopInput?
     private var contentValid: Bool {
+        // The capture binding already revalidates its retained
+        // reading trial. Do not traverse the same AX tree twice per check.
+        guard captureBinding?.captureValid != false else { return false }
+        if let article = requiredFocus?.article, captureBinding?.validates(article) != true,
+           !article.current { return false }
         if let displayID {
             guard displayID == CGMainDisplayID(), CGDisplayBounds(displayID) == capturedBounds,
+                  requiredFocus == nil || originalFocus == requiredFocus,
                   originalFocus == nil || foreground != nil else { return false }
         }
         return document?.current != false && trial?.current != false
     }
+    private func invalidContent(_ reason: String) {
+        failureReason = reason
+        #if DEBUG && LOCAL_CALCULATOR_SETUP
+        if let issue = captureBinding?.trialIssue { failureReason = issue }
+        #endif
+        failure?()
+    }
+
     private var document: DesktopInput.ScratchDocument?
     private var capturedWindow: CGWindowID?
     private var capturedOwner: pid_t?
@@ -83,6 +98,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
 
     func makeInput(for focus: DesktopInput.Foreground?) -> InputSink? {
         guard stream != nil, let capturedBounds, target == .display || capturedWindow != nil else { return nil }
+        if let captureBinding { return focus == requiredFocus ? captureBinding.freshInput() : nil }
         return DesktopInput(window: capturedWindow, owner: capturedOwner, bounds: capturedBounds,
                             document: document, trial: trial, foreground: focus)
     }
@@ -93,7 +109,12 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
             && session["CGSSessionScreenIsLocked"] as? Bool != true
     }
 
-    init(_ target: CaptureTarget) { self.target = target }
+    private let requiredFocus: DesktopInput.Foreground?
+
+    init(_ target: CaptureTarget, requiredFocus: DesktopInput.Foreground? = nil) {
+        self.target = target
+        self.requiredFocus = requiredFocus
+    }
 
     // macOS can list the small title-bar controls as a separate layer-zero window.
     static func calculatorCandidate(bundle: String?, size: CGSize, layer: Int, visible: Bool) -> Bool {
@@ -111,7 +132,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
             ) { [weak self] _ in self?.failure?() })
         }
         sessionCheck = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            if !Self.unlocked || self?.contentValid == false { self?.failure?() }
+            if !Self.unlocked || self?.contentValid == false { self?.invalidContent("Session or window changed.") }
         }
         Task { @MainActor in
             do {
@@ -168,7 +189,27 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                     self.displayID = display.displayID
                     self.capturedBounds = bounds
                     self.watchFocus(on: bounds)
-                    filter = SCContentFilter(display: display, excludingWindows: [])
+                    if let focus = self.requiredFocus {
+                        // Keep desktop coordinates but exclude every other window,
+                        // even during a Space animation.
+                        self.failureReason = "Switched window no longer in front."
+                        guard self.originalFocus == focus, focus.soleApplication != nil,
+                              focus.article?.current != false,
+                              let window = available.windows.first(where: {
+                                  $0.windowID == focus.window && $0.owningApplication?.processID == focus.owner
+                                      && $0.frame == focus.frame && $0.isOnScreen && $0.windowLayer == 0
+                              }) else { failed(); return }
+                        // Bind restricted content before any pixels can leave
+                        // this Mac. The sink remains inactive until the receipt.
+                        guard let input = DesktopInput(window: nil, owner: nil, bounds: bounds,
+                                                       document: nil, trial: nil, foreground: focus, captureOnly: true),
+                              input.captureValid else { failed(); return }
+                        self.captureBinding = input
+                        filter = SCContentFilter(display: display, including: [window])
+                        guard filter.contentRect.size == bounds.size else { failed(); return }
+                    } else {
+                        filter = SCContentFilter(display: display, excludingWindows: [])
+                    }
                 }
                 let size = filter.contentRect.size
                 guard size.width > 0 && size.height > 0 else { failed(); return }
@@ -212,7 +253,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
             }
             return
         }
-        guard Self.unlocked, contentValid else { failureReason = "Window or focus changed."; failure?(); return }
+        guard Self.unlocked, contentValid else { invalidContent("Window or focus changed."); return }
         if trial != nil {
             func rect(_ key: SCStreamFrameInfo) -> CGRect? {
                 if let value = info[key] as? CGRect { return value }
@@ -257,7 +298,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         encoder.encode(content, time: sample.presentationTimeStamp) { [weak self] bytes in
             DispatchQueue.main.async {
                 guard let self, let output = self.output else { return }
-                guard self.contentValid else { self.failureReason = "Window changed during encoding."; self.failure?(); return }
+                guard self.contentValid else { self.invalidContent("Window changed during encoding."); return }
                 guard let bytes else { self.failureReason = "Frame encoding failed."; self.failure?(); return }
                 output(bytes) { [weak self] in
                     self?.busy = false
@@ -288,6 +329,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     func stop() {
         removeObservers()
         output = nil
+        captureBinding = nil
         failure = nil
         latest = nil
         encoder = nil

@@ -1,4 +1,5 @@
 import ApplicationServices
+import Combine
 import XCTest
 import Network
 @testable import RemotePair
@@ -33,7 +34,7 @@ final class SessionTests: XCTestCase {
     // Exercise the production models and TLS framing without storing a real credential
     // or exposing a listener to the LAN. Addresses on the QR are synthetic.
     @MainActor
-    private func fixture() -> (HostModel, ClientModel, Memory, Memory, () -> HostModel) {
+    private func fixture(navigation: HostModel.Navigation = .init()) -> (HostModel, ClientModel, Memory, Memory, () -> HostModel) {
         let mac = Memory()
         let phone = Memory()
         var listener: NWListener?
@@ -55,7 +56,7 @@ final class SessionTests: XCTestCase {
         network.connect = { _, key in
             NWConnection(host: "127.0.0.1", port: listener!.port!, using: Channel.parameters(key: key))
         }
-        let host = HostModel(store: mac.store, network: server)
+        let host = HostModel(store: mac.store, network: server, navigation: navigation)
         phone.network = network
         let client = ClientModel(store: phone.store, network: network)
         return (host, client, mac, phone, { HostModel(store: mac.store, network: server) })
@@ -259,10 +260,17 @@ final class SessionTests: XCTestCase {
         source.deliver?(bytes) { accepted += 1 }
         try await until { accepted == 1 && client.hasPicture }
         XCTAssertEqual(client.target, .calculator)
+        // Keep the menu state stable through a heartbeat with live video.
+        var changes = [Bool]()
+        let observation = client.$hasPicture.dropFirst().sink { changes.append($0) }
         source.deliver?(bytes) { accepted += 1 }
         try await until { accepted == 2 }
+        try await Task.sleep(for: .milliseconds(1250))
+        XCTAssertTrue(changes.isEmpty)
         host.stopSharing()
         try await until { client.video == nil && !client.hasPicture }
+        observation.cancel()
+        XCTAssertEqual(changes, [false])
         XCTAssertTrue(source.stopped)
         source.deliver?(bytes) { XCTFail("Sent a stale frame after stop") }
         let failure = SyntheticSource()
@@ -384,6 +392,50 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor
+    func testNextClickIsConsumedAndCannotCrossGrants() async throws {
+        let (host, client, mac, phone, _) = fixture()
+        defer { host.shutdown() }
+        let saved = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        mac.record = saved
+        phone.record = saved
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        client.reconnect(only: .textEdit)
+        try await until { host.state == .connected && client.state == .connected }
+        let source = SyntheticSource(.textEdit)
+        let frame = try await VideoTests.frame()
+        host.startSharing(source)
+        source.deliver?(frame) {}
+        try await until { host.displayed }
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        let first = try XCTUnwrap(client.grant)
+        client.selectClick(.double, for: first)
+        XCTAssertTrue(client.send(.click(.zero)))
+        XCTAssertEqual(client.nextClick, .single)
+        XCTAssertTrue(client.send(.click(.zero)))
+        try await until { source.sink.actions.count == 2 }
+        XCTAssertEqual(source.sink.actions, [.modifiedClick(.zero, .double), .click(.zero)])
+        client.selectClick(.secondary, for: first)
+        host.disableControl()
+        try await until { client.grant == nil }
+        XCTAssertEqual(client.nextClick, .single)
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        client.selectClick(.secondary, for: first)
+        XCTAssertEqual(client.nextClick, .single)
+        client.selectClick(.secondary, for: try XCTUnwrap(client.grant))
+        XCTAssertTrue(client.send(.click(.zero)))
+        XCTAssertTrue(client.send(.delete)) // already queued before revocation reaches the phone
+        try await until { client.grant == nil }
+        XCTAssertFalse(client.send(.delete))
+        XCTAssertEqual(source.sink.actions.count, 3)
+        XCTAssertEqual(source.sink.actions.last, .modifiedClick(.zero, .secondary))
+        XCTAssertFalse(host.controlEnabled)
+    }
+
+    @MainActor
     func testTargetLossRevokesIdleGrantAndReleasesDragWithoutAnotherPacket() async throws {
         let (host, client, mac, phone, _) = fixture()
         defer { host.shutdown() }
@@ -434,6 +486,306 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(source.sink.releases, 1)
     }
 
+    func testSpaceAnimationRequiresBothPinnedWindowsAndOnlyHorizontalMotion() {
+        let a = SyntheticSource.makeFocus(1)
+        let b = DesktopInput.Foreground(name: "Editor", owner: getpid() + 1, window: 2,
+                                       frame: a.frame, element: AXUIElementCreateApplication(getpid() + 1))
+        func moved(_ focus: HostModel.Focus, _ x: CGFloat, _ y: CGFloat = 0) -> [String: Any] {
+            ["kCGWindowNumber": focus.window, "kCGWindowOwnerPID": focus.owner, "kCGWindowLayer": 0,
+             "kCGWindowIsOnscreen": true, "kCGWindowBounds": focus.frame.offsetBy(dx: x, dy: y).dictionaryRepresentation]
+        }
+        XCTAssertTrue(b.slidingFrom(a, in: [moved(a, -43), moved(b, 1941)], width: 1920))
+        XCTAssertTrue(a.slidingFrom(b, in: [moved(a, 55), moved(b, -1929)], width: 1920))
+        XCTAssertFalse(b.slidingFrom(a, in: [moved(a, -43), moved(b, 1941, 1)], width: 1920))
+        XCTAssertFalse(b.slidingFrom(a, in: [moved(a, 43), moved(b, 1941)], width: 1920))
+        XCTAssertFalse(b.slidingFrom(a, in: [moved(a, -43)], width: 1920))
+        XCTAssertTrue(b.slidingFrom(a, in: [moved(a, 0), moved(b, 1984)], width: 1920))
+        XCTAssertTrue(b.slidingFrom(a, in: [moved(a, -1984), moved(b, 0)], width: 1920))
+        XCTAssertFalse(b.slidingFrom(a, in: [moved(a, 0), moved(b, 3)], width: 1920))
+        var wrong = moved(b, 1941)
+        wrong["kCGWindowOwnerPID"] = a.owner
+        XCTAssertFalse(b.slidingFrom(a, in: [moved(a, -43), wrong], width: 1920))
+    }
+
+    @MainActor
+    func testSwitchRequiresFreshPictureAndReleasesDrag() async throws {
+        try await exerciseSwitch(.roundTrip)
+    }
+
+    @MainActor
+    func testMoveRequiresSameWindowAndFreshPictureBeforeMoreInput() async throws {
+        let before = SyntheticSource(.display), after = SyntheticSource(.display)
+        let original = try XCTUnwrap(before.focus)
+        let moved = original.translated(to: original.frame.offsetBy(dx: 123, dy: 0), scratch: nil)
+        XCTAssertTrue(moved.isTranslation(of: original))
+        XCTAssertFalse(moved.isTranslation(of: SyntheticSource.makeFocus(2)))
+        XCTAssertFalse(original.isTranslation(of: original))
+        XCTAssertFalse(original.translated(to: original.frame.offsetBy(dx: 250, dy: 0),
+                                           scratch: nil).isTranslation(of: original))
+        after.focus = moved
+        let navigation = HostModel.Navigation(current: { moved }, valid: { _ in true },
+            activate: { _ in XCTFail("Move must never activate an app"); return false },
+            capture: { focus in XCTAssertEqual(focus, moved); return after })
+        let (host, client, mac, phone, _) = fixture(navigation: navigation)
+        defer { host.shutdown() }
+        mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        phone.record = mac.record
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        client.reconnect()
+        try await until { host.state == .connected && client.state == .connected }
+        let frame = try await VideoTests.frame()
+        host.startSharing(before)
+        before.deliver?(frame) {}
+        try await until { host.displayed }
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        let old = client.grant
+        XCTAssertTrue(client.send(.begin(.zero)))
+        try await until { before.sink.actions.count == 1 }
+        before.sink.movedWindow = moved
+        XCTAssertTrue(client.send(.drop(.zero)))
+        XCTAssertTrue(client.send(.delete))
+        try await until { after.deliver != nil }
+        XCTAssertNil(client.grant)
+        XCTAssertFalse(host.controlEnabled || client.hasPicture)
+        after.deliver?(frame) {}
+        try await until { client.grant != nil }
+        XCTAssertNotEqual(old, client.grant)
+        XCTAssertEqual(before.sink.actions, [.begin(.zero), .drop(.zero)])
+        XCTAssertTrue(after.sink.actions.isEmpty)
+        host.stopSharing()
+        try await until { !client.hasPicture && client.grant == nil }
+    }
+
+    @MainActor
+    func testThreeApprovedWindowsCycleOnlyInOrder() async throws {
+        let sources = (0...3).map { _ in SyntheticSource(.display) }
+        let a = try XCTUnwrap(sources[0].focus)
+        func window(_ name: String, _ offset: Int32) -> HostModel.Focus {
+            .init(name: name, owner: getpid() + offset, window: UInt32(offset + 1), frame: a.frame,
+                  element: AXUIElementCreateApplication(getpid() + offset))
+        }
+        let b = window("Reader", 1), c = window("Editor", 2)
+        sources[1].focus = b
+        sources[2].focus = c
+        var current = b
+        var invalid: HostModel.Focus?
+        var index = 0
+        let navigation = HostModel.Navigation(current: { current }, valid: { $0 != invalid }, activate: {
+            current = $0
+            index += 1
+            return true
+        }, capture: { focus in
+            XCTAssertEqual(focus, sources[index].focus)
+            return sources[index]
+        })
+        let (host, client, mac, phone, _) = fixture(navigation: navigation)
+        defer { host.shutdown() }
+        mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        phone.record = mac.record
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        host.selectAlternate()
+        host.selectAlternate()
+        current = window(b.name, 3)
+        host.selectAlternate()
+        XCTAssertEqual(host.destinations, [b])
+        host.clearDestinations()
+        XCTAssertTrue(host.destinations.isEmpty)
+        for focus in [b, c, a] {
+            current = focus
+            host.selectAlternate()
+        }
+        XCTAssertEqual(host.destinations, [b, c])
+        client.reconnect()
+        try await until { host.state == .connected && client.state == .connected }
+        let frame = try await VideoTests.frame()
+        host.startSharing(sources[0])
+        sources[0].deliver?(frame) {}
+        try await until { host.displayed }
+        let offer = try XCTUnwrap(host.controlRequest)
+        XCTAssertTrue(offer.title.contains("Synthetic, Reader, Editor"))
+        invalid = c
+        host.enableControl(for: offer)
+        XCTAssertFalse(host.controlEnabled)
+        invalid = nil
+        host.enableControl(for: offer)
+        try await until { client.alternate == b.name }
+        for next in [c, a, b] {
+            let prior = try XCTUnwrap(client.grant)
+            let source = sources[index + 1]
+            client.switchApp()
+            try await until { source.deliver != nil }
+            XCTAssertFalse(host.controlEnabled || client.hasPicture)
+            source.deliver?(frame) {}
+            try await until { client.alternate == next.name }
+            XCTAssertNotEqual(prior, client.grant)
+        }
+        invalid = c
+        client.switchApp()
+        try await until { host.sharing == nil && !client.hasPicture }
+        XCTAssertEqual(index, 3)
+        XCTAssertTrue(host.destinations.isEmpty)
+        XCTAssertNil(client.grant)
+    }
+
+    @MainActor
+    func testSwitchAbortsOnWrongWindowStopTakeoverOrDisconnect() async throws {
+        for outcome in [SwitchOutcome.wrongWindow, .missing, .stall, .interruptedSlide, .invalidPair, .stop, .takeover, .disconnect] {
+            try await exerciseSwitch(outcome)
+        }
+    }
+
+    private enum SwitchOutcome { case roundTrip, wrongWindow, missing, stall, interruptedSlide, invalidPair, stop, takeover, disconnect }
+
+    @MainActor
+    private func exerciseSwitch(_ outcome: SwitchOutcome) async throws {
+        let first = SyntheticSource(.display)
+        let second = SyntheticSource(.display)
+        let back = SyntheticSource(.display)
+        let a = try XCTUnwrap(first.focus)
+        let b = DesktopInput.Foreground(name: "Editor", owner: getpid() + 1, window: 2,
+                                       frame: a.frame, element: AXUIElementCreateApplication(getpid() + 1))
+        second.focus = b
+        var current: HostModel.Focus? = b
+        var offscreenChecks = 0
+        var slideChecks = 0
+        var valid = true
+        var activations = 0
+        let navigation = HostModel.Navigation(current: { current }, valid: { _ in valid }, activate: {
+            activations += 1
+            current = outcome == .wrongWindow ? SyntheticSource.makeFocus(3) : $0
+            if [.roundTrip, .missing, .stall, .interruptedSlide].contains(outcome) { current = nil }
+            return true
+        }, awaitingSpace: { destination in
+            guard outcome == .roundTrip else { return false }
+            XCTAssertEqual(destination, activations == 1 ? b : a)
+            offscreenChecks += 1
+            // Activation precedes visibility in both directions.
+            return !offscreenChecks.isMultiple(of: 2)
+        }, sliding: { destination, origin, _ in
+            XCTAssertEqual(destination, activations == 1 ? b : a)
+            XCTAssertEqual(origin, activations == 1 ? a : b)
+            XCTAssertNil(activations == 1 ? second.deliver : back.deliver)
+            slideChecks += 1
+            switch outcome {
+            case .roundTrip:
+                if !slideChecks.isMultiple(of: 2) { return true }
+                // Finish moving between the focus and slide reads.
+                current = destination
+                return false
+            case .interruptedSlide:
+                first.sink.interrupted = true
+                return true
+            case .stall: return true
+            default: return false
+            }
+        }, capture: { $0 == b ? second : back })
+        let (host, client, mac, phone, _) = fixture(navigation: navigation)
+        defer { host.shutdown() }
+        let saved = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        mac.record = saved
+        phone.record = saved
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        host.selectAlternate()
+        XCTAssertEqual(host.alternate, b)
+        current = a
+        client.reconnect()
+        try await until { host.state == .connected && client.state == .connected }
+        let frame = try await VideoTests.frame()
+        host.startSharing(first)
+        first.deliver?(frame) {}
+        try await until { host.displayed }
+        let offer = try XCTUnwrap(host.controlRequest)
+        XCTAssertTrue(offer.title.contains(a.name) && offer.title.contains(b.name))
+        valid = false
+        host.enableControl(for: offer)
+        XCTAssertFalse(host.controlEnabled)
+        valid = true
+        host.enableControl(for: offer)
+        try await until { client.alternate == b.name }
+        let old = try XCTUnwrap(client.grant)
+        XCTAssertTrue(client.send(.begin(.zero)))
+        try await until { first.sink.actions.count == 1 }
+        client.switchApp()
+        client.switchApp()
+        XCTAssertNil(client.grant)
+        XCTAssertFalse(client.send(.delete))
+        try await until { first.stopped && !client.hasPicture }
+        XCTAssertEqual(first.sink.releases, 1)
+        XCTAssertFalse(host.controlEnabled)
+        XCTAssertNil(host.controlRequest)
+        first.deliver?(frame) {}
+        host.enableControl(for: offer)
+        switch outcome {
+        case .stop: host.stopSharing()
+        case .disconnect: client.restore()
+        case .takeover: first.sink.interrupted = true
+        case .invalidPair:
+            try await until { second.deliver != nil }
+            valid = false
+            second.deliver?(frame) {}
+            try await until { host.sharing == nil && !client.hasPicture }
+            XCTAssertFalse(host.controlEnabled)
+            XCTAssertNil(client.grant)
+            XCTAssertNil(host.alternate)
+            XCTAssertEqual(host.captureError, "Couldn’t confirm all approved windows after the new picture.")
+            return
+        case .wrongWindow, .missing, .stall, .interruptedSlide: break
+        case .roundTrip:
+            try await until { second.deliver != nil }
+            XCTAssertFalse(host.controlEnabled || host.displayed)
+            second.deliver?(frame) {}
+            try await until { client.alternate == a.name }
+            XCTAssertNotEqual(client.grant, old)
+            XCTAssertTrue(client.hasPicture)
+            XCTAssertTrue(client.send(.text("42")))
+            try await until { second.sink.actions == [.text("42")] }
+            client.switchApp()
+            try await until { back.deliver != nil }
+            back.deliver?(frame) {}
+            try await until { client.alternate == b.name }
+            XCTAssertNotEqual(client.grant, old)
+            XCTAssertEqual(first.sink.actions, [.begin(.zero)])
+            XCTAssertTrue(back.sink.actions.isEmpty)
+            XCTAssertEqual(activations, 2)
+            XCTAssertEqual(offscreenChecks, 4)
+            XCTAssertEqual(slideChecks, 4)
+            let retired = try XCTUnwrap(client.grant)
+            let delayed = client.inputHandler
+            back.sink.available = false
+            try await until { client.grant == nil && !host.controlEnabled }
+            XCTAssertTrue(client.hasPicture)
+            XCTAssertFalse(client.send(.click(.zero)))
+            back.sink.available = true
+            host.enableControl(for: try XCTUnwrap(host.controlRequest))
+            try await until { client.grant != nil }
+            XCTAssertNotEqual(retired, client.grant)
+            XCTAssertFalse(delayed(.click(.zero)))
+            XCTAssertTrue(client.send(.click(.zero)))
+            try await until { back.sink.actions == [.click(.zero)] }
+            host.stopSharing()
+            try await until { client.grant == nil && !client.hasPicture }
+            return
+        }
+        try await until { host.sharing == nil }
+        try await Task.sleep(for: .milliseconds(300))
+        if outcome == .interruptedSlide {
+            XCTAssertEqual(slideChecks, 1)
+        }
+        if outcome == .stall { XCTAssertGreaterThan(slideChecks, 1) }
+        XCTAssertNil(second.deliver)
+        XCTAssertNil(host.alternate)
+        XCTAssertNil(client.grant)
+        XCTAssertNil(host.switchingTo)
+        XCTAssertEqual(activations, 1)
+    }
+
     @MainActor
     func testDisplayGrantCannotFollowFocusOrSurviveReactivation() async throws {
         let (host, client, mac, phone, _) = fixture()
@@ -470,13 +822,57 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(host.controlEnabled)
         host.enableControl(for: try XCTUnwrap(host.controlRequest))
         try await until { client.grant != nil }
+        XCTAssertEqual(host.controlledApp, "Synthetic")
         XCTAssertTrue(client.send(.begin(.zero)))
         try await until { next.sink.actions.count == 1 }
         next.failed?()
         try await until { client.grant == nil && !client.hasPicture }
+        XCTAssertNil(host.controlledApp)
         XCTAssertEqual(next.sink.releases, 1)
         XCTAssertFalse(client.send(.delete))
         XCTAssertEqual(next.sink.actions, [.begin(.zero)])
+    }
+
+    @MainActor
+    func testScrollDisplacementWithDelayedAcknowledgment() async throws {
+        let (host, client, mac, phone, _) = fixture()
+        defer { host.shutdown() }
+        mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        phone.record = mac.record
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        client.reconnect()
+        try await until { client.state == .connected && host.state == .connected }
+        let source = SyntheticSource(.display)
+        let frame = try await VideoTests.frame()
+        host.startSharing(source)
+        source.deliver?(frame) {}
+        try await until { host.displayed }
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        let grant = try XCTUnwrap(client.grant)
+        let point = CGPoint(x: 0.5, y: 0.45)
+        // Stay on the main actor without yielding to acknowledgments.
+        // A pan recognizer retains translation until the send succeeds.
+        let size = CGSize(width: 100, height: 100)
+        let view = Viewport(bounds: size, content: size)
+        var translation: CGFloat = 0
+        for index in 1...35 {
+            translation = view.scrollRemainder(at: CGPoint(x: 50, y: 45), distance: translation - 8,
+                                               phase: index == 35 ? .lifted : .moving) {
+                client.sendScroll($0, $1, $2, grant)
+            }
+        }
+        XCTAssertEqual(translation, 0)
+        try await until { source.sink.actions.count >= 2 }
+        XCTAssertEqual(source.sink.actions, [.scroll(point, -120), .scroll(point, -160)])
+        host.disableControl()
+        try await until { client.grant == nil }
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+        XCTAssertFalse(client.sendScroll(point, -20, true, grant))
+        XCTAssertEqual(source.sink.actions.count, 2)
     }
 
     @MainActor

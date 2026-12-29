@@ -15,12 +15,41 @@ final class HostModel: ObservableObject {
     @Published private(set) var captureError: String?
     @Published private(set) var restriction: CaptureTarget?
     @Published private(set) var displayed = false
-    @Published private(set) var controlEnabled = false
+    @Published private(set) var controlledApp: String?
+    var controlEnabled: Bool { controlledApp != nil }
     #if DEBUG && LOCAL_CALCULATOR_SETUP
     @Published private(set) var moving = false
     @Published private(set) var mouseUpOnStop = false
     #endif
+    typealias Focus = DesktopInput.Foreground
+    struct Navigation {
+        var current: () -> Focus? = { Focus.current(on: CGDisplayBounds(CGMainDisplayID())) }
+        var valid: (Focus) -> Bool = { $0.soleApplication != nil }
+        var activate: (Focus) -> Bool = { $0.soleApplication?.activate(options: []) == true }
+        var awaitingSpace: (Focus) -> Bool = { $0.awaitingSpace }
+        var sliding: (Focus, Focus, CGRect) -> Bool = { $0.slidingFrom($1, on: $2) }
+        var capture: (Focus) -> VideoSource = { DisplayStream(.display, requiredFocus: $0) }
+    }
+    private let navigation: Navigation
+    @Published private(set) var destinations: [Focus] = []
+    var alternate: Focus? { destinations.first }
+    @Published private(set) var switchingTo: Focus?
+    private var transfer: Timer?
+    private var activationObserver: NSObjectProtocol?
+    private var approvedFocus: Focus?
+
     struct ControlRequest: Equatable {
+        let destinations: [Focus]
+        var alternate: Focus? { destinations.first }
+        var title: String {
+            if destinations.count == 2 {
+                return "Allow iPhone Switching and Control: " + ([label] + destinations.map(\.name)).joined(separator: ", ")
+            }
+            if let alternate {
+                return "Allow This iPhone to Switch Between and Control " + label + " and " + alternate.name
+            }
+            return "Allow This iPhone to Control " + label
+        }
         let target: CaptureTarget
         let foreground: DesktopInput.Foreground?
         var label: String { foreground?.name ?? target.rawValue }
@@ -56,7 +85,9 @@ final class HostModel: ObservableObject {
     private let store: PairingStore
     private let network: PairingNetwork
 
-    init(store: PairingStore = .keychain, network: PairingNetwork = PairingNetwork()) {
+    init(store: PairingStore = .keychain, network: PairingNetwork = PairingNetwork(),
+         navigation: Navigation = Navigation()) {
+        self.navigation = navigation
         self.store = store
         self.network = network
         termination = NotificationCenter.default.addObserver(
@@ -66,6 +97,7 @@ final class HostModel: ObservableObject {
     }
 
     deinit {
+        cancelTransfer()
         if let termination { NotificationCenter.default.removeObserver(termination) }
     }
 
@@ -187,6 +219,7 @@ final class HostModel: ObservableObject {
             case (.paired, .reconnectScoped(let only)):
                 self.waitingReconnect?.cancel()
                 self.waitingReconnect = nil
+                if only != nil { self.destinations = [] }
                 self.restriction = only
                 self.state = .confirming
                 self.expectHeartbeat(channel)
@@ -197,10 +230,15 @@ final class HostModel: ObservableObject {
                 if self.state == .confirming { self.state = .connected }
             case (.connected, .displayed(let id)):
                 if self.delivered, self.source != nil, self.streamID == id { self.displayed = true }
+            case (.connected, .switchApp(let stream, let grant, let sent)):
+                self.switchApp(stream: stream, grant: grant, sent: sent)
             case (.connected, .input(let packet)):
                 guard let control = self.control, packet.stream == self.streamID, packet.grant == control.id
                 else { return }
                 guard control.receive(packet, videoDeadline: self.receiptDeadline) else {
+                    #if DEBUG && LOCAL_CALCULATOR_SETUP
+                    self.captureError = control.trialIssue ?? "Input rejected during delivery."
+                    #endif
                     self.disableControl()
                     return
                 }
@@ -209,6 +247,16 @@ final class HostModel: ObservableObject {
                 if packet.action.finishesDrag { self.moving = false }
                 #endif
                 channel.send(.applied(control.id, packet.sequence))
+                if let moved = control.movedWindow {
+                    guard case .drop = packet.action, self.sharing == .display,
+                          let from = self.approvedFocus, moved.isTranslation(of: from),
+                          !control.interrupted, self.navigation.current() == moved,
+                          self.navigation.valid(moved) else { self.stopSharing(); return }
+                    self.transition(control, from: from, to: moved, moving: true)
+                } else if packet.action.clickMode == .secondary {
+                    // A context menu is outside the approved window.
+                    self.disableControl()
+                }
             case (.connected, .acceptedFrame(let id)):
                 guard self.streamID == id else { return }
                 if self.resumeEncoder != nil { self.delivered = true }
@@ -277,7 +325,31 @@ final class HostModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 7, execute: timeout)
     }
 
+    func selectAlternate() {
+        guard state == .paired, trust != nil, sharing == nil else { return }
+        guard destinations.count < 2 else { return }
+        guard let focus = navigation.current(),
+              destinations.allSatisfy({ $0.owner != focus.owner && $0.name != focus.name }),
+              let selected = focus.selected(), navigation.valid(selected), navigation.current() == focus else {
+            captureError = "Bring one eligible window to the front."
+            return
+        }
+        captureError = nil
+        destinations.append(selected)
+    }
+
+    func clearDestinations() {
+        guard state == .paired, sharing == nil else { return }
+        destinations = []
+    }
+
     func startSharing(_ capture: VideoSource) {
+        guard switchingTo == nil else { return }
+        if capture.target != .display { destinations = [] }
+        startCapture(capture)
+    }
+
+    private func startCapture(_ capture: VideoSource) {
         guard state == .connected, trust != nil, let channel = peer, source == nil else { return }
         guard restriction == nil || capture.target == restriction else { return }
         captureError = nil
@@ -307,34 +379,168 @@ final class HostModel: ObservableObject {
     }
 
     var controlRequest: ControlRequest? {
+        switchingTo == nil ? offer : nil
+    }
+
+    private var offer: ControlRequest? {
         guard state == .connected, trust != nil, peer != nil, displayed, delivered, videoCurrent,
               let sharing, source?.target == sharing, control == nil else { return nil }
         let foreground = source?.foreground
         guard (sharing == .display) == (foreground != nil) else { return nil }
-        return ControlRequest(target: sharing, foreground: foreground, stream: streamID, decision: decision)
+        if !destinations.isEmpty {
+            guard let foreground, let candidate = switchingTo ?? foreground.selected(),
+                  candidate == foreground, navigation.valid(candidate),
+                  destinations.allSatisfy({ $0.owner != foreground.owner && $0.name != foreground.name &&
+                      navigation.valid($0) }) else { return nil }
+        }
+        return ControlRequest(destinations: destinations, target: sharing, foreground: foreground, stream: streamID, decision: decision)
     }
 
     // Both UI surfaces capture the exact offer shown to the operator.
     func enableControl(for request: ControlRequest) {
-        guard controlRequest == request, let peer,
-              let sink = source?.makeInput(for: request.foreground), sink.available, controlRequest == request else { return }
+        guard controlRequest == request else { return }
+        grant(request)
+    }
+
+    private func grant(_ request: ControlRequest) {
+        guard offer == request, let peer,
+              let sink = source?.makeInput(for: request.foreground), sink.available, offer == request else { return }
+        let pinned = switchingTo ?? (alternate == nil ? request.foreground : request.foreground?.selected())
+        guard alternate == nil || pinned != nil else { return }
         decision = UUID()
         let session = ControlSession(stream: streamID, sink: sink)
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         mouseUpOnStop = false
         #endif
         control = session
-        controlEnabled = true
-        peer.send(.control(streamID, session.id))
+        controlledApp = request.label
+        approvedFocus = pinned
+        peer.send(.control(streamID, session.id, alternate: alternate?.name))
         let check = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
             guard let self, let control = self.control else { timer.invalidate(); return }
-            if !control.eligible() { self.disableControl() }
+            if !control.eligible() {
+                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                self.captureError = control.trialIssue ?? "Target no longer eligible."
+                #endif
+                self.disableControl()
+            }
         }
         controlCheck = check
         RunLoop.main.add(check, forMode: .common)
     }
 
+    // The phone can request only the next window in the approved order. Retain
+    // the old sink solely for its takeover monitors until the new sink is live.
+    private func switchApp(stream: UUID, grant: UUID, sent: Date) {
+        guard stream == streamID, let old = control, old.id == grant else { return }
+        guard (-0.5...1).contains(-sent.timeIntervalSinceNow), sharing == .display,
+              restriction == nil, let from = approvedFocus, let to = alternate,
+              source?.foreground == from, old.eligible(), destinations.allSatisfy(navigation.valid),
+              navigation.current() == from else { stopSharing(); return }
+        transition(old, from: from, to: to, moving: false)
+    }
+
+    // A committed title drag invalidates the old coordinates just as a
+    // switch does. Keep the approved order and require a new picture.
+    private func transition(_ old: ControlSession, from: Focus, to: Focus, moving: Bool) {
+        // Do not drop the source observer until the transition observer is live.
+        let token = streamID
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] event in
+            guard let self, self.transferToken == token else { return }
+            guard !moving, let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier == to.owner else {
+                self.stopSharing()
+                self.captureError = "Unexpected application activation during switching."
+                return
+            }
+        }
+        transferToken = token
+        endCapture(switching: true)
+        switchingTo = to
+        let remaining = moving ? destinations : Array(destinations.dropFirst()) + [from]
+        destinations = remaining
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        var arrived = false
+        var sawOffscreen = false
+        let display = CGDisplayBounds(CGMainDisplayID())
+        var slideDeadline: ContinuousClock.Instant?
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+            guard let self, self.transfer === timer else { timer.invalidate(); return }
+            guard !old.interrupted, ContinuousClock.now < deadline else {
+                self.stopSharing()
+                self.captureError = old.interrupted ? "Local input interrupted switching." : "Window switch timed out."
+                return
+            }
+            var current = self.navigation.current()
+            if !moving, !arrived, current == nil {
+                // These are separate WindowServer reads. Check in motion
+                // order so a transition between reads cannot skip a state.
+                if slideDeadline == nil, self.navigation.awaitingSpace(to) {
+                    sawOffscreen = true
+                    return
+                }
+                if self.navigation.sliding(to, from, display) {
+                    if slideDeadline == nil { slideDeadline = .now.advanced(by: .milliseconds(500)) }
+                    if let slideDeadline, ContinuousClock.now < slideDeadline { return }
+                }
+                current = self.navigation.current()
+            } else if !moving, !arrived, !sawOffscreen, slideDeadline == nil, current == from {
+                return
+            }
+            guard current == to, display == CGDisplayBounds(CGMainDisplayID()),
+                  slideDeadline.map({ ContinuousClock.now < $0 }) ?? true else {
+                self.stopSharing()
+                self.captureError = "Couldn’t verify the window during the desktop change."
+                return
+            }
+            slideDeadline = nil
+            // Require the exact destination on consecutive observations.
+            guard arrived else { arrived = true; return }
+            if self.source == nil {
+                self.startCapture(self.navigation.capture(to))
+            } else if self.displayed {
+                guard let request = self.offer, request.foreground == to,
+                      request.destinations == remaining else {
+                    self.stopSharing()
+                    self.captureError = "Couldn’t confirm all approved windows after the new picture."
+                    return
+                }
+                self.grant(request)
+                guard self.controlEnabled, !old.interrupted else {
+                    self.stopSharing()
+                    self.captureError = "Control eligibility changed during the switch."
+                    return
+                }
+                self.cancelTransfer()
+            }
+        }
+        transfer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        guard !old.interrupted, moving || (navigation.current() == from && navigation.activate(to)) else {
+            stopSharing()
+            return
+        }
+    }
+
+    private var transferToken: UUID?
+
+    private func cancelTransfer() {
+        transferToken = nil
+        if let activationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
+            self.activationObserver = nil
+        }
+        transfer?.invalidate()
+        transfer = nil
+        switchingTo = nil
+    }
+
     func disableControl() {
+        if switchingTo != nil { stopSharing(); return }
+        if transferToken == nil { destinations = [] }
+        approvedFocus = nil
         controlCheck?.invalidate()
         controlCheck = nil
         guard let control else { return }
@@ -343,11 +549,18 @@ final class HostModel: ObservableObject {
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         moving = false
         #endif
-        controlEnabled = false
+        controlledApp = nil
         peer?.send(.control(streamID, nil))
     }
 
     func stopSharing() {
+        cancelTransfer()
+        guard sharing != nil else { destinations = []; return }
+        sharing = nil
+        endCapture(switching: false)
+    }
+
+    private func endCapture(switching: Bool) {
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         let stopping = moving ? control : nil
         #endif
@@ -357,15 +570,14 @@ final class HostModel: ObservableObject {
         #endif
         displayed = false
         delivered = false
-        guard let old = source else { return }
+        let old = source
         source = nil
         receiptTimeout?.cancel()
         receiptTimeout = nil
         receiptDeadline = nil
         resumeEncoder = nil
-        sharing = nil
-        old.stop()
-        peer?.send(.stopped)
+        old?.stop()
+        peer?.send(switching ? .switching : .stopped)
     }
 
     func shutdown() {

@@ -2,6 +2,8 @@ import Foundation
 
 protocol InputSink: AnyObject {
     var available: Bool { get }
+    var interrupted: Bool { get }
+    var movedWindow: DesktopInput.Foreground? { get }
     func perform(_ action: RemoteAction, before: ContinuousClock.Instant) -> Bool
     func releaseDrag()
 }
@@ -21,16 +23,32 @@ final class ControlSession {
         self.sink = sink
     }
 
+    var interrupted: Bool { sink.interrupted }
+    var movedWindow: DesktopInput.Foreground? { sink.movedWindow }
+
     func eligible(at now: ContinuousClock.Instant = .now) -> Bool {
         active && sink.available && (lastDrag?.duration(to: now) ?? .zero) < .seconds(1)
     }
 
     func receive(_ packet: ControlPacket, now: Date = Date(), videoDeadline: ContinuousClock.Instant? = nil) -> Bool {
         let age = now.timeIntervalSince(packet.sent)
-        guard (-0.5...1.0).contains(age) else { stop(); return false }
+        guard (-0.5...1.0).contains(age) else {
+            #if DEBUG && LOCAL_CALCULATOR_SETUP
+            refusal = age < -0.5 ? "Input timestamp ahead of Mac." : "Input arrived too late."
+            #endif
+            stop()
+            return false
+        }
         let actionDeadline = ContinuousClock.now.advanced(by: .seconds(min(0.5, 1 - age)))
         let deadline = min(actionDeadline, videoDeadline ?? actionDeadline)
-        guard eligible(), packet.stream == stream, packet.grant == id, packet.sequence == sequence + 1,
+        guard eligible() else {
+            #if DEBUG && LOCAL_CALCULATOR_SETUP
+            refusal = (sink as? DesktopInput)?.trialIssue ?? "Input target no longer eligible."
+            #endif
+            stop()
+            return false
+        }
+        guard packet.stream == stream, packet.grant == id, packet.sequence == sequence + 1,
               packet.action.valid(dragging: lastDrag != nil), sink.perform(packet.action, before: deadline) else {
             stop()
             return false
@@ -46,6 +64,8 @@ final class ControlSession {
 
     #if DEBUG && LOCAL_CALCULATOR_SETUP
     var releasedMouseOnStop: Bool { (sink as? DesktopInput)?.releasedMouseOnStop == true }
+    private var refusal: String?
+    var trialIssue: String? { refusal ?? (sink as? DesktopInput)?.trialIssue }
     #endif
 
     func stop() {

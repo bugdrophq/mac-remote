@@ -29,19 +29,54 @@ struct Viewport {
                       width: w, height: h)
     }
 
+    // Keep unsent distance in this pan only. A cancelled or out-of-image
+    // gesture cannot leave work for the next contact or grant.
+    enum ScrollPhase { case moving, lifted, cancelled }
+
+    func scrollRemainder(at location: CGPoint, distance: CGFloat, phase: ScrollPhase,
+                         send: (CGPoint, Int, Bool) -> Bool) -> CGFloat {
+        guard phase != .cancelled, let point = normalized(location), distance.isFinite else { return 0 }
+        // Commit short swipes on lift instead of queuing a final packet
+        // behind several small changes. Long strokes still scroll in flight.
+        if phase == .moving && abs(distance) < 120 { return distance }
+        let step = Int(max(-480, min(480, distance.rounded())))
+        let accepted = step != 0 && send(point, step, phase == .lifted)
+        // Limit a lift to one bounded event. Never replay after finger up.
+        if phase == .lifted { return 0 }
+        return accepted ? distance - CGFloat(step) : distance
+    }
+
     func normalized(_ point: CGPoint) -> CGPoint? {
         guard CGRect(origin: .zero, size: bounds).contains(point), image.contains(point) else { return nil }
         return CGPoint(x: (point.x - image.minX) / image.width, y: (point.y - image.minY) / image.height)
     }
 }
 
+enum EditorKey: String, Codable, CaseIterable {
+    case selectAll = "Select All", undo = "Undo", enter = "Return", tab = "Tab", escape = "Escape"
+    case left = "Left", right = "Right", up = "Up", down = "Down"
+}
+
+enum ClickMode: String, Codable, CaseIterable {
+    case single = "Click", double = "Double-click", secondary = "Right-click"
+    var count: Int { self == .double ? 2 : 1 }
+}
+
 enum RemoteAction: Codable, Equatable {
-    case click(CGPoint), begin(CGPoint), move(CGPoint), drop(CGPoint), end
-    case scroll(CGPoint, Int), text(String), delete
+    case click(CGPoint), modifiedClick(CGPoint, ClickMode), begin(CGPoint), move(CGPoint), drop(CGPoint), end
+    case scroll(CGPoint, Int), text(String), delete, key(EditorKey)
 
     var point: CGPoint? {
         switch self {
-        case .click(let p), .begin(let p), .move(let p), .drop(let p), .scroll(let p, _): return p
+        case .click(let p), .modifiedClick(let p, _), .begin(let p), .move(let p), .drop(let p), .scroll(let p, _): return p
+        default: return nil
+        }
+    }
+
+    var clickMode: ClickMode? {
+        switch self {
+        case .click: return .single
+        case .modifiedClick(_, let mode): return mode
         default: return nil
         }
     }
@@ -61,7 +96,8 @@ enum RemoteAction: Codable, Equatable {
         case .text(let text):
             return !dragging && (1...64).contains(text.utf8.count)
                 && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
-        case .delete, .click, .begin: return !dragging
+        case .modifiedClick(_, let mode): return mode != .single && !dragging
+        case .key, .delete, .click, .begin: return !dragging
         }
     }
 }

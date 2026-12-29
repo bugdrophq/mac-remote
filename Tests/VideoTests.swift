@@ -59,6 +59,64 @@ final class VideoTests: XCTestCase {
     }
     #endif
 
+    func testOffSpaceActivationRejectsChangedMissingOrAmbiguousWindow() {
+        let bounds = CGRect(x: 25, y: 40, width: 400, height: 500)
+        func window(_ id: Int, visible: Bool = false, frame: CGRect? = nil) -> [String: Any] {
+            ["kCGWindowOwnerPID": pid_t(9), "kCGWindowNumber": CGWindowID(id), "kCGWindowLayer": 0,
+             "kCGWindowIsOnscreen": visible, "kCGWindowBounds": (frame ?? bounds).dictionaryRepresentation]
+        }
+        func valid(_ entries: [[String: Any]]) -> Bool {
+            DesktopInput.uniqueOffscreenWindow(entries, owner: 9, id: 17, bounds: bounds)
+        }
+        XCTAssertTrue(valid([window(17), window(3, frame: CGRect(x: 0, y: 0, width: 1920, height: 30))]))
+        XCTAssertFalse(valid([]))
+        XCTAssertFalse(valid([window(12)]))
+        XCTAssertFalse(valid([window(17, visible: true)]))
+        XCTAssertFalse(valid([window(17), window(18)]))
+        XCTAssertFalse(valid([window(17, frame: bounds.offsetBy(dx: 1, dy: 0))]))
+        let panel = CGRect(x: 0, y: 580, width: 64, height: 64)
+        func reconciled(_ extra: [[String: Any]]) -> Bool {
+            DesktopInput.uniqueOffscreenWindow([window(17)] + extra, owner: 9, id: 17,
+                                               bounds: bounds, accessories: [.init(id: 18, frame: panel)])
+        }
+        XCTAssertFalse(valid([window(17), window(18, frame: panel)]))
+        XCTAssertTrue(reconciled([window(18, frame: panel)]))
+        XCTAssertFalse(reconciled([]))
+        XCTAssertFalse(reconciled([window(19, frame: panel)]))
+        XCTAssertFalse(reconciled([window(18, visible: true, frame: panel)]))
+        XCTAssertFalse(reconciled([window(18, frame: panel), window(19, frame: panel)]))
+        XCTAssertFalse(reconciled([window(18, frame: panel.offsetBy(dx: 1, dy: 0))]))
+        let second = CGRect(x: 20, y: 120, width: 300, height: 100)
+        func retained(_ entries: [[String: Any]]) -> Bool {
+            DesktopInput.uniqueOffscreenWindow([window(17), window(18, frame: panel)] + entries,
+                owner: 9, id: 17, bounds: bounds,
+                accessories: [.init(id: 19, frame: second), .init(id: 18, frame: panel)])
+        }
+        func visibleDocument(_ extra: [String: Any]) -> Bool {
+            DesktopInput.uniqueOffscreenWindow([window(17, visible: true), extra], owner: 9, id: 17,
+                bounds: bounds, accessories: [.init(id: 19, frame: second)], allowVisibleDocument: true)
+        }
+        // AX can still list the intended non-article window while its
+        // geometry, identity or hidden siblings have changed.
+        func listed(_ items: [[String: Any]]) -> Bool {
+            DesktopInput.uniqueOffscreenWindow(items, owner: 9, id: 17, bounds: bounds,
+                                               allowVisibleDocument: true)
+        }
+        XCTAssertTrue(listed([window(17, visible: true)]))
+        XCTAssertFalse(listed([window(17, visible: true), window(22)]))
+        XCTAssertFalse(listed([window(22, visible: true)]))
+        XCTAssertFalse(listed([window(17, visible: true, frame: bounds.offsetBy(dx: 1, dy: 0))]))
+        XCTAssertTrue(visibleDocument(window(19, frame: second)))
+        XCTAssertFalse(visibleDocument(window(19, visible: true, frame: second)))
+        XCTAssertFalse(visibleDocument(window(20, frame: second)))
+        XCTAssertTrue(retained([window(19, frame: second)]))
+        XCTAssertFalse(retained([]))
+        XCTAssertFalse(retained([window(19, frame: second), window(20)]))
+        XCTAssertFalse(retained([window(19, visible: true, frame: second)]))
+        XCTAssertFalse(retained([window(20, frame: second)]))
+        XCTAssertFalse(retained([window(19, frame: second.offsetBy(dx: 1, dy: 0))]))
+    }
+
     func testCalculatorContentWindowOnly() {
         let main = CGSize(width: 230, height: 408)
         let helper = CGSize(width: 66, height: 20)

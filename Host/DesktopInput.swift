@@ -37,7 +37,14 @@ final class DesktopInput: InputSink {
            attribute(picker, kAXIdentifierAttribute as CFString) as? String == "open-panel" {
             return app.activate(options: []) ? "File picker activation requested" : "Activation declined"
         }
-        guard let editor = singleDocumentWindow(windows) else { return "Expected one document" }
+        // Setup can start on a different Space. Capture and input still
+        // require the actual onscreen checks in singleDocumentWindow.
+        // AXWindows can be empty on a different desktop. For this local
+        // setup button only, require the focused, named blank editor below.
+        // This neither selects a switch destination nor grants access.
+        guard let editor = windows.isEmpty ? focused(ax) : activationWindow(ax, listed: windows),
+              attribute(editor, kAXMinimizedAttribute as CFString) as? Bool == false
+        else { return "Expected one document" }
         guard attribute(editor, kAXSubroleAttribute as CFString) as? String == kAXStandardWindowSubrole,
               let title = attribute(editor, kAXTitleAttribute as CFString) as? String,
               title == "Scratch.rtf" else { return "Expected Scratch.rtf" }
@@ -51,19 +58,24 @@ final class DesktopInput: InputSink {
         return app.activate(options: []) ? "Activation requested" : "Activation declined"
     }
 
-    static func requestCalculatorFocus() {
+    static func requestCalculatorFocus() -> String {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator")
         guard apps.count == 1, let app = apps.first, !app.isHidden, !app.isTerminated,
-              app.bundleURL?.path == "/System/Applications/Calculator.app", !IsSecureEventInputEnabled(),
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                       kCGNullWindowID) as? [[String: Any]],
-              singleCalculatorWindow(windows, owner: app.processIdentifier) else { return }
-        app.activate(options: [])
+              app.bundleURL?.path == "/System/Applications/Calculator.app", !IsSecureEventInputEnabled()
+        else { return "Calculator unavailable" }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement]
+        else { return "Calculator window query failed" }
+        guard let main = activationWindow(ax, listed: windows) else { return "Expected one Calculator window" }
+        guard attribute(main, kAXIdentifierAttribute as CFString) as? String == "main",
+              attribute(main, kAXMinimizedAttribute as CFString) as? Bool == false
+        else { return "Expected the unminimized Calculator main window" }
+        return app.activate(options: []) ? "Calculator activation requested" : "Calculator activation declined"
     }
     #endif
     #endif
 
-    static func singleDocumentWindow(_ windows: [AXUIElement]) -> AXUIElement? {
+    private static func soleStandardWindow(_ windows: [AXUIElement]) -> AXUIElement? {
         var result: AXUIElement?
         for item in windows {
             guard let role = attribute(item, kAXSubroleAttribute as CFString) as? String else { return nil }
@@ -74,7 +86,66 @@ final class DesktopInput: InputSink {
             guard role == kAXStandardWindowSubrole, result == nil else { return nil }
             result = item
         }
-        guard let result else { return nil }
+        return result
+    }
+
+    private static func windowFrame(_ element: AXUIElement) -> CGRect? {
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard let position = attribute(element, kAXPositionAttribute as CFString),
+              let dimensions = attribute(element, kAXSizeAttribute as CFString),
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(dimensions) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(dimensions as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
+    // AXWindows can omit windows on other Spaces. Only for activation,
+    // reconcile the retained AX focus with the entire public CG window list.
+    // Never use this instead of rechecking actual onscreen focus for capture.
+    private static func activationWindow(_ ax: AXUIElement, listed: [AXUIElement],
+                                         pinned: Foreground? = nil, requireOffscreen: Bool = false) -> AXUIElement? {
+        guard let focus = focused(ax) else { return nil }
+        let candidates = listed.contains { CFEqual($0, focus) } ? listed : listed + [focus]
+        guard let only = soleStandardWindow(candidates), CFEqual(only, focus) else { return nil }
+        let listedHere = !requireOffscreen && listed.contains(where: { CFEqual($0, focus) })
+        // The setup UI may have no pinned target yet. An approved
+        // destination must still match the complete window inventory.
+        if listedHere && pinned == nil { return focus }
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(focus, &owner) == .success, let bounds = windowFrame(focus),
+              let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                   kCGNullWindowID) as? [[String: Any]] else { return nil }
+        guard pinned == nil || (pinned?.owner == owner && pinned?.frame == bounds),
+              uniqueOffscreenWindow(all, owner: owner, id: pinned?.window, bounds: bounds,
+                                    accessories: pinned?.accessories ?? [], allowVisibleDocument: listedHere) else { return nil }
+        return focus
+    }
+
+    static func uniqueOffscreenWindow(_ all: [[String: Any]], owner: pid_t, id: CGWindowID?,
+                                      bounds: CGRect, accessories: [Accessory] = [], allowVisibleDocument: Bool = false) -> Bool {
+        var pending = accessories
+        var found = false
+        for entry in all where entry[kCGWindowOwnerPID as String] as? pid_t == owner &&
+            entry[kCGWindowLayer as String] as? Int == 0 {
+            guard let data = entry[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: data as CFDictionary) else { return false }
+            // Exclude the menu strip and traffic-light widgets.
+            if frame.height <= 30 { continue }
+            let visible = entry[kCGWindowIsOnscreen as String] as? Bool == true
+            guard let number = entry[kCGWindowNumber as String] as? CGWindowID else { return false }
+            if let index = pending.firstIndex(of: Accessory(id: number, frame: frame)) {
+                guard !visible else { return false }
+                pending.remove(at: index)
+                continue
+            }
+            guard !found, !visible || allowVisibleDocument, bounds == frame, id == nil || id == number else { return false }
+            found = true
+        }
+        return found && pending.isEmpty
+    }
+
+    static func singleDocumentWindow(_ windows: [AXUIElement]) -> AXUIElement? {
+        guard let result = soleStandardWindow(windows) else { return nil }
         var owner: pid_t = 0
         guard AXUIElementGetPid(result, &owner) == .success,
               let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
@@ -82,21 +153,14 @@ final class DesktopInput: InputSink {
         let surfaces = visible.filter { $0[kCGWindowOwnerPID as String] as? pid_t == owner }
         // TextEdit also reports an inactive, nonmodal panel through AX. Only
         // accept the document itself and its small traffic-light overlay on screen.
-        var origin = CGPoint.zero
-        var size = CGSize.zero
-        guard let position = attribute(result, kAXPositionAttribute as CFString),
-              let dimensions = attribute(result, kAXSizeAttribute as CFString),
-              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(dimensions) == AXValueGetTypeID(),
-              AXValueGetValue(position as! AXValue, .cgPoint, &origin),
-              AXValueGetValue(dimensions as! AXValue, .cgSize, &size) else { return nil }
-        let frame = CGRect(origin: origin, size: size)
+        guard let frame = windowFrame(result) else { return nil }
         var found = false
         for surface in surfaces {
             guard let data = surface[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: data as CFDictionary),
                   surface[kCGWindowLayer as String] as? Int == 0 else { return nil }
             if rect == frame && !found { found = true; continue }
-            guard CGRect(origin: origin, size: CGSize(width: 90, height: 40)).contains(rect),
+            guard CGRect(origin: frame.origin, size: CGSize(width: 90, height: 40)).contains(rect),
                   rect.width < 80, rect.height < 30 else { return nil }
         }
         guard found else { return nil }
@@ -165,31 +229,10 @@ final class DesktopInput: InputSink {
         }
 
         func reposition(_ destination: CGRect, before deadline: ContinuousClock.Instant) -> Bool {
-            var origin = destination.origin
-            guard destination.size == bounds.size, current, let value = AXValueCreate(.cgPoint, &origin),
-                  ContinuousClock.now < deadline,
-                  AXUIElementSetAttributeValue(front, kAXPositionAttribute as CFString, value) == .success else { return false }
-            // macOS animates the position change. No frame or subsequent
-            // command is accepted while settling. End on any unexpected
-            // geometry. Require exact AX and CG agreement before returning.
-            let limit = min(deadline, ContinuousClock.now.advanced(by: .milliseconds(300)))
-            var prior = bounds
-            repeat {
-                guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[String: Any]],
-                      list.count == 1, let item = list.first,
-                      let data = item[kCGWindowBounds as String] as? [String: Any],
-                      let observed = CGRect(dictionaryRepresentation: data as CFDictionary),
-                      matchesWindow(item, id: window, owner: app.processIdentifier, bounds: observed),
-                      WindowDrag.approaches(destination, from: prior, observed: observed),
-                      app.isActive, !IsSecureEventInputEnabled(), DisplayStream.unlocked else { return false }
-                if observed == destination {
-                    bounds = destination
-                    return current && ContinuousClock.now < deadline
-                }
-                prior = observed
-                Thread.sleep(forTimeInterval: 0.004)
-            } while ContinuousClock.now < limit
-            return false
+            guard current, DesktopInput.reposition(front, window: window, app: app, from: bounds,
+                                                   to: destination, before: deadline) else { return false }
+            bounds = destination
+            return current && ContinuousClock.now < deadline
         }
 
         var current: Bool {
@@ -218,7 +261,40 @@ final class DesktopInput: InputSink {
         }
     }
 
+    private static func reposition(_ front: AXUIElement, window: CGWindowID, app: NSRunningApplication,
+                                   from bounds: CGRect, to destination: CGRect,
+                                   before deadline: ContinuousClock.Instant) -> Bool {
+        var origin = destination.origin
+        guard destination.size == bounds.size, let value = AXValueCreate(.cgPoint, &origin),
+              ContinuousClock.now < deadline,
+              AXUIElementSetAttributeValue(front, kAXPositionAttribute as CFString, value) == .success else { return false }
+        // macOS animates the position change. No frame or subsequent
+        // command is accepted while settling. End on any unexpected
+        // geometry. Require exact AX and CG agreement before returning.
+        let limit = min(deadline, ContinuousClock.now.advanced(by: .milliseconds(300)))
+        var prior = bounds
+        repeat {
+            guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[String: Any]],
+                  list.count == 1, let item = list.first,
+                  let data = item[kCGWindowBounds as String] as? [String: Any],
+                  let observed = CGRect(dictionaryRepresentation: data as CFDictionary),
+                  matchesWindow(item, id: window, owner: app.processIdentifier, bounds: observed),
+                  WindowDrag.approaches(destination, from: prior, observed: observed),
+                  app.isActive, !IsSecureEventInputEnabled(), DisplayStream.unlocked else { return false }
+            if observed == destination { return true }
+            prior = observed
+            Thread.sleep(forTimeInterval: 0.004)
+        } while ContinuousClock.now < limit
+        return false
+    }
+
+    private(set) var movedWindow: Foreground?
     private let trial: ReadingTrial?
+    func validates(_ article: ReadingTrial) -> Bool { trial === article }
+    #if DEBUG && LOCAL_CALCULATOR_SETUP
+    private var inputIssue: String?
+    var trialIssue: String? { trial?.lastIssue ?? inputIssue }
+    #endif
     private let document: ScratchDocument?
     private let window: CGWindowID?
     private let originalBounds: CGRect
@@ -230,7 +306,7 @@ final class DesktopInput: InputSink {
     private let marker = Int64.random(in: 1...Int64.max)
     private var monitor: Any?
     private var local: Any?
-    private var interrupted = false
+    private(set) var interrupted = false
     private let app: NSRunningApplication
     private let ax: AXUIElement
     private let front: AXUIElement
@@ -249,16 +325,140 @@ final class DesktopInput: InputSink {
 
     // A display is the coordinate space, never authority over whichever
     // app happens to become active next. Keep the original native window.
+    struct Accessory: Equatable {
+        let id: CGWindowID
+        let frame: CGRect
+    }
+
     struct Foreground: Equatable {
         let name: String
         let owner: pid_t
         let window: CGWindowID
         let frame: CGRect
         let element: AXUIElement
+        private(set) var accessories: [Accessory] = []
+        private(set) var article: ReadingTrial?
+        // Carry the original scratch binding across a verified drop only.
+        var scratch: ScratchDocument?
+
+        func isTranslation(of source: Self) -> Bool {
+            name == source.name && owner == source.owner && window == source.window &&
+                CFEqual(element, source.element) && frame.size == source.frame.size &&
+                frame.origin != source.frame.origin && abs(frame.minX - source.frame.minX) <= 240 &&
+                abs(frame.minY - source.frame.minY) <= 160
+        }
+
+        func translated(to frame: CGRect, scratch: ScratchDocument?) -> Self {
+            var result = Self(name: name, owner: owner, window: window, frame: frame, element: element)
+            result.accessories = accessories
+            result.scratch = scratch
+            return result
+        }
+
+        // Record an existing hidden palette only at selection, while the
+        // single document is verified in front. Never learn one on activation.
+        func selected() -> Self? {
+            guard let app = NSRunningApplication(processIdentifier: owner),
+                  ["com.apple.TextEdit", "com.apple.Safari"].contains(app.bundleIdentifier ?? "") else { return self }
+            guard app.isActive,
+                  let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]] else { return nil }
+            var selected = self
+            if app.bundleIdentifier == "com.apple.Safari" {
+                // Only the single verified local article may retain Safari’s
+                // hidden surfaces. They confer no right to view or activate
+                // any window besides the pinned document and web area.
+                guard let trial = ReadingTrial(window: window, owner: owner, bounds: frame),
+                      trial.current else {
+                    #if DEBUG && LOCAL_CALCULATOR_SETUP
+                    return nil
+                    #else
+                    return self
+                    #endif
+                }
+                selected.article = trial
+            }
+            let hidden = all.compactMap { entry -> Accessory? in
+                guard entry[kCGWindowOwnerPID as String] as? pid_t == owner,
+                      entry[kCGWindowLayer as String] as? Int == 0,
+                      entry[kCGWindowIsOnscreen as String] as? Bool != true,
+                      let id = entry[kCGWindowNumber as String] as? CGWindowID, id != window,
+                      let data = entry[kCGWindowBounds as String] as? [String: Any],
+                      let frame = CGRect(dictionaryRepresentation: data as CFDictionary),
+                      frame.height > 30 else { return nil }
+                return Accessory(id: id, frame: frame)
+            }
+            if selected.article != nil {
+                guard hidden.count <= 2, hidden.allSatisfy({ $0.frame.width < frame.width &&
+                    $0.frame.height < frame.height }) else { return nil }
+                selected.accessories = hidden
+            } else {
+                let palettes = hidden.filter { $0.frame.size == CGSize(width: 64, height: 64) }
+                if palettes.count == 1 { selected.accessories = palettes }
+            }
+            return selected.soleApplication == nil ? nil : selected
+        }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.name == rhs.name && lhs.owner == rhs.owner && lhs.window == rhs.window &&
                 lhs.frame == rhs.frame && CFEqual(lhs.element, rhs.element)
+        }
+
+        // Public app activation is only unambiguous for a single window.
+        var soleApplication: NSRunningApplication? {
+            guard let app = NSRunningApplication(processIdentifier: owner), !app.isTerminated,
+                  !app.isHidden, app.localizedName == name, !IsSecureEventInputEnabled(),
+                  DisplayStream.unlocked, AXIsProcessTrusted() else { return nil }
+            if let article, !article.sameDocument { return nil }
+            let ax = AXUIElementCreateApplication(owner)
+            AXUIElementSetMessagingTimeout(ax, 0.1)
+            guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
+                  let only = activationWindow(ax, listed: windows, pinned: self), CFEqual(only, element),
+                  attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false else { return nil }
+            return app
+        }
+
+        // App activation precedes the Space animation. Observe only:
+        // a second activation request can fail during a valid transition.
+        var awaitingSpace: Bool {
+            guard let app = soleApplication, app.isActive,
+                  NSWorkspace.shared.frontmostApplication == app,
+                  let listed = attribute(AXUIElementCreateApplication(owner),
+                                         kAXWindowsAttribute as CFString) as? [AXUIElement],
+                  let verified = activationWindow(AXUIElementCreateApplication(owner), listed: listed,
+                                                  pinned: self, requireOffscreen: true),
+                  CFEqual(verified, element) else { return false }
+            return true
+        }
+
+        // During the macOS Space animation both windows can be "onscreen"
+        // at translated positions. This check permits waiting only.
+        func slidingFrom(_ other: Self, on display: CGRect) -> Bool {
+            guard DisplayStream.unlocked, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+                  display == CGDisplayBounds(CGMainDisplayID()),
+                  let app = NSWorkspace.shared.frontmostApplication, app.isActive,
+                  app.processIdentifier == owner, !app.isHidden,
+                  let front = focused(AXUIElementCreateApplication(owner)), CFEqual(front, element),
+                  let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                           kCGNullWindowID) as? [[String: Any]]
+            else { return false }
+            return slidingFrom(other, in: windows, width: display.width)
+        }
+
+        func slidingFrom(_ other: Self, in windows: [[String: Any]], width: CGFloat) -> Bool {
+            func offset(_ focus: Self) -> CGFloat? {
+                guard let entry = windows.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == focus.window }),
+                      let data = entry[kCGWindowBounds as String] as? [String: Any],
+                      let rect = CGRect(dictionaryRepresentation: data as CFDictionary),
+                      rect.size == focus.frame.size, rect.minY == focus.frame.minY,
+                      matchesWindow(entry, id: focus.window, owner: focus.owner, bounds: rect) else { return nil }
+                return rect.minX - focus.frame.minX
+            }
+            guard let start = offset(other), let end = offset(self) else { return false }
+            // At either endpoint a window can already be at rest while
+            // the other is still marked onscreen a full desktop away.
+            return start * end < 0 || (start == 0 && abs(end) >= width)
+                || (end == 0 && abs(start) >= width)
         }
 
         static func current(on display: CGRect) -> Self? {
@@ -299,7 +499,7 @@ final class DesktopInput: InputSink {
     private let foreground: Foreground?
 
     init?(window: CGWindowID?, owner: pid_t?, bounds: CGRect, document: ScratchDocument?, trial: ReadingTrial?,
-          foreground: Foreground? = nil) {
+          foreground: Foreground? = nil, captureOnly: Bool = false) {
         guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
               app.activationPolicy == .regular, app.processIdentifier != getpid(),
               let bundle = app.bundleIdentifier,
@@ -312,12 +512,13 @@ final class DesktopInput: InputSink {
         if let focus = foreground {
             switch bundle {
             case "com.apple.TextEdit":
-                guard let scratch = ScratchDocument(window: focus.window, owner: focus.owner, bounds: focus.frame)
-                else { return nil }
+                guard let scratch = focus.scratch ?? document ?? ScratchDocument(window: focus.window, owner: focus.owner,
+                                                                    bounds: focus.frame),
+                      scratch.bounds == focus.frame, scratch.current else { return nil }
                 self.document = scratch
                 self.trial = nil
             case "com.apple.Safari":
-                guard let article = ReadingTrial(window: focus.window, owner: focus.owner, bounds: focus.frame),
+                guard let article = focus.article ?? trial ?? ReadingTrial(window: focus.window, owner: focus.owner, bounds: focus.frame),
                       article.current else { return nil }
                 self.trial = article
                 self.document = nil
@@ -349,6 +550,7 @@ final class DesktopInput: InputSink {
                   Foreground.current(on: bounds) == foreground else { return nil }
         }
         front = focused
+        if captureOnly { return }
         let events: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown,
             .mouseMoved, .leftMouseDragged, .rightMouseDragged, .flagsChanged, .keyDown, .scrollWheel]
         let observe: (NSEvent) -> Void = { [weak self] event in
@@ -377,8 +579,18 @@ final class DesktopInput: InputSink {
             && item[kCGWindowLayer as String] as? Int == 0 && rect == bounds
     }
 
-    var available: Bool {
-        guard trial?.current != false, document?.current != false, !interrupted, !drag.timedOut, monitor != nil, local != nil, AXIsProcessTrusted(),
+    // A switched stream retains the verified document and window while
+    // view-only. Only the current grant owns local takeover monitors.
+    func freshInput() -> DesktopInput? {
+        guard let foreground, captureValid else { return nil }
+        return DesktopInput(window: nil, owner: nil, bounds: originalBounds,
+                            document: document, trial: trial, foreground: foreground)
+    }
+
+    var available: Bool { monitor != nil && local != nil && captureValid }
+
+    var captureValid: Bool {
+        guard trial?.current != false, document?.current != false, !interrupted, !drag.timedOut, AXIsProcessTrusted(),
               DisplayStream.unlocked, !IsSecureEventInputEnabled(), app.isActive,
               CGEventSource.flagsState(.hidSystemState)
                 .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty,
@@ -427,7 +639,7 @@ final class DesktopInput: InputSink {
         return window == nil || (id == window && rect == bounds)
     }
 
-    private func target(at point: CGPoint?, field: CFTypeRef? = nil) -> AXUIElement? {
+    private func target(at point: CGPoint?, field: CFTypeRef? = nil, title: Bool = false) -> AXUIElement? {
         let pid = app.processIdentifier
         if let point {
             guard bounds.contains(point) else { return nil }
@@ -445,7 +657,7 @@ final class DesktopInput: InputSink {
             var hitOwner: pid_t = 0
             let x = Float(point.x), y = Float(point.y)
             guard AXUIElementCopyElementAtPosition(ax, x, y, &hit) == .success, let hit,
-                  ((document != nil && CFEqual(hit, front)) ||
+                  ((CFEqual(hit, front) && (document != nil || title)) ||
                     Self.attribute(hit, kAXWindowAttribute as CFString).map { CFEqual($0, front) } == true),
                   safeElement(hit),
                   AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success,
@@ -469,8 +681,8 @@ final class DesktopInput: InputSink {
         return element
     }
 
-    private func post(_ event: CGEvent, to pid: pid_t) {
-        event.flags = []
+    private func post(_ event: CGEvent, to pid: pid_t, flags: CGEventFlags = []) {
+        event.flags = flags
         event.setIntegerValueField(.eventSourceUserData, value: marker)
         event.postToPid(pid)
     }
@@ -511,23 +723,35 @@ final class DesktopInput: InputSink {
             guard case .click = action else { return false }
         }
         #endif
-        if let document, let unit = action.point {
-            guard foreground == nil, let screen = NSScreen.screens.first, available else { return false }
+        if let document, let mode = action.clickMode, let unit = action.point {
+            let area = foreground == nil ? bounds : originalBounds
+            let point = CGPoint(x: area.minX + unit.x * area.width, y: area.minY + unit.y * area.height)
+            guard let hit = target(at: point), CFEqual(hit, document.editor) else { return false }
+            return click(mode, at: point, hit: hit, before: deadline)
+        }
+        if let point = action.point, trial == nil,
+           document != nil || (foreground != nil && (titleDrag != nil || action.startsDrag)) {
+            guard let screen = NSScreen.screens.first, available else { return false }
+            let frame = foreground?.frame ?? bounds
+            let unit = WindowDrag.local(point, in: frame, display: foreground == nil ? frame : originalBounds)
             let visible = screen.visibleFrame
             let workArea = CGRect(x: visible.minX, y: screen.frame.maxY - visible.maxY,
                                   width: visible.width, height: visible.height)
+            let candidate = WindowDrag(frame: frame, unit: unit, workArea: workArea)
             switch action {
+            case .begin where document == nil && candidate == nil:
+                break // Ordinary drag inside an approved application.
             #if DEBUG && LOCAL_CALCULATOR_SETUP
             // Exercise the native mouse release path only in the empty,
             // central part of the verified scratch editor.
             case .begin where Self.inScratchBody(unit), .move where titleDrag == nil, .drop where titleDrag == nil:
-                guard Self.inScratchBody(unit),
+                guard foreground == nil, let document, Self.inScratchBody(unit),
                       Self.attribute(document.editor, kAXNumberOfCharactersAttribute as CFString) as? Int == 0
                 else { return false }
             #endif
             case .begin:
-                guard !usedTitleDrag, let move = WindowDrag(frame: bounds, unit: unit, workArea: workArea),
-                      let hit = target(at: move.anchor), CFEqual(hit, front),
+                guard !usedTitleDrag, let move = candidate,
+                      let hit = target(at: move.anchor, title: true), CFEqual(hit, front),
                       available, ContinuousClock.now < deadline else { return false }
                 usedTitleDrag = true
                 titleDrag = move
@@ -538,8 +762,21 @@ final class DesktopInput: InputSink {
                       available, ContinuousClock.now < deadline else { return false }
                 guard case .drop = action else { return true }
                 defer { releaseDrag() }
-                guard let hit = target(at: move.anchor), CFEqual(hit, front), available else { return false }
-                return next == bounds || document.reposition(next, before: deadline)
+                guard let hit = target(at: move.anchor, title: true), CFEqual(hit, front), available else { return false }
+                if next == frame { return true }
+                if let document {
+                    guard document.reposition(next, before: deadline) else { return false }
+                } else {
+                    guard let foreground, Self.reposition(front, window: foreground.window, app: app,
+                                                        from: frame, to: next, before: deadline) else { return false }
+                }
+                if let foreground {
+                    let moved = foreground.translated(to: next, scratch: document)
+                    guard Foreground.current(on: originalBounds) == moved, !interrupted,
+                          ContinuousClock.now < deadline else { return false }
+                    movedWindow = moved
+                }
+                return true
             default: return false
             }
         }
@@ -554,10 +791,26 @@ final class DesktopInput: InputSink {
         if let unit = action.point {
             let area = foreground == nil ? (trial?.viewport ?? bounds) : originalBounds
             let point = CGPoint(x: area.minX + unit.x * area.width, y: area.minY + unit.y * area.height)
-            guard let hit = target(at: point), available, ContinuousClock.now < deadline else { return false }
+            guard let hit = target(at: point) else {
+                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                inputIssue = "Pointer hit could not be verified."
+                #endif
+                return false
+            }
+            guard available, ContinuousClock.now < deadline else {
+                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                inputIssue = ContinuousClock.now >= deadline ? "Pointer deadline expired." : "Pointer target unavailable."
+                #endif
+                return false
+            }
             if let document, !CFEqual(hit, document.editor) { return false }
             if let trial {
-                guard trial.contains(hit) else { return false }
+                guard trial.contains(hit) else {
+                    #if DEBUG && LOCAL_CALCULATOR_SETUP
+                    inputIssue = "Pointer outside the approved article."
+                    #endif
+                    return false
+                }
                 if case .scroll(_, let delta) = action {
                     return trial.scroll(delta, before: deadline)
                 }
@@ -570,21 +823,24 @@ final class DesktopInput: InputSink {
             }
             // A posted event has no delivery result. For a captured window's native
             // buttons press the exact hit once, without replaying on failure.
-            if case .click = action, window != nil || app.bundleIdentifier == "com.apple.calculator" {
-                guard Self.attribute(hit, kAXRoleAttribute as CFString) as? String == kAXButtonRole,
+            if let mode = action.clickMode, window != nil || app.bundleIdentifier == "com.apple.calculator" {
+                guard mode == .single, Self.attribute(hit, kAXRoleAttribute as CFString) as? String == kAXButtonRole,
                       AXUIElementSetMessagingTimeout(hit, 0.1) == .success,
                       available, ContinuousClock.now < deadline else { return false }
                 return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
             }
             switch action {
-            case .click, .begin, .move, .drop:
+            case .click:
+                return click(.single, at: point, hit: hit, before: deadline)
+            case .modifiedClick(_, let mode):
+                return click(mode, at: point, hit: hit, before: deadline)
+            case .begin, .move, .drop:
                 guard let (event, up) = Self.pointerEvents(at: point, dragging: dragging) else { return false }
                 up.flags = []
                 up.setIntegerValueField(.eventSourceUserData, value: marker)
                 guard drag.post(action, event: { post(event, to: pid) },
                                 release: { up.postToPid(pid) }) else { return false }
                 dragging = !action.finishesDrag
-                if case .click = action { releaseDrag() }
             case .scroll(_, let dy):
                 guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
                     wheelCount: 1, wheel1: Int32(dy), wheel2: 0, wheel3: 0) else { return false }
@@ -594,7 +850,7 @@ final class DesktopInput: InputSink {
             }
             return true
         }
-        let key = CGKeyCode(action == .delete ? kVK_Delete : kVK_ANSI_A)
+        guard let (key, flags) = Self.keystroke(action) else { return false }
         guard let initial = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
               target(at: nil, field: initial) != nil,
               let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
@@ -607,15 +863,93 @@ final class DesktopInput: InputSink {
         guard available, let focused = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
               CFEqual(initial, focused), !IsSecureEventInputEnabled(), app.isActive,
               ContinuousClock.now < deadline else { return false }
-        post(down, to: pid)
-        post(up, to: pid)
+        if flags.contains(.maskCommand) {
+            let mapped = NSEvent(cgEvent: down)?.characters(byApplyingModifiers: .command)
+            guard Self.matchesCommand(action, character: mapped) else { return false }
+        }
+        // Command applies to this event pair only. Never hold a modifier
+        // across packets or send independent modifier key events.
+        post(down, to: pid, flags: flags)
+        post(up, to: pid, flags: flags)
         return true
+    }
+
+    // A process-directed mouse event needs the actual window number and
+    // AppKit's window-relative point. AX hit testing uses screen coordinates.
+    static func clickEvent(_ type: NSEvent.EventType, window: CGWindowID, frame: CGRect,
+                           point: CGPoint, count: Int) -> CGEvent? {
+        guard window != kCGNullWindowID, frame.contains(point) else { return nil }
+        let local = CGPoint(x: point.x - frame.minX, y: frame.maxY - point.y)
+        return NSEvent.mouseEvent(with: type, location: local, modifierFlags: [],
+                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window),
+                                 context: nil, eventNumber: 0, clickCount: count, pressure: 1)?.cgEvent
+    }
+
+    // Complete each down/up pair synchronously. Recheck the exact hit
+    // before a second click, since the first may have changed the window.
+    private func click(_ mode: ClickMode, at point: CGPoint, hit: AXUIElement,
+                       before deadline: ContinuousClock.Instant) -> Bool {
+        let right = mode == .secondary
+        guard let number = foreground?.window ?? window else { return false }
+        let frame = foreground?.frame ?? bounds
+        for count in 1...mode.count {
+            if mode != .single {
+                guard let focused = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
+                      let editor = target(at: nil, field: focused), CFEqual(hit, editor) else { return false }
+            }
+            guard let down = Self.clickEvent(right ? .rightMouseDown : .leftMouseDown, window: number,
+                                            frame: frame, point: point, count: count),
+                  let up = Self.clickEvent(right ? .rightMouseUp : .leftMouseUp, window: number,
+                                          frame: frame, point: point, count: count),
+                  let current = target(at: point), CFEqual(current, hit),
+                  available, ContinuousClock.now < deadline else { return false }
+            post(down, to: app.processIdentifier)
+            post(up, to: app.processIdentifier)
+        }
+        return true
+    }
+
+    static func matchesCommand(_ action: RemoteAction, character: String?) -> Bool {
+        switch action {
+        case .key(.selectAll): return character == "a"
+        case .key(.undo): return character == "z"
+        default: return false
+        }
+    }
+
+    static func keystroke(_ action: RemoteAction) -> (CGKeyCode, CGEventFlags)? {
+        switch action {
+        case .text: return (CGKeyCode(kVK_ANSI_A), [])
+        case .delete: return (CGKeyCode(kVK_Delete), [])
+        case .key(.selectAll): return (CGKeyCode(kVK_ANSI_A), .maskCommand)
+        case .key(.undo): return (CGKeyCode(kVK_ANSI_Z), .maskCommand)
+        case .key(.enter): return (CGKeyCode(kVK_Return), [])
+        case .key(.escape): return (CGKeyCode(kVK_Escape), [])
+        case .key(.tab): return (CGKeyCode(kVK_Tab), [])
+        case .key(.left): return (CGKeyCode(kVK_LeftArrow), [])
+        case .key(.right): return (CGKeyCode(kVK_RightArrow), [])
+        case .key(.up): return (CGKeyCode(kVK_UpArrow), [])
+        case .key(.down): return (CGKeyCode(kVK_DownArrow), [])
+        default: return nil
+        }
     }
 }
 
 // A window-only stream moves with its window. Measure the displacement
 // against the frame at touch-down so successive moves do not accumulate.
+private extension RemoteAction {
+    var startsDrag: Bool {
+        if case .begin = self { return true }
+        return false
+    }
+}
+
 struct WindowDrag {
+    static func local(_ point: CGPoint, in frame: CGRect, display: CGRect) -> CGPoint {
+        CGPoint(x: (display.minX + point.x * display.width - frame.minX) / frame.width,
+                y: (display.minY + point.y * display.height - frame.minY) / frame.height)
+    }
+
     let frame: CGRect
     let anchor: CGPoint
     private let area: CGRect

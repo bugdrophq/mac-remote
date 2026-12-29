@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 @main
 struct RemoteHost: App {
@@ -18,6 +19,7 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                             styleMask: [.titled, .closable, .miniaturizable, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.title = "Mac Remote"
+        panel.identifier = PairingView.panelID
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.isReleasedWhenClosed = false
@@ -31,7 +33,16 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return panel
     }()
 
-    func applicationDidFinishLaunching(_ notification: Notification) { show() }
+    private var spaces: AnyCancellable?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        show()
+        spaces = host.$destinations.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] selected in
+            guard let self else { return }
+            if selected { panel.collectionBehavior.insert(.canJoinAllSpaces) }
+            else { panel.collectionBehavior.remove(.canJoinAllSpaces) }
+        }
+    }
 
     func show() {
         if panel.isMiniaturized { panel.deminiaturize(nil) }
@@ -69,7 +80,7 @@ private struct GrantButton: View {
     let request: HostModel.ControlRequest
 
     var body: some View {
-        Button("Allow This iPhone to Control " + request.label) {
+        Button(request.title) {
             host.enableControl(for: request)
         }
         .accessibilityIdentifier("grantControl")
@@ -77,6 +88,7 @@ private struct GrantButton: View {
 }
 
 struct PairingView: View {
+    static let panelID = NSUserInterfaceItemIdentifier("sharingPanel")
     @ObservedObject var host: HostModel
     #if DEBUG && LOCAL_CALCULATOR_SETUP
     @State private var setupStatus = ""
@@ -138,8 +150,13 @@ struct PairingView: View {
                 Text(host.state == .connected ? "iPhone connected" : "iPhone paired").font(.title.bold())
                 if let target = host.sharing {
                     Label("Sharing " + target.rawValue, systemImage: "record.circle.fill").foregroundStyle(.red)
-                    if host.controlEnabled {
-                        Text("This iPhone can control " + target.rawValue + " until sharing ends.")
+                    if let destination = host.switchingTo {
+                        Text("Switching to " + destination.name + ". Input paused.")
+                    } else if let app = host.controlledApp {
+                        if !host.destinations.isEmpty {
+                            Text("Switching order: " + host.destinations.map(\.name).joined(separator: " → "))
+                        }
+                        Text("This iPhone can control " + app + " until sharing ends.")
                             .foregroundStyle(.red)
                         #if DEBUG && LOCAL_CALCULATOR_SETUP
                         if host.moving { Text("Drag in progress") }
@@ -148,7 +165,11 @@ struct PairingView: View {
                     } else {
                         Text("View only. Control is off.")
                         if let request = host.controlRequest, AXIsProcessTrusted() {
-                            Text("Keep " + request.label + " in front. Control ends with this stream.")
+                            if request.alternate != nil {
+                                Text("Allow switching in the listed order until sharing ends. Only the selected window appears after each switch.")
+                            } else {
+                                Text("Keep " + request.label + " in front. Control ends with this stream.")
+                            }
                             GrantButton(host: host, request: request)
                         } else if target == .display && host.displayed {
                             Text("To request control, stop sharing and share again with the intended window in front.")
@@ -157,13 +178,41 @@ struct PairingView: View {
                     Button("Stop Sharing", action: host.stopSharing).buttonStyle(.borderedProminent)
                 } else {
                     Text("Screen sharing and control are off.")
+                    if host.state == .paired && AXIsProcessTrusted() {
+                        HStack {
+                            if host.destinations.count < 2 {
+                                Button("Add Front Window for Switching", action: host.selectAlternate)
+                            }
+                            if !host.destinations.isEmpty {
+                                Button("Clear Selection", action: host.clearDestinations)
+                            }
+                        }
+                    }
+                    if !host.destinations.isEmpty {
+                        Text("Selected " + host.destinations.map(\.name).joined(separator: " → ") +
+                             ". Bring the starting app forward before sharing the main display.")
+                    }
                     #if DEBUG && LOCAL_CALCULATOR_SETUP
                     if host.mouseUpOnStop { Text("Mouse release completed during Stop") }
                     if host.state == .paired && captureAccess {
+                        if !host.destinations.isEmpty {
+                            let selected = host.destinations
+                            Button("Check Switch Destinations") {
+                                guard host.state == .paired, host.sharing == nil, !host.controlEnabled,
+                                      host.destinations == selected else { return }
+                                if let unavailable = selected.first(where: { $0.soleApplication == nil }) {
+                                    setupStatus = unavailable.name + " unavailable"
+                                } else { setupStatus = "Destination identities verified" }
+                            }
+                        }
                         Button("Check Local Reading Trial") {
                             guard host.state == .paired, host.sharing == nil, !host.controlEnabled,
                                   DisplayStream.unlocked, AXIsProcessTrusted() else { return }
-                            setupStatus = DesktopInput.ReadingTrial.preflight()
+                            if let retained = host.destinations.compactMap(\.article).first {
+                                setupStatus = retained.issue ?? "Selected reading page verified."
+                            } else {
+                                setupStatus = DesktopInput.ReadingTrial.preflight()
+                            }
                         }
                         Button("Bring Local Reading Trial to Front") {
                             guard host.state == .paired, host.sharing == nil, !host.controlEnabled,
@@ -194,14 +243,26 @@ struct PairingView: View {
                         Button("Bring Calculator to Front") {
                             guard host.state == .paired, host.sharing == nil, !host.controlEnabled,
                                   DisplayStream.unlocked, CGPreflightScreenCaptureAccess() else { return }
-                            DesktopInput.requestCalculatorFocus()
+                            setupStatus = DesktopInput.requestCalculatorFocus()
                         }
                         .accessibilityIdentifier("bringCalculatorForward")
                     }
                     #endif
                     if host.state == .connected || !captureAccess {
                         if captureAccess {
-                            if host.restriction == .reading {
+                            if host.restriction == nil && confirmDisplay {
+                                // A modal sheet can activate this host in place
+                                // of the window the owner intends to share.
+                                Text("Share everything visible on the main display?")
+                                HStack {
+                                    Button("Cancel", role: .cancel) { confirmDisplay = false }
+                                    Button("Share Entire Main Display") {
+                                        guard confirmDisplay, host.restriction == nil else { return }
+                                        confirmDisplay = false
+                                        host.startSharing(DisplayStream(.display))
+                                    }
+                                }
+                            } else if host.restriction == .reading {
                                 #if DEBUG && LOCAL_CALCULATOR_SETUP
                                 Button("Share Reading Trial Only") { host.startSharing(DisplayStream(.reading)) }
                                 #else
@@ -213,7 +274,7 @@ struct PairingView: View {
                             } else {
                                 Button("Share Calculator Only") { host.startSharing(DisplayStream(.calculator)) }
                             }
-                            if host.restriction == nil {
+                            if host.restriction == nil && !confirmDisplay {
                                 Button("Share Main Display…") { confirmDisplay = true }
                             }
                         } else {
@@ -249,9 +310,11 @@ struct PairingView: View {
             confirmDisplay = false
             captureAccess = CGPreflightScreenCaptureAccess()
         }
-        .confirmationDialog("Share everything visible on the main display?", isPresented: $confirmDisplay) {
-            Button("Share Entire Main Display") { host.startSharing(DisplayStream(.display)) }
-            Button("Cancel", role: .cancel) {}
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { _ in
+            confirmDisplay = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if (note.object as? NSWindow)?.identifier == Self.panelID { confirmDisplay = false }
         }
         .controlSize(.large)
         .frame(width: 580, height: 700)
