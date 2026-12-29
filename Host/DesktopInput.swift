@@ -387,7 +387,7 @@ final class DesktopInput: InputSink {
         // For a tap on a visible document, the point identifies the window.
         // Require that exact document to be the only one on screen. This
         // cannot authorize an app-only selection from the Dock.
-        func visibleDocument() -> Bool {
+        func visibleDocument(at point: CGPoint? = nil) -> Bool {
             let ax = AXUIElementCreateApplication(owner)
             guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success,
                   sameField(element, focused(ax)),
@@ -399,9 +399,38 @@ final class DesktopInput: InputSink {
                   children.allSatisfy({ permitsWindowChild(role: attribute($0, kAXRoleAttribute as CFString) as? String) }),
                   let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                         kCGNullWindowID) as? [[String: Any]] else { return false }
+            guard visibleInventory(list) else { return false }
+            guard let point else { return true }
+            let docks = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+            let dock = docks.count == 1 && docks[0].bundleURL?.path == "/System/Library/CoreServices/Dock.app"
+                ? docks[0].processIdentifier : nil
+            return exposed(in: list, at: point, display: CGDisplayBounds(CGMainDisplayID()), systemDock: dock)
+        }
+
+        func visibleInventory(_ list: [[String: Any]]) -> Bool {
             let surfaces = list.filter { $0[kCGWindowOwnerPID as String] as? pid_t == owner }
             return surfaceIssue(surfaces, frame: frame) == nil &&
                 surfaces.contains { matchesWindow($0, id: window, owner: owner, bounds: frame) }
+        }
+
+        // AppKit can hit through an overlay. Walk the front-to-back list
+        // independently. The system Dock maintains one display-sized layer
+        // even over the unobstructed desktop. Never exempt individual panels.
+        func exposed(in list: [[String: Any]], at point: CGPoint, display: CGRect, systemDock: pid_t?) -> Bool {
+            var passedDock = false
+            for row in list {
+                guard let data = row[kCGWindowBounds as String] as? [String: Any],
+                      let rect = CGRect(dictionaryRepresentation: data as CFDictionary) else { return false }
+                guard rect.contains(point) else { continue }
+                if !passedDock, let systemDock, rect == display,
+                   row[kCGWindowOwnerPID as String] as? pid_t == systemDock,
+                   row[kCGWindowLayer as String] as? CGWindowLevel == CGWindowLevelForKey(.dockWindow) {
+                    passedDock = true
+                    continue
+                }
+                return acceptsHit(row, number: Int(window), point: point, owner: owner, window: window, bounds: frame)
+            }
+            return false
         }
 
         func isTranslation(of source: Self) -> Bool {
@@ -733,7 +762,7 @@ final class DesktopInput: InputSink {
         else { return nil }
         var target = Foreground(name: name, owner: pid, window: id, frame: frame, element: window)
         target.visibleSelection = true
-        return target.visibleDocument() ? target : nil
+        return target.visibleDocument(at: point) ? target : nil
     }
     #endif
 
@@ -927,6 +956,7 @@ final class DesktopInput: InputSink {
                 .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
         else { return refuse(.modifier) }
         guard window != nil || Foreground.current(on: originalBounds) == foreground else { return refuse(.foreground) }
+        if let foreground, foreground.visibleSelection, !foreground.visibleDocument() { return refuse(.foreground) }
         guard let current = Self.focused(ax), CFEqual(current, front) else { return refuse(.focus) }
         guard Self.attribute(front, kAXSubroleAttribute as CFString) as? String == kAXStandardWindowSubrole
         else { return refuse(.windowRole) }
