@@ -1116,15 +1116,23 @@ private extension XCTestCase {
             check()
             XCTAssertTrue(field.isHittable && app.textFields.count == 1)
             field.typeText(text)
-            check()
-            XCTAssertTrue(field.value as? String == text)
+            // The suggestion row can move the draft bar after typing.
+            // Observe two matching layouts before the single Send tap.
             let send = app.buttons["sendDraft"]
-            XCTAssertTrue(send.isEnabled && send.isHittable && send.label == "Send")
-            let bounds = send.frame
-            XCTAssertTrue(bounds.width >= 44 && bounds.height >= 44 && app.frame.contains(bounds))
-            XCTAssertFalse(app.keyboards.firstMatch.frame.intersects(bounds))
-            check()
-            XCTAssertTrue(send.frame == bounds && field.value as? String == text)
+            var previous: CGRect?
+            for sample in 1...5 {
+                check()
+                XCTAssertTrue(field.value as? String == text)
+                XCTAssertTrue(send.isEnabled && send.isHittable && send.label == "Send")
+                let keyboard = app.keyboards.firstMatch.frame
+                let bounds = send.frame
+                XCTAssertTrue(bounds.width >= 44 && bounds.height >= 44 && app.frame.contains(bounds))
+                XCTAssertTrue(keyboard.height > 0 && bounds.maxY <= keyboard.minY)
+                if previous == bounds { break }
+                if let previous { print("Draft button moved by \(bounds.minY - previous.minY) points.") }
+                guard sample < 5 else { return XCTFail("Draft layout did not settle") }
+                previous = bounds
+            }
             send.tap()
             let sequence = deleting ? 3 : index
             if let desktopGrant {
