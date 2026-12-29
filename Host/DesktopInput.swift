@@ -1207,6 +1207,57 @@ final class DesktopInput: InputSink {
         return scroll.change.apply()
     }
 
+    // Resolve only an actual link or its direct label. Never infer a
+    // destination from text, read a URL, or replay a refused native press.
+    struct WebLink: Equatable {
+        let link: AXUIElement
+        let web: AXUIElement
+        let frame: CGRect
+
+        static func candidate(role: String, parent: String?) -> Bool? {
+            if role == "AXLink" { return true }
+            if role != kAXStaticTextRole { return false }
+            return parent.map { $0 == "AXLink" }
+        }
+    }
+
+    private func webLink(_ hit: AXUIElement, at point: CGPoint) -> WebLink? {
+        guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return nil }
+        let link: AXUIElement
+        if role == "AXLink" {
+            link = hit
+        } else {
+            guard role == kAXStaticTextRole, let parent = Self.attribute(hit, kAXParentAttribute as CFString),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            link = parent as! AXUIElement
+        }
+        var actions: CFArray?
+        guard Self.attribute(link, kAXRoleAttribute as CFString) as? String == "AXLink",
+              let web = ReadingTrial.ancestor(link, role: "AXWebArea"),
+              Self.sameField(web, ReadingTrial.ancestor(hit, role: "AXWebArea")),
+              let frame = Self.windowFrame(link), frame.contains(point),
+              Self.windowFrame(hit)?.contains(point) == true, safeElement(link),
+              AXUIElementCopyActionNames(link, &actions) == .success,
+              (actions as? [String])?.contains(kAXPressAction) == true else { return nil }
+        for item in [link, web] {
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(item, &pid) == .success, pid == app.processIdentifier,
+                  Self.sameField(front, Self.attribute(item, kAXWindowAttribute as CFString)) else { return nil }
+        }
+        return WebLink(link: link, web: web, frame: frame)
+    }
+
+    private func pressWebLink(_ hit: AXUIElement, at point: CGPoint, before deadline: ContinuousClock.Instant) -> Bool {
+        guard let targetLink = webLink(hit, at: point),
+              AXUIElementSetMessagingTimeout(targetLink.link, 0.1) == .success,
+              let current = target(at: point), CFEqual(current, hit),
+              webLink(current, at: point) == targetLink else { return refuse(failure ?? .elementMismatch) }
+        guard available else { return false }
+        guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+        delivery = .press
+        return AXUIElementPerformAction(targetLink.link, kAXPressAction as CFString) == .success
+    }
+
     // Safari can return a static label for the point above its native
     // address field. Bind only the one overlapping field in the same group.
     static let addressID = "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD"
@@ -1333,8 +1384,15 @@ final class DesktopInput: InputSink {
         let right = mode == .secondary
         guard let number = foreground?.window ?? window else { return false }
         if nativeSafari, mode == .single {
-            guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String,
-                  let route = Self.fieldRoute(role: role, inToolbar: inToolbar(hit), hit: hit,
+            guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
+            var parentRole: String?
+            if role == kAXStaticTextRole, let parent = Self.attribute(hit, kAXParentAttribute as CFString),
+               CFGetTypeID(parent) == AXUIElementGetTypeID() {
+                parentRole = Self.attribute(parent as! AXUIElement, kAXRoleAttribute as CFString) as? String
+            }
+            guard let link = WebLink.candidate(role: role, parent: parentRole) else { return refuse(.unsafeElement) }
+            if link { return pressWebLink(hit, at: point, before: deadline) }
+            guard let route = Self.fieldRoute(role: role, inToolbar: inToolbar(hit), hit: hit,
                                               focused: Self.attribute(ax, kAXFocusedUIElementAttribute as CFString))
             else { return refuse(.unsafeElement) }
             if route == .focus { return focusField(hit, at: point, before: deadline) }
