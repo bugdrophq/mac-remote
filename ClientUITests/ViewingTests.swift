@@ -1097,7 +1097,7 @@ final class ViewingTests: XCTestCase {
     }
 }
 
-// Only for an isolated, blank TextEdit document. Mac-side observation and the
+// Only for an isolated, disposable TextEdit document. Mac-side observation and the
 // session grant remain independent of this physical iPhone UI test.
 final class ScratchTests: XCTestCase {
     func testKeyboardCorrection() throws {
@@ -1112,6 +1112,7 @@ final class ScratchTests: XCTestCase {
         try XCTSkipUnless(env["CLEARED_DISPLAY_EDITOR"] == "1" && env["SCRATCH_ONLY"] == nil)
         let editing = env["CHECK_EDIT_KEYS"] == "1"
         let selection = env["CHECK_SELECTION"] == "1"
+        if env["SELECT_SPAN"] == "1" && !selection { return XCTFail("Span needs selection") }
         if selection && !editing { return XCTFail("Selection needs desktop editing") }
         if editing && env["ORDINARY_DESKTOP"] != "1" { return XCTFail("Use the ordinary desktop") }
         try correction(display: true, commands: editing, selection: selection)
@@ -1311,12 +1312,11 @@ final class ScratchTests: XCTestCase {
             app.buttons["Done"].tap()
             XCTAssertTrue(grants == [grant])
             if selection && ProcessInfo.processInfo.environment["SELECT_SPAN"] == "1" {
-                XCTAssertTrue(detail.contains("peer stopped trigger=none") && detail.contains(" keyboard=0 "))
+                XCTAssertTrue(detail.contains("peer stopped trigger=none") && detail.contains(" keyboard=3 "))
                 XCTAssertTrue(detail.contains("begin#1") && detail.contains(" move#") && detail.contains(" drop#"))
             } else if selection {
-                XCTAssertTrue(detail.contains("peer stopped trigger=none") && detail.contains(" keyboard=9 "))
-                XCTAssertTrue(detail.contains("Double-click#4") && detail.contains("begin#8") &&
-                              detail.contains(" move#") && detail.contains(" drop#"))
+                XCTAssertTrue(detail.contains("peer stopped trigger=none actions=7 handled=7 keyboard=6 "))
+                XCTAssertTrue(detail.contains("Double-click#4"))
             } else {
                 XCTAssertTrue(detail.contains("peer stopped trigger=none actions=13 handled=13 keyboard=13 "))
             }
@@ -1487,7 +1487,19 @@ private extension XCTestCase {
                 XCTAssertGreaterThanOrEqual(count, 3)
                 receipt(count)
                 try recordLine("after")
-                print("Span gesture complete. Check selection on Mac and phone. Stop sharing.")
+                print("Span gesture complete. Check the two highlighted words on the Mac.")
+                Thread.sleep(forTimeInterval: 10)
+                let replacement = "bay " + String(number)
+                let revised = "red " + replacement + " gold"
+                send(replacement, deleting: false, index: count + 1)
+                try readLine(revised)
+                print("Scratch verified only the two middle words changed.")
+                command("Undo", index: count + 2)
+                try readLine("red blue coast gold")
+                print("Scratch verified the original line after Undo.")
+                command("Redo", index: count + 3)
+                try readLine(revised)
+                print("Check Mac final line after Redo. Stop sharing.")
                 return
             }
             let first = "port " + String(number)
@@ -1550,13 +1562,12 @@ private extension XCTestCase {
                                                              dy: point.y / app.frame.height)).tap()
             }
             if desktop {
-                let screen = app.frame, rect = editorRect(screen)
-                func lines(_ top: String, _ bottom: String) throws -> CGPoint {
+                let rect = editorRect(app.frame)
+                func lines(_ top: String, _ bottom: String) throws {
                     let a = try readLine(top)
                     let b = try readLine(bottom)
                     XCTAssertTrue(a.y < b.y && rect.contains(a) && rect.contains(b))
                     print("Both editor lines verified. Check Mac.")
-                    return a
                 }
                 try click("Double-click", word: "harbor")
                 receipt(4)
@@ -1564,36 +1575,11 @@ private extension XCTestCase {
                 print("Check Mac word selection.")
                 Thread.sleep(forTimeInterval: 10)
                 send("anchor", deleting: false, index: 5)
-                _ = try lines(first, "anchor")
+                try lines(first, "anchor")
                 command("Undo", index: 6)
-                _ = try lines(first, "harbor")
+                try lines(first, "harbor")
                 command("Redo", index: 7)
-                let line = try lines(first, "anchor")
-                // Stay within the first line of the verified blank fixture.
-                // Sweep left to its margin without touching the title or edge.
-                let start = CGPoint(x: rect.midX, y: line.y)
-                let end = CGPoint(x: rect.minX + 7 * rect.width / 610, y: line.y)
-                XCTAssertTrue(line.y > rect.minY + 0.1 * rect.height && line.y < rect.midY)
-                XCTAssertTrue(start.x > line.x && line.x > end.x && rect.contains(start) && rect.contains(end))
-                func coord(_ p: CGPoint) -> XCUICoordinate {
-                    app.coordinate(withNormalizedOffset: CGVector(dx: p.x / screen.width, dy: p.y / screen.height))
-                }
-                check()
-                XCTAssertEqual(screen, surface.frame)
-                coord(start).press(forDuration: 0.6, thenDragTo: coord(end), withVelocity: .slow,
-                                   thenHoldForDuration: 0.05)
-                let count = try XCTUnwrap((live.value as? String)?.split(separator: " ").dropFirst().first.flatMap { Int($0) })
-                XCTAssertGreaterThanOrEqual(count, 10)
-                receipt(count)
-                print("Check Mac first line selection.")
-                Thread.sleep(forTimeInterval: 10)
-                let revised = "pier " + String(number)
-                send(revised, deleting: false, index: count + 1)
-                _ = try lines(revised, "anchor")
-                command("Undo", index: count + 2)
-                _ = try lines(first, "anchor")
-                command("Redo", index: count + 3)
-                _ = try lines(revised, "anchor")
+                try lines(first, "anchor")
                 print("Check both final lines on the Mac. Stop sharing.")
                 return
             }
