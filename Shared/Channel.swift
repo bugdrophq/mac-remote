@@ -9,6 +9,12 @@ enum CaptureTarget: String, Codable {
     case display = "Main display"
 }
 
+enum InputVersion: Int {
+    case strict = 0, outsideTap = 1, desktop = 2
+
+    init(peer: Int?) { self = peer.flatMap(Self.init(rawValue:)) ?? .strict }
+}
+
 enum Message: Codable, Equatable {
     case request
     case compare(String)
@@ -24,14 +30,15 @@ enum Message: Codable, Equatable {
     case acceptedFrame(UUID)
     case switching
     case stopped
-    case displayed(UUID)
+    case displayed(UUID, inputVersion: Int? = nil)
     case control(UUID, UUID?, alternate: String? = nil, notice: ControlNotice? = nil, mode: InputMode? = nil,
-                 requestID: UUID? = nil)
+                 requestID: UUID? = nil, desktop: Bool? = nil)
     case askForControl(UUID)
     case requestClosed(UUID)
     case switchApp(stream: UUID, grant: UUID, sent: Date)
     case input(ControlPacket)
     case applied(UUID, UInt64)
+    case ignoredOutside(UUID, UInt64)
 }
 
 // A new listener is created when the invitation key changes or trust is revoked.

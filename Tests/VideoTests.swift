@@ -75,6 +75,17 @@ final class VideoTests: XCTestCase {
         XCTAssertFalse(valid([window(17), window(18)]))
         XCTAssertFalse(valid([window(17, frame: bounds.offsetBy(dx: 1, dy: 0))]))
         let panel = CGRect(x: 0, y: 580, width: 64, height: 64)
+        func dock(_ entries: [[String: Any]]) -> CGWindowID? {
+            DesktopInput.dockWindow(in: entries, owner: 9, frame: bounds)
+        }
+        XCTAssertEqual(dock([window(17)]), 17)
+        XCTAssertEqual(dock([window(17, visible: true)]), 17)
+        XCTAssertNil(dock([window(0)]))
+        XCTAssertNil(dock([window(17), window(18, visible: true)]))
+        XCTAssertNil(dock([window(17), window(18, frame: panel)]))
+        XCTAssertNil(dock([window(17, visible: true), window(18, frame: panel)]))
+        XCTAssertNil(dock([window(17, frame: bounds.offsetBy(dx: 1, dy: 0))]))
+        XCTAssertNil(DesktopInput.dockWindow(in: [window(17)], owner: 10, frame: bounds))
         func reconciled(_ extra: [[String: Any]]) -> Bool {
             DesktopInput.uniqueOffscreenWindow([window(17)] + extra, owner: 9, id: 17,
                                                bounds: bounds, accessories: [.init(id: 18, frame: panel)])

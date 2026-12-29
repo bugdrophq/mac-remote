@@ -88,9 +88,12 @@ struct CalculatorPixels {
         request.recognitionLevel = .accurate
         let orientation: CGImagePropertyOrientation = w < h ? .right : .up
         try VNImageRequestHandler(cgImage: image, orientation: orientation).perform([request])
-        let tokens = Set((request.results ?? []).compactMap {
-            $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        })
+        func labels() -> Set<String> {
+            Set((request.results ?? []).compactMap {
+                $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            })
+        }
+        var tokens = labels()
         // Optical location on the calibrated landscape phone, in top-left
         // normalized coordinates. Resolve rotation from the observed key rows.
         func key(_ label: String) -> CGPoint? {
@@ -104,9 +107,13 @@ struct CalculatorPixels {
             return Grid.locate(keys, fullScreen: fullScreen)
         }
         if let found = locate() { grid = found }
-        else if w < h && tokens.count >= 3 {
-            try VNImageRequestHandler(cgImage: image, orientation: .left).perform([request])
+        else if fullScreen || w < h && tokens.count >= 3 {
+            // An inverted first read may yield no labels at all. A validated
+            // grid, answer and keypad must describe the same orientation.
+            try VNImageRequestHandler(cgImage: image, orientation: w < h ? .left : .down).perform([request])
             grid = locate()
+            if grid != nil { tokens = labels() }
+            else { tokens.formUnion(labels()) } // conservative Stop/clear checks
         } else { grid = nil }
         keypad = tokens.intersection(["4", "5", "6", "7", "8", "9", "%", "AC"]).count >= 3
         answers = tokens.filter { $0.count == 3 && $0.allSatisfy(\.isNumber) }

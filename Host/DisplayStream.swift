@@ -2,6 +2,8 @@ import AppKit
 import ScreenCaptureKit
 
 protocol VideoSource: AnyObject {
+    var entireDisplayID: CGDirectDisplayID? { get }
+    var selectedFrame: CGRect? { get }
     var target: CaptureTarget { get }
     var failureReason: String { get }
     var canRequestControl: Bool { get }
@@ -12,6 +14,8 @@ protocol VideoSource: AnyObject {
 }
 
 extension VideoSource {
+    var entireDisplayID: CGDirectDisplayID? { nil }
+    var selectedFrame: CGRect? { nil }
     var failureReason: String { "Capture stopped." }
     var foreground: DesktopInput.Foreground? { nil }
 }
@@ -33,7 +37,14 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     private var articleSize = (width: 0, height: 0)
     private var trial: DesktopInput.ReadingTrial?
     private var captureBinding: DesktopInput?
+    #if DEBUG
+    var readingTiming: ReadingTiming?
+    #endif
     private var contentValid: Bool {
+        #if DEBUG
+        let start = ContinuousClock.now
+        defer { readingTiming?.checked(start.duration(to: .now)) }
+        #endif
         // The capture binding already revalidates its retained
         // reading trial. Do not traverse the same AX tree twice per check.
         guard captureBinding?.captureValid != false else { return false }
@@ -61,6 +72,13 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
 
     private var displayID: CGDirectDisplayID?
     private var originalFocus: DesktopInput.Foreground?
+    var selectedFrame: CGRect? {
+        guard let bounds = capturedBounds, !bounds.isEmpty,
+              let frame = foreground?.frame, bounds.contains(frame) else { return nil }
+        return CGRect(x: (frame.minX - bounds.minX) / bounds.width,
+                      y: (frame.minY - bounds.minY) / bounds.height,
+                      width: frame.width / bounds.width, height: frame.height / bounds.height)
+    }
     private var focusObserver: AXObserver?
     var foreground: DesktopInput.Foreground? {
         guard target == .display, displayID == CGMainDisplayID(), stream != nil,
@@ -111,7 +129,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
 
     func makeInput(for focus: DesktopInput.Foreground?) -> InputSink? {
         guard stream != nil, let capturedBounds, target == .display || capturedWindow != nil else { return nil }
-        if let captureBinding { return focus == requiredFocus ? captureBinding.freshInput() : nil }
+        if let captureBinding { return focus == (requiredFocus ?? desktopDestination) ? captureBinding.freshInput() : nil }
         return DesktopInput(window: capturedWindow, owner: capturedOwner, bounds: capturedBounds,
                             document: document, trial: trial, foreground: focus)
     }
@@ -123,10 +141,16 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     }
 
     private let requiredFocus: DesktopInput.Foreground?
+    private let desktopDestination: DesktopInput.Foreground?
+    private let expectedDisplayID: CGDirectDisplayID?
+    var entireDisplayID: CGDirectDisplayID? { target == .display && requiredFocus == nil ? displayID : nil }
 
-    init(_ target: CaptureTarget, requiredFocus: DesktopInput.Foreground? = nil) {
+    init(_ target: CaptureTarget, requiredFocus: DesktopInput.Foreground? = nil,
+         desktopDestination: DesktopInput.Foreground? = nil, expectedDisplayID: CGDirectDisplayID? = nil) {
         self.target = target
         self.requiredFocus = requiredFocus
+        self.desktopDestination = desktopDestination
+        self.expectedDisplayID = expectedDisplayID
     }
 
     // macOS can list the small title-bar controls as a separate layer-zero window.
@@ -202,6 +226,18 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                     self.displayID = display.displayID
                     self.capturedBounds = bounds
                     self.watchFocus(on: bounds)
+                    if let destination = self.desktopDestination {
+                        // Bind the destination (including any disposable-content
+                        // restrictions) before the first frame, and recheck it
+                        // on the same path as filtered window switches.
+                        self.failureReason = "Couldn’t validate the desktop destination."
+                        guard self.expectedDisplayID == display.displayID, self.originalFocus == destination,
+                              self.requiredFocus == nil, destination.soleApplication != nil,
+                              let input = DesktopInput(window: nil, owner: nil, bounds: bounds,
+                                                       document: nil, trial: nil, foreground: destination, captureOnly: true),
+                              input.captureValid else { failed(); return }
+                        self.captureBinding = input
+                    }
                     if let focus = self.requiredFocus {
                         // Keep desktop coordinates but exclude every other window,
                         // even during a Space animation.
@@ -237,6 +273,14 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                 }
                 config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
                 config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+                #if DEBUG && LOCAL_CALCULATOR_SETUP
+                // The disposable article adds synchronous single-tab checks
+                // to every frame. Limit work at the source so Stop and input
+                // can run without skipping validation or retaining old frames.
+                if self.trial != nil || self.captureBinding?.inputMode == .reading {
+                    config.minimumFrameInterval = CMTime(value: 1, timescale: 10)
+                }
+                #endif
                 config.queueDepth = 3
                 config.capturesAudio = false
                 config.showsCursor = self.target == .display
@@ -266,6 +310,9 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
             }
             return
         }
+        #if DEBUG
+        readingTiming?.sample()
+        #endif
         guard Self.unlocked, contentValid else { invalidContent("Window or focus changed."); return }
         if trial != nil {
             func rect(_ key: SCStreamFrameInfo) -> CGRect? {
@@ -308,6 +355,9 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
             else { failure?(); return }
             content = page
         } else { content = image }
+        #if DEBUG
+        readingTiming?.encode()
+        #endif
         encoder.encode(content, time: sample.presentationTimeStamp) { [weak self] bytes in
             DispatchQueue.main.async {
                 guard let self, let output = self.output else { return }
