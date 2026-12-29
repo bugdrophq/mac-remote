@@ -1127,21 +1127,36 @@ final class ScratchTests: XCTestCase {
         try interruptDraft(background: true)
     }
 
-    private func interruptDraft(background: Bool) throws {
+    func testDesktopBackgroundWithDraft() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CLEARED_DISPLAY_DRAFT"] == "1")
+        try interruptDraft(background: true, desktop: true)
+    }
+
+    private func interruptDraft(background: Bool, desktop: Bool = false) throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         launchForMeasurement(app)
-        let reconnect = app.buttons[background ? "textEditOnly" : "Reconnect"]
-        let target = background ? "TextEdit" : "Main display"
+        let restricted = background && !desktop
+        let reconnect = app.buttons[restricted ? "textEditOnly" : "Reconnect"]
+        let target = restricted ? "TextEdit" : "Main display"
         let off = app.staticTexts["viewOff"]
         let live = app.staticTexts["liveView"]
         let surface = app.otherElements["streamSurface"]
         let control = app.staticTexts["Control on"]
         let keyboard = app.buttons["Keyboard"]
         let field = app.textFields["remoteDraft"]
+        var grants = [String]()
         func check() {
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.alerts.firstMatch.exists)
+        }
+        func checkNoInput() {
+            guard desktop else { return }
+            check()
+            XCTAssertTrue(app.staticTexts["desktopControl"].exists && surface.exists && live.label == "Live · " + target)
+            XCTAssertTrue(control.value as? String == "Acknowledged 0" &&
+                          live.value as? String == "Sent 0 · " + (grants.last ?? ""))
         }
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         check()
@@ -1160,12 +1175,21 @@ final class ScratchTests: XCTestCase {
             print("Focus trial \(attempt) view only. Waiting for a new grant.")
             XCTAssertTrue(control.waitForExistence(timeout: 60))
             check()
+            if desktop {
+                let value = try XCTUnwrap(live.value as? String)
+                let label = String(value.dropFirst("Sent 0 · ".count))
+                XCTAssertTrue(!label.isEmpty && !grants.contains(label))
+                grants.append(label)
+                checkNoInput()
+            }
             app.openControls()
+            checkNoInput()
             keyboard.tap()
             XCTAssertTrue(field.waitForExistence(timeout: 4))
             let value = field.value as? String ?? ""
             XCTAssertTrue(value.isEmpty || value == "Plain text")
             XCTAssertTrue(app.buttons["sendDraft"].exists && !app.buttons["sendDraft"].isEnabled)
+            checkNoInput()
             if attempt == 1 {
                 field.tap()
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
@@ -1176,6 +1200,7 @@ final class ScratchTests: XCTestCase {
                 XCTAssertTrue(live.exists && control.exists)
                 if background {
                     check()
+                    checkNoInput()
                     print("Draft staged. Backgrounding the phone app.")
                     XCUIDevice.shared.press(.home)
                     XCTAssertTrue(app.wait(for: .runningBackground, timeout: 4)
@@ -1185,6 +1210,14 @@ final class ScratchTests: XCTestCase {
                     check()
                     XCTAssertFalse(live.exists || surface.exists || control.exists || field.exists || keyboard.exists)
                     XCTAssertFalse(app.staticTexts["authenticated"].exists)
+                    if desktop {
+                        XCTAssertFalse(app.staticTexts["desktopControl"].exists)
+                        XCTAssertTrue(app.buttons["Control report"].exists)
+                        print("Suspended session ended. Check blank Mac and sharing off.")
+                        Thread.sleep(forTimeInterval: 9)
+                        check()
+                        XCTAssertTrue(reconnect.isHittable)
+                    }
                     reconnect.tap()
                 } else {
                     print("Draft staged. Change focus now.")
@@ -1197,6 +1230,18 @@ final class ScratchTests: XCTestCase {
         check()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+        if desktop {
+            check()
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+            app.buttons["Control report"].tap()
+            let archived = try archivePhoneReport(app)
+            XCTAssertTrue(archived == grants)
+            let report = app.staticTexts["controlReport"].label
+            XCTAssertTrue(report.contains("lifecycle suspended trigger=none actions=0 handled=0 keyboard=0"))
+            XCTAssertTrue(report.contains("peer stopped trigger=none actions=0 handled=0 keyboard=0"))
+            app.buttons["Done"].tap()
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+        }
     }
 
     func testScratchEditorCommands() throws {
