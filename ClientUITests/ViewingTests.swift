@@ -2284,7 +2284,7 @@ final class ReadingTests: XCTestCase {
         Thread.sleep(forTimeInterval: 8)
         try square(1, checked: true)
         try tap(525, 610, after: 1)
-        _ = try read("North / Bicycle", 2)
+        _ = try read("/ North / Bicycle", 2)
         print("Form bicycle verified. Check the first ticket.")
         Thread.sleep(forTimeInterval: 8)
         try tap(625, 402, after: 2)
