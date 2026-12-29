@@ -1662,32 +1662,42 @@ final class DesktopInput: InputSink {
         }
     }
 
-    private func listHit(_ hit: AXUIElement, disclosure: Bool, at point: CGPoint) -> ListHit? {
-        func parent(_ child: AXUIElement, _ role: String) -> AXUIElement? {
+    private enum FinderHit: Equatable {
+        case other, list(ListHit)
+    }
+
+    private func listHit(_ hit: AXUIElement, disclosure: Bool, at point: CGPoint) -> FinderHit? {
+        func parent(_ child: AXUIElement, _ role: String? = nil) -> AXUIElement? {
             guard let raw = Self.attribute(child, kAXParentAttribute as CFString),
                   CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
             let node = raw as! AXUIElement
             var owner: pid_t = 0
             guard AXUIElementGetPid(node, &owner) == .success, owner == app.processIdentifier,
-                  Self.attribute(node, kAXRoleAttribute as CFString) as? String == role,
+                  role == nil || Self.attribute(node, kAXRoleAttribute as CFString) as? String == role,
                   Self.sameField(front, Self.attribute(node, kAXWindowAttribute as CFString))
             else { return nil }
             return node
         }
-        guard let cell = disclosure ? parent(hit, kAXCellRole) : hit,
-              let row = parent(cell, kAXRowRole), let outline = parent(row, kAXOutlineRole),
-              Self.windowFrame(hit)?.contains(point) == true else { return nil }
-        return ListHit(row: row, outline: outline,
-                       id: Self.attribute(outline, kAXIdentifierAttribute as CFString) as? String,
+        let expected = disclosure ? kAXDisclosureTriangleRole : kAXCellRole
+        guard Self.attribute(hit, kAXRoleAttribute as CFString) as? String == expected,
+              Self.windowFrame(hit)?.contains(point) == true,
+              let cell = disclosure ? parent(hit, kAXCellRole) : hit,
+              let row = parent(cell, kAXRowRole), let outline = parent(row),
+              let role = Self.attribute(outline, kAXRoleAttribute as CFString) as? String else { return nil }
+        guard role == kAXOutlineRole else { return .other }
+        guard let id = Self.attribute(outline, kAXIdentifierAttribute as CFString) as? String, !id.isEmpty
+        else { return nil }
+        guard id == "ListView" else { return .other }
+        return ListHit(row: row, outline: outline, id: id,
                        frame: Self.windowFrame(row), point: point,
                        selected: Self.attribute(outline, kAXSelectedRowsAttribute as CFString) as? [AXUIElement],
                        disclosure: disclosure,
-                       expanded: Self.attribute(row, kAXDisclosingAttribute as CFString) as? Bool)
+                       expanded: Self.attribute(row, kAXDisclosingAttribute as CFString) as? Bool).map(FinderHit.list)
     }
 
-    private func clickList(_ hit: AXUIElement, disclosure: Bool, at point: CGPoint,
+    private func clickList(_ first: ListHit, hit: AXUIElement, at point: CGPoint,
                            before deadline: ContinuousClock.Instant) -> Bool {
-        guard let first = listHit(hit, disclosure: disclosure, at: point) else { return refuse(.listTarget) }
+        let disclosure = first.expanded != nil
         let item = disclosure ? first.row : first.outline
         let key = (disclosure ? kAXDisclosingAttribute : kAXSelectedRowsAttribute) as CFString
         var writable = DarwinBoolean(false)
@@ -1697,8 +1707,9 @@ final class DesktopInput: InputSink {
         let value: CFTypeRef
         if let open = first.expanded { value = open ? kCFBooleanFalse : kCFBooleanTrue }
         else { value = [first.row] as CFArray }
-        guard available, entireDesktop, Self.sameField(hit, target(at: point)),
-              listHit(hit, disclosure: disclosure, at: point) == first else { return refuse(failure ?? .listChanged) }
+        guard Self.sameField(hit, target(at: point)),
+              listHit(hit, disclosure: disclosure, at: point) == .list(first) else { return refuse(failure ?? .listChanged) }
+        guard available, entireDesktop else { return false }
         guard ContinuousClock.now < deadline else { return refuse(.deadline) }
         delivery = .selection
         guard AXUIElementSetAttributeValue(item, key, value) == .success else { return refuse(.listWrite) }
@@ -1717,7 +1728,9 @@ final class DesktopInput: InputSink {
            app.bundleURL?.path == "/System/Library/CoreServices/Finder.app" {
             guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
             if role == kAXCellRole || role == kAXDisclosureTriangleRole {
-                return clickList(hit, disclosure: role == kAXDisclosureTriangleRole, at: point, before: deadline)
+                guard let route = listHit(hit, disclosure: role == kAXDisclosureTriangleRole, at: point)
+                else { return refuse(.listTarget) }
+                if case .list(let first) = route { return clickList(first, hit: hit, at: point, before: deadline) }
             }
         }
         if nativeSafari, mode == .single {
