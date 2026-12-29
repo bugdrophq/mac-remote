@@ -143,6 +143,30 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(DesktopInput.sameField(field, AXUIElementCreateApplication(12346)))
     }
 
+    func testTextDragSelectsOnlyInteriorSpanInEitherDirection() throws {
+        func hit(_ index: Int, _ offset: CGFloat, length: Int = 1, count: Int = 19,
+                 selected: NSRange = NSRange(location: 0, length: 0)) -> TextBoundary? {
+            TextBoundary(point: CGPoint(x: 240 + offset, y: 118), glyph: NSRange(location: index, length: length),
+                         bounds: CGRect(x: 240, y: 100, width: 20, height: 36), count: count, selected: selected)
+        }
+        let start = try XCTUnwrap(hit(4, 2)), end = try XCTUnwrap(hit(13, 18))
+        let expected = NSRange(location: 4, length: 10)
+        XCTAssertEqual(start.selection(to: end, rechecked: start), expected)
+        XCTAssertEqual(end.selection(to: start, rechecked: end), expected)
+        XCTAssertEqual(hit(2, 19, length: 2)?.index, 4)
+        XCTAssertNil(hit(1, 22))
+        XCTAssertNil(hit(19, 5))
+        XCTAssertNil(hit(1, 9, length: Int.max))
+        XCTAssertNil(hit(1, 9, length: 0))
+        XCTAssertNil(hit(0, 2, count: 0))
+        XCTAssertNil(hit(4, 2, selected: NSRange(location: Int.max, length: 1)))
+        XCTAssertFalse(try XCTUnwrap(hit(4, 2, selected: expected)).canStart)
+        XCTAssertNil(start.selection(to: end, rechecked: hit(5, 2)))
+        XCTAssertNil(start.selection(to: end, rechecked: nil))
+        XCTAssertNil(start.selection(to: try XCTUnwrap(hit(13, 18, selected: expected)), rechecked: start))
+        XCTAssertNil(start.selection(to: try XCTUnwrap(hit(13, 18, count: 20)), rechecked: start))
+    }
+
     func testClickCarriesWindowRelativePositionAndCount() throws {
         let frame = CGRect(x: 213, y: 77, width: 610, height: 860)
         let point = CGPoint(x: 332, y: 292)
