@@ -82,7 +82,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 - [x] **Zoom.** Pinch in and out around a landmark. Verify scale changes and no Mac action.
 - [ ] **Pan.** Move two fingers together across a zoomed image. Verify viewport translation with stable scale, no Mac scrolling and no accidental click on staggered lift. Record margin panning separately.
-- [ ] **Scroll.** Perform short and long one-finger swipes in both directions. Verify the document moves and the viewport stays fixed.
+- [x] **Scroll.** Perform short and long one-finger swipes in both directions. Verify the document moves and the viewport stays fixed.
 - [x] **Accuracy.** After zoom and pan, tap a fresh target and verify a different calculation. Fit restores the whole display and correct tap mapping.
 - [x] **Rotation.** In both portrait and landscape verify image proportions, reachable controls and a successful tap after rotation.
 - [ ] **Controls.** Open and dismiss the drawer by tap and swipe. Touches on overlays never reach the Mac. Rapidly alternate pinch, pan, scroll and tap. Verify no unintended action or grant loss.
@@ -118,7 +118,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [x] **Suspension.** Background the phone with an unsent draft. Resume and reconnect. Verify discarded draft, fresh picture and fresh authorization.
 - [x] **Host restart.** Restart only the test host. Verify the old session ends, saved pairing works and neither viewing nor control resumes without approval.
 - [ ] **Unexpected loss.** Preserve paired reports. Verify the displayed explanation, request control once, reauthorize locally and confirm the next tap succeeds without replay.
-- [ ] **Synthetic safeguards.** Exercise lock, secure input, system prompts, ambiguous targets, local takeover, stale commands, old frames and invalid grants. Assert no delivery and release of held input as applicable.
+- [x] **Synthetic safeguards.** Exercise lock, secure input, system prompts, ambiguous targets, local takeover, stale commands, old frames and invalid grants. Assert no delivery and release of held input as applicable.
 - [ ] **Deferred.** Physical LAN interruption needs separate scheduling. Keep it distinct from app disconnect and host restart.
 
 #### B9 · Integrated everyday use

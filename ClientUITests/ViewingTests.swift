@@ -2055,6 +2055,8 @@ private extension XCTestCase {
         let surface = app.otherElements["streamSurface"]
         let ordinary = ProcessInfo.processInfo.environment["ORDINARY_DESKTOP"] == "1"
         let roundTrip = ordinary && display && connected == nil
+        let lengths = ProcessInfo.processInfo.environment["CHECK_LENGTHS"] == "1"
+        guard !lengths || roundTrip else { return XCTFail("Use the isolated article on the ordinary desktop") }
         let shortStrokes = roundTrip || dockRotation != nil
         var grant: String?
         func foreground() {
@@ -2189,6 +2191,7 @@ private extension XCTestCase {
         XCTAssertLessThan(departure.y, bottom.y)
         // Preserve the phone report before failing a visual assertion.
         // Unexpected targets and alerts still use emergency teardown.
+        var ends = [1, 2]
         func finishReading(count: Int) throws {
             let stopped = off.waitForExistence(timeout: 35)
             foreground()
@@ -2210,6 +2213,18 @@ private extension XCTestCase {
                 app.buttons["Done"].tap()
                 XCTAssertTrue(grants == [grant])
                 XCTAssertTrue(detail.contains("peer stopped trigger=none actions=\(count) handled=\(count) keyboard=0 "))
+                if lengths {
+                    let gestures = detail.split(separator: "\n").filter { $0.contains("commands=") }
+                    XCTAssertEqual(gestures.count, 4)
+                    XCTAssertEqual(ends.count, 4)
+                    XCTAssertEqual(ends.last, count)
+                    var start = 1
+                    for (line, end) in zip(gestures, ends) {
+                        XCTAssertTrue(line.contains("direct scroll ended fingers=1 overlay=false wide ") &&
+                                      line.contains(" fit image ") && line.hasSuffix("commands=\(start)-\(end)"))
+                        start = end + 1
+                    }
+                }
             }
             XCTAssertTrue(stopped)
         }
@@ -2263,6 +2278,10 @@ private extension XCTestCase {
                 }
                 let shifted = try XCTUnwrap(page[first])
                 XCTAssertLessThan(shifted.y, threshold)
+                if lengths {
+                    XCTAssertEqual(shifted.x, departure.x, accuracy: 3)
+                    print("Reading short displacement in display points", (departure.y - shifted.y) * 1080 / frame.height)
+                }
                 print("Reading first scroll moved the heading.")
                 if roundTrip { Thread.sleep(forTimeInterval: 6) }
             } else if reverse {
@@ -2276,7 +2295,42 @@ private extension XCTestCase {
                     return XCTFail("Reverse swipe did not restore the heading")
                 }
                 print("Reading returned to departure. Check the Mac.")
+                if lengths {
+                    XCTAssertEqual(heading.x, departure.x, accuracy: 3)
+                    print("Reading short residual in display points", (departure.y - heading.y) * 1080 / frame.height)
+                }
                 Thread.sleep(forTimeInterval: 6)
+                if lengths {
+                    // Cross the 120-point in-flight threshold. One gesture
+                    // may send a movement and a final remainder on lift.
+                    let marker = "Scroll to the boarding pier."
+                    let current = { check(granted: true) }
+                    let origin = try verifyText(marker, app: app, surface: surface, enlarge: true, check: current)
+                    let upper = CGPoint(x: bottom.x, y: bottom.y - 174)
+                    for returning in [false, true] {
+                        current()
+                        XCTAssertTrue(live.value as? String == "Sent \(scrollCount) · " + (grant ?? ""))
+                        at(returning ? upper : bottom).press(forDuration: 0.05, thenDragTo: at(returning ? bottom : upper))
+                        let sent = try XCTUnwrap(live.value as? String)
+                        let total = try XCTUnwrap(Int(sent.split(separator: " ").dropFirst().first ?? ""))
+                        XCTAssertTrue((scrollCount + 1...scrollCount + 2).contains(total))
+                        let ack = NSPredicate(format: "value == %@", "Acknowledged \(total)")
+                        let wait = XCTNSPredicateExpectation(predicate: ack, object: control)
+                        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 4), .completed)
+                        let moved = try verifyText(marker, app: app, surface: surface, enlarge: true, check: current)
+                        XCTAssertEqual(moved.x, origin.x, accuracy: 3)
+                        if returning { XCTAssertEqual(moved.y, origin.y, accuracy: 3) }
+                        else { XCTAssertLessThan(moved.y, origin.y - 40) }
+                        print("Reading long displacement in display points", (origin.y - moved.y) * 1080 / frame.height)
+                        XCTAssertTrue(live.value as? String == sent)
+                        print("Reading long swipe", returning ? "restored" : "advanced", total, "acknowledged")
+                        ends.append(total)
+                        scrollCount = total
+                        Thread.sleep(forTimeInterval: 7)
+                    }
+                    print("Reading lengths verified. Stop sharing.")
+                    return try finishReading(count: scrollCount)
+                }
             }
             XCTAssertNil(page[last])
             if roundTrip && step <= 2 { continue }
