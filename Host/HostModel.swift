@@ -59,6 +59,22 @@ final class HostModel: ObservableObject {
         fileprivate let decision: UUID
     }
     private var decision = UUID()
+    // One passive prompt per view-only interval. This identifier is unrelated
+    // to the stream, grant, operator decision and diagnostic label.
+    private var requestID: UUID?
+    private var promptTimer: Timer?
+    @Published private(set) var pendingRequest: UUID?
+    private var requestedOffer: ControlRequest?
+    private var requestDeadline = ContinuousClock.now
+    @Published private(set) var controlExplanation: String?
+    #if DEBUG
+    private(set) var history = ControlHistory()
+    func clearReport() {
+        guard sharing == nil else { return }
+        history = ControlHistory()
+        objectWillChange.send()
+    }
+    #endif
     private var control: ControlSession?
     private var controlCheck: Timer?
     private var streamID = UUID()
@@ -69,7 +85,7 @@ final class HostModel: ObservableObject {
     private var videoCurrent: Bool { receiptDeadline.map { .now < $0 } ?? true }
 
     private func videoExpired() {
-        stopSharing()
+        stopSharing(.captureFailed)
         captureError = "The iPhone stopped accepting video. Start sharing again."
     }
     private var source: VideoSource?
@@ -99,6 +115,7 @@ final class HostModel: ObservableObject {
     }
 
     deinit {
+        promptTimer?.invalidate()
         cancelTransfer()
         if let termination { NotificationCenter.default.removeObserver(termination) }
     }
@@ -232,16 +249,29 @@ final class HostModel: ObservableObject {
                 if self.state == .confirming { self.state = .connected }
             case (.connected, .displayed(let id)):
                 if self.delivered, self.source != nil, self.streamID == id { self.displayed = true }
+            case (.connected, .askForControl(let id)):
+                self.receiveControlRequest(id)
             case (.connected, .switchApp(let stream, let grant, let sent)):
                 self.switchApp(stream: stream, grant: grant, sent: sent)
             case (.connected, .input(let packet)):
                 guard let control = self.control, packet.stream == self.streamID, packet.grant == control.id
-                else { return }
-                guard control.receive(packet, videoDeadline: self.receiptDeadline) else {
-                    #if DEBUG && LOCAL_CALCULATOR_SETUP
-                    self.captureError = control.trialIssue ?? "Input rejected during delivery."
+                else {
+                    #if DEBUG
+                    self.history.note(.stale)
                     #endif
-                    self.disableControl()
+                    return
+                }
+                let now = Date()
+                let accepted = control.receive(packet, now: now, videoDeadline: self.receiptDeadline)
+                #if DEBUG
+                self.history.action(packet.action, sequence: packet.sequence, age: now.timeIntervalSince(packet.sent),
+                                    delivery: control.delivery, handled: accepted)
+                #endif
+                guard accepted else {
+                    #if DEBUG && LOCAL_CALCULATOR_SETUP
+                    self.captureError = control.trialIssue ?? control.rejection?.rawValue ?? "Input rejected during delivery."
+                    #endif
+                    self.endControl(.packet, failure: control.rejection, trigger: packet.sequence)
                     return
                 }
                 #if DEBUG && LOCAL_CALCULATOR_SETUP
@@ -253,11 +283,11 @@ final class HostModel: ObservableObject {
                     guard case .drop = packet.action, self.sharing == .display,
                           let from = self.approvedFocus, moved.isTranslation(of: from),
                           !control.interrupted, self.navigation.current() == moved,
-                          self.navigation.valid(moved) else { self.stopSharing(); return }
+                          self.navigation.valid(moved) else { self.stopSharing(.switchFailed); return }
                     self.transition(control, from: from, to: moved, moving: true)
                 } else if packet.action.clickMode == .secondary {
                     // A context menu is outside the approved window.
-                    self.disableControl()
+                    self.endControl(.context, trigger: packet.sequence)
                 }
             case (.connected, .acceptedFrame(let id)):
                 guard self.streamID == id else { return }
@@ -274,7 +304,10 @@ final class HostModel: ObservableObject {
         channel.onClose = { [weak self, weak channel] in
             guard let self, let channel, self.peer === channel else { return }
             self.silence?.cancel()
-            self.stopSharing()
+            self.stopSharing(.disconnected)
+            #if DEBUG
+            self.history.note(.disconnected)
+            #endif
             self.peer = nil
             if case .saving = self.state {
                 self.stop()
@@ -358,11 +391,16 @@ final class HostModel: ObservableObject {
         streamID = UUID()
         source = capture
         sharing = capture.target
-        channel.send(.viewing(capture.target, streamID))
+        controlExplanation = nil
+        #if DEBUG
+        history.note(.viewing)
+        #endif
+        requestID = switchingTo == nil ? UUID() : nil
+        channel.send(.viewing(capture.target, streamID, requestID: requestID))
         capture.start(frame: { [weak self, weak channel, weak capture] data, sent in
             guard let self, let channel, let capture, self.source === capture, self.peer === channel,
                   self.state == .connected else { return }
-            guard self.resumeEncoder == nil else { self.stopSharing(); return }
+            guard self.resumeEncoder == nil else { self.stopSharing(.captureFailed); return }
             self.resumeEncoder = sent
             // Heartbeats prove connectivity, not progress on a changed picture.
             self.receiptDeadline = .now.advanced(by: .seconds(2))
@@ -373,11 +411,53 @@ final class HostModel: ObservableObject {
             self.receiptTimeout = timeout
             DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: timeout)
             channel.sendVideo(data)
+            #if DEBUG
+            self.history.picture()
+            #endif
         }, failed: { [weak self, weak capture] in
             guard let self, let capture, self.source === capture else { return }
-            self.stopSharing()
+            self.stopSharing(.captureFailed)
             self.captureError = capture.failureReason
         })
+    }
+
+    func receiveControlRequest(_ id: UUID) {
+        guard id == requestID, pendingRequest == nil else { return }
+        guard let initial = controlRequest, source?.canRequestControl == true else {
+            peer?.send(.requestClosed(id))
+            clearRequest()
+            return
+        }
+        requestedOffer = initial
+        pendingRequest = id
+        requestDeadline = ContinuousClock.now.advanced(by: .seconds(30))
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
+            guard let self, self.pendingRequest == id else { timer.invalidate(); return }
+            self.checkRequest()
+        }
+        promptTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func checkRequest(now: ContinuousClock.Instant = .now) {
+        guard let id = pendingRequest else { return }
+        if now >= requestDeadline || controlRequest != requestedOffer || source?.canRequestControl != true {
+            dismissRequest(id)
+        }
+    }
+
+    func dismissRequest(_ id: UUID) {
+        guard pendingRequest == id else { return }
+        peer?.send(.requestClosed(id))
+        clearRequest()
+    }
+
+    private func clearRequest() {
+        promptTimer?.invalidate()
+        promptTimer = nil
+        requestID = nil
+        requestedOffer = nil
+        pendingRequest = nil
     }
 
     var controlRequest: ControlRequest? {
@@ -414,20 +494,27 @@ final class HostModel: ObservableObject {
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         mouseUpOnStop = false
         #endif
+        captureError = nil
+        clearRequest()
         control = session
         controlledApp = request.label
         approvedFocus = pinned
         if let scratch = (sink as? DesktopInput)?.boundScratch {
             approvedFocus?.scratch = scratch
         }
-        peer.send(.control(streamID, session.id, alternate: alternate?.name))
+        controlExplanation = nil
+        #if DEBUG
+        history.begin(sharing, switching: alternate != nil)
+        #endif
+        peer.send(.control(streamID, session.id, alternate: alternate?.name,
+                           notice: ControlNotice(label: session.label), mode: sink.inputMode))
         let check = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
             guard let self, let control = self.control else { timer.invalidate(); return }
-            if !control.eligible() {
+            if let reason = control.ineligible() {
                 #if DEBUG && LOCAL_CALCULATOR_SETUP
-                self.captureError = control.trialIssue ?? "Target no longer eligible."
+                self.captureError = control.trialIssue ?? reason.rawValue
                 #endif
-                self.disableControl()
+                self.endControl(.timer, failure: reason)
             }
         }
         controlCheck = check
@@ -441,7 +528,7 @@ final class HostModel: ObservableObject {
         guard (-0.5...1).contains(-sent.timeIntervalSinceNow), sharing == .display,
               restriction == nil, let from = approvedFocus, let to = alternate,
               source?.foreground == from, old.eligible(), destinations.allSatisfy(navigation.valid),
-              navigation.current() == from else { stopSharing(); return }
+              navigation.current() == from else { stopSharing(.switchFailed); return }
         transition(old, from: from, to: to, moving: false)
     }
 
@@ -456,13 +543,13 @@ final class HostModel: ObservableObject {
             guard let self, self.transferToken == token else { return }
             guard !moving, let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.processIdentifier == to.owner else {
-                self.stopSharing()
+                self.stopSharing(.switchFailed)
                 self.captureError = "Unexpected application activation during switching."
                 return
             }
         }
         transferToken = token
-        endCapture(switching: true)
+        endCapture(.switching)
         switchingTo = to
         let remaining = moving ? destinations : Array(destinations.dropFirst()) + [from]
         destinations = remaining
@@ -474,7 +561,7 @@ final class HostModel: ObservableObject {
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
             guard let self, self.transfer === timer else { timer.invalidate(); return }
             guard !old.interrupted, ContinuousClock.now < deadline else {
-                self.stopSharing()
+                self.stopSharing(.switchFailed)
                 self.captureError = old.interrupted ? "Local input interrupted switching." : "Window switch timed out."
                 return
             }
@@ -496,7 +583,7 @@ final class HostModel: ObservableObject {
             }
             guard current == to, display == CGDisplayBounds(CGMainDisplayID()),
                   slideDeadline.map({ ContinuousClock.now < $0 }) ?? true else {
-                self.stopSharing()
+                self.stopSharing(.switchFailed)
                 self.captureError = "Couldn’t verify the window during the desktop change."
                 return
             }
@@ -509,13 +596,13 @@ final class HostModel: ObservableObject {
             } else if self.displayed {
                 guard let request = self.offer, request.foreground == to,
                       request.destinations == remaining else {
-                    self.stopSharing()
+                    self.stopSharing(.switchFailed)
                     self.captureError = "Couldn’t confirm all approved windows after the new picture."
                     return
                 }
                 self.grant(request)
                 guard self.controlEnabled, !old.interrupted else {
-                    self.stopSharing()
+                    self.stopSharing(.switchFailed)
                     self.captureError = "Control eligibility changed during the switch."
                     return
                 }
@@ -525,7 +612,7 @@ final class HostModel: ObservableObject {
         transfer = timer
         RunLoop.main.add(timer, forMode: .common)
         guard !old.interrupted, moving || (navigation.current() == from && navigation.activate(to)) else {
-            stopSharing()
+            stopSharing(.switchFailed)
             return
         }
     }
@@ -543,7 +630,11 @@ final class HostModel: ObservableObject {
         switchingTo = nil
     }
 
-    func disableControl() {
+    private enum End { case packet, timer, disabled, context, switching, stopped, disconnected, captureFailed, switchFailed }
+
+    func disableControl() { endControl(.disabled) }
+
+    private func endControl(_ cause: End, failure: InputFailure? = nil, trigger: UInt64? = nil) {
         if switchingTo != nil { stopSharing(); return }
         if transferToken == nil { destinations = [] }
         approvedFocus = nil
@@ -556,21 +647,62 @@ final class HostModel: ObservableObject {
         moving = false
         #endif
         controlledApp = nil
-        peer?.send(.control(streamID, nil))
+        let reason: ControlReason
+        switch cause {
+        case .timer, .packet: reason = failure?.reason ?? .unknown
+        case .disabled: reason = .disabled
+        case .context: reason = .context
+        case .switching: reason = .switching
+        case .stopped: reason = .stopped
+        case .disconnected: reason = .disconnected
+        case .captureFailed: reason = .captureFailed
+        case .switchFailed: reason = .switchFailed
+        }
+        let notice = ControlNotice(label: control.label, reason: reason, trigger: trigger)
+        controlExplanation = failure.map { reason.explanation + " (" + $0.rawValue + ")" } ?? reason.explanation
+        #if DEBUG
+        let origin: ControlHistory.Origin
+        switch cause {
+        case .packet, .context: origin = .packet
+        case .timer: origin = .timer
+        case .disabled, .stopped: origin = .operatorAction
+        case .switching: origin = .transition
+        case .disconnected, .captureFailed, .switchFailed: origin = .lifecycle
+        }
+        history.finish(notice, origin: origin, handled: control.sequence,
+                       releaseRequested: control.releasedDrag, check: failure)
+        #endif
+        if sharing != nil && transferToken == nil { requestID = UUID() }
+        peer?.send(.control(streamID, nil, notice: notice, requestID: requestID))
     }
 
-    func stopSharing() {
+    func stopSharing() { stopSharing(.stopped) }
+
+    private func stopSharing(_ cause: End) {
         cancelTransfer()
-        guard sharing != nil else { destinations = []; return }
+        guard sharing != nil else {
+            #if DEBUG
+            if cause == .switchFailed { history.note(.switchFailed) }
+            #endif
+            destinations = []
+            return
+        }
         sharing = nil
-        endCapture(switching: false)
+        endCapture(cause)
     }
 
-    private func endCapture(switching: Bool) {
+    private func endCapture(_ cause: End) {
+        let switching = cause == .switching
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         let stopping = moving ? control : nil
         #endif
-        disableControl()
+        clearRequest()
+        endControl(cause)
+        #if DEBUG
+        if cause == .switchFailed { history.note(.switchFailed) }
+        if cause == .captureFailed { history.note(.captureFailed) }
+        history.note(switching ? .switching : .stopped)
+        #endif
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         if let stopping { mouseUpOnStop = stopping.releasedMouseOnStop }
         #endif
@@ -596,6 +728,9 @@ final class HostModel: ObservableObject {
         do {
             try store.remove()
             stop(final: .revoked)
+            #if DEBUG
+            clearReport()
+            #endif
             trust = nil
             state = .idle
         } catch {

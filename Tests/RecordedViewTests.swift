@@ -97,13 +97,40 @@ final class RecordedViewTests: XCTestCase {
         XCTAssertNil(CalculatorPixels.Grid.locate([7: keys[7]!, 9: keys[9]!]))
     }
 
+    func testKeypadUsesEveryRowAnchorDespiteOCRJitter() throws {
+        let points = [7: CGPoint(x: 0.411, y: 0.518), 8: CGPoint(x: 0.47, y: 0.52),
+                      9: CGPoint(x: 0.529, y: 0.522), 4: CGPoint(x: 0.409, y: 0.652),
+                      6: CGPoint(x: 0.531, y: 0.648)]
+        let grid = try XCTUnwrap(CalculatorPixels.Grid.locate(points, fullScreen: true))
+        XCTAssertEqual(grid.origin.x, 0.41, accuracy: 0.00001)
+        XCTAssertEqual(grid.origin.y, 0.52, accuracy: 0.00001)
+        XCTAssertEqual(grid.dx, 0.06, accuracy: 0.00001)
+        XCTAssertEqual(grid.dy, 0.13, accuracy: 0.00001)
+        var inconsistent = points
+        inconsistent[9]?.y += 0.04
+        XCTAssertNil(CalculatorPixels.Grid.locate(inconsistent, fullScreen: true))
+    }
+
+    func testLandscapeCalibrationUsesFreshFullScreenGrid() throws {
+        let keys = [7: CGPoint(x: 0.41, y: 0.52), 8: CGPoint(x: 0.47, y: 0.52),
+                    9: CGPoint(x: 0.53, y: 0.52), 6: CGPoint(x: 0.53, y: 0.65)]
+        XCTAssertNil(CalculatorPixels.Grid.locate(keys))
+        let grid = try XCTUnwrap(CalculatorPixels.Grid.locate(keys, fullScreen: true))
+        XCTAssertEqual(grid.dx, 0.06, accuracy: 0.001)
+        XCTAssertEqual(grid.dy, 0.13, accuracy: 0.001)
+        var stale = keys
+        stale[8] = CGPoint(x: 0.47, y: 0.49)
+        XCTAssertNil(CalculatorPixels.Grid.locate(stale, fullScreen: true))
+    }
+
     private struct Reading {
         let time: Double
         let labels: Set<String>
         let results: Set<String>
         let litFraction: Double
 
-        var connected: Bool { labels.contains("macconnected") && labels.contains("disconnect") }
+        var fullScreen: Bool { calculator && labels.contains("viewonly") }
+        var connected: Bool { fullScreen || (labels.contains("macconnected") && labels.contains("disconnect")) }
         var calculator: Bool { labels.contains { $0.contains("live") && $0.contains("calculator") } }
         var off: Bool { labels.contains("sharingisoff") && !calculator }
     }
@@ -133,7 +160,7 @@ final class RecordedViewTests: XCTestCase {
                                                        actualTime: &time)
                 let reading = try read(image, time: time)
                 if reading.connected && reading.calculator {
-                    let sample = try CalculatorPixels(image)
+                    let sample = try CalculatorPixels(image, fullScreen: reading.fullScreen)
                     for (index, answer) in [first, second].enumerated() where reading.results.contains(answer) {
                         if sample.keypad && sample.answers == [answer] { matched[index] += 1 }
                     }
@@ -199,13 +226,13 @@ final class RecordedViewTests: XCTestCase {
         try VNImageRequestHandler(cgImage: image).perform([request])
         var labels = Set<String>()
         var results = Set<String>()
-        let center = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        let center = CGRect(x: 0.25, y: 0.15, width: 0.5, height: 0.7)
         for observation in request.results ?? [] {
             guard let text = observation.topCandidates(1).first?.string else { continue }
             labels.insert(text.lowercased().replacingOccurrences(of: " ", with: ""))
             if center.contains(observation.boundingBox) { results.insert(text.trimmingCharacters(in: .whitespaces)) }
         }
-        // The middle 30% of both axes includes the answer and keypad on the test rig.
+        // The middle 30% includes the keypad in both layouts.
         // Check actual pixel removal even if the last frame precedes the label update.
         let roi = CGRect(x: Double(image.width) * 0.35, y: Double(image.height) * 0.35,
                          width: Double(image.width) * 0.30, height: Double(image.height) * 0.30)

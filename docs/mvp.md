@@ -6,7 +6,7 @@ The goal is to walk into another room, open the iPhone app, reconnect to an awak
 
 **Start with one Mac, one iPhone, one repository and one Codex session.** The Mac runs Codex, Xcode and the menu bar host. The reference client is a physical iPhone 11. Confirm its local name and model before use. USB supplies power and connects Xcode. The product uses Wi-Fi on the phone and Wi-Fi or Ethernet on the Mac. Use the existing Mac login and built-in apps for testing.
 
-Use the [phase checklist](execution.md) to resume work and the [experiment log](experiment.md) for observed results. The setup guidance and proposed thresholds below are the original baseline.
+Resume with the [active checklist](execution.md#active-plan) and use the [experiment log](experiment.md) for observed results. Get early handheld feedback on a safe, useful task while the three-run reliability check remains open. Track independent room-away reconnect separately from a session approved at the desk. The setup guidance and proposed thresholds below are the original baseline.
 
 ## 1. Set up the desk
 
@@ -130,7 +130,7 @@ Change one variable at a time. Record before and after, including regressions. K
 
 ## Starting on the test Mac
 
-Use the [kickoff prompt](../README.md#kickoff-prompt) from a local checkout.
+From the local checkout, read the [repository guide](../README.md#build-and-test) and start at **Next up** in the [living checklist](execution.md).
 
 ## Apple references
 

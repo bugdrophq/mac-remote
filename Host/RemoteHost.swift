@@ -68,6 +68,10 @@ private struct HostMenu: Scene {
                     GrantButton(host: host, request: request)
                 }
                 Button("Stop Sharing", action: host.stopSharing)
+                if let id = host.pendingRequest {
+                    Text("The paired iPhone requested control.")
+                    Button("Dismiss Request") { host.dismissRequest(id) }
+                }
             }
             Button("Mac Remote…", action: show)
             Button("Quit Mac Remote") { host.shutdown(); NSApp.terminate(nil) }
@@ -95,6 +99,7 @@ struct PairingView: View {
     #endif
     @State private var confirmDisplay = false
     @State private var captureAccess = false
+    @State private var showReport = false
     @State private var inputAccess = false
     private var inputSetting: String {
         if #available(macOS 27.3, *) { return "System & App Protection Override" }
@@ -164,6 +169,7 @@ struct PairingView: View {
                         Button("Disable Control", action: host.disableControl)
                     } else {
                         Text("View only. Control is off.")
+                        if let detail = host.controlExplanation { Text(detail).font(.callout) }
                         if let request = host.controlRequest, AXIsProcessTrusted() {
                             if request.alternate != nil {
                                 Text("Allow switching in the listed order until sharing ends. Only the selected window appears after each switch.")
@@ -176,6 +182,16 @@ struct PairingView: View {
                         }
                     }
                     Button("Stop Sharing", action: host.stopSharing).buttonStyle(.borderedProminent)
+                    // Reserve space below the consent buttons so they do not
+                    // move under the pointer when a request arrives or expires.
+                    if !host.controlEnabled {
+                        let id = host.pendingRequest
+                        HStack {
+                            Text("The paired iPhone requested control.").bold()
+                            Button("Dismiss Request") { if let id { host.dismissRequest(id) } }
+                        }
+                        .opacity(id == nil ? 0 : 1).disabled(id == nil).accessibilityHidden(id == nil)
+                    }
                 } else {
                     Text("Screen sharing and control are off.")
                     if host.state == .paired && AXIsProcessTrusted() {
@@ -298,6 +314,20 @@ struct PairingView: View {
                         .font(.callout).multilineTextAlignment(.center)
                     Button("Check Input Access") { inputAccess = AXIsProcessTrusted() }
                 }
+                #if DEBUG
+                if host.sharing == nil && host.history.hasReport {
+                    Button("Control report") { showReport = true }
+                        .popover(isPresented: $showReport) {
+                            VStack {
+                                ScrollView { Text(host.history.report).font(.caption.monospaced()) }
+                                HStack {
+                                    Button("Clear report") { host.clearReport(); showReport = false }
+                                    Button("Done") { showReport = false }
+                                }
+                            }.padding().frame(width: 470, height: 360)
+                        }
+                }
+                #endif
                 Button("Revoke pairing", role: .destructive, action: host.revoke)
             }
         }
