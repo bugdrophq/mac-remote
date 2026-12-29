@@ -54,8 +54,12 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
            !article.current { return false }
         if let displayID {
             guard displayID == CGMainDisplayID(), CGDisplayBounds(displayID) == capturedBounds,
-                  requiredFocus == nil || originalFocus == requiredFocus,
-                  originalFocus == nil || foreground != nil else { return false }
+                  requiredFocus == nil || originalFocus == requiredFocus else { return false }
+            if let destination = desktopDestination, destination.visibleSelection {
+                // captureValid already checked the exact foreground in this
+                // call. Keep the independent notification and stream checks.
+                guard stream != nil, captureBinding != nil, originalFocus == destination else { return false }
+            } else if originalFocus != nil && foreground == nil { return false }
         }
         return document?.current != false && trial?.current != false
     }
@@ -83,6 +87,34 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     }
     private var focusObserver: AXObserver?
     private var transferLostFocus: (() -> Void)?
+
+    // A visible selection already has an exact focused document in the
+    // destination app. Losing it, even briefly, invalidates the selection.
+    static func watchSelection(_ focus: DesktopInput.Foreground, changed: @escaping () -> Void) -> AnyCancellable? {
+        final class Callback {
+            let run: () -> Void
+            init(_ run: @escaping () -> Void) { self.run = run }
+        }
+        let callback = Callback(changed)
+        var observer: AXObserver?
+        guard AXObserverCreate(focus.owner, { _, _, _, context in
+            guard let context else { return }
+            Unmanaged<Callback>.fromOpaque(context).takeUnretainedValue().run()
+        }, &observer) == .success, let observer,
+              AXObserverAddNotification(observer, AXUIElementCreateApplication(focus.owner),
+                  kAXFocusedWindowChangedNotification as CFString,
+                  Unmanaged.passUnretained(callback).toOpaque()) == .success else { return nil }
+        let center = NSWorkspace.shared.notificationCenter
+        let space = center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                       object: nil, queue: .main) { _ in changed() }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        return AnyCancellable {
+            center.removeObserver(space)
+            withExtendedLifetime(callback) {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+            }
+        }
+    }
 
     // A move stops the old stream before the replacement can be created.
     // Keep the original observer (and its unretained callback context) alive

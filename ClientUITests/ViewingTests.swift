@@ -276,6 +276,10 @@ final class ViewingTests: XCTestCase {
         let swipe = env["CHECK_SWIPE"] == "1"
         let ordinary = env["ORDINARY_DESKTOP"] == "1"
         let dock = env["CHECK_DOCK"]
+        let exposed = env["CHECK_VISIBLE_WINDOW"] == "1"
+        if exposed && !(ordinary && dock == "roundtrip") {
+            return XCTFail("Visible selection requires a dedicated desktop round trip")
+        }
         if ordinary {
             guard display && !roundTrip && ["roundtrip", "handoff", "route", nil].contains(dock)
             else { return XCTFail("Expected an ordinary desktop workflow") }
@@ -404,15 +408,27 @@ final class ViewingTests: XCTestCase {
             add(evidence)
         }
         enum DockItem: Int { case safari, calculator, editor }
-        func chooseDockItem(_ item: DockItem) throws {
+        func selectApp(_ item: DockItem) throws {
             verifySession()
             let prior = try XCTUnwrap(live.value as? String)
-            let first = try dockCenters(app, controlled: true, editor: handoff)
-            let fresh = try dockCenters(app, controlled: true, editor: handoff)
-            for i in first.indices {
-                XCTAssertLessThan(hypot(first[i].x - fresh[i].x, first[i].y - fresh[i].y), 3)
+            let point: CGPoint
+            if exposed && item == .safari {
+                // Only the known article heading, above the front Calculator.
+                // Selecting the window must not send a click into its page.
+                XCTAssertTrue(app.staticTexts["desktopControl"].exists)
+                point = try verifyText("The morning ferry", app: app, surface: surface, check: verifySession)
+                let scale = app.frame.height / 1080
+                let location = CGPoint(x: 960 + (point.x - app.frame.midX) / scale, y: point.y / scale)
+                XCTAssertTrue(CGRect(x: 760, y: 191, width: 160, height: 80).contains(location))
+                print("Exposed heading verified. Check the unchanged article after activation.")
+            } else {
+                let first = try dockCenters(app, controlled: true, editor: handoff)
+                let fresh = try dockCenters(app, controlled: true, editor: handoff)
+                for i in first.indices {
+                    XCTAssertLessThan(hypot(first[i].x - fresh[i].x, first[i].y - fresh[i].y), 3)
+                }
+                point = fresh[item.rawValue]
             }
-            let point = fresh[item.rawValue]
             verifySession()
             XCTAssertEqual(live.value as? String, prior)
             app.coordinate(withNormalizedOffset: CGVector(dx: point.x / app.frame.width,
@@ -420,7 +436,7 @@ final class ViewingTests: XCTestCase {
             let changed = NSPredicate(format: "value BEGINSWITH %@ AND value != %@", "Sent 0 · ", prior)
             let ready = XCTNSPredicateExpectation(predicate: changed, object: live)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
-            if handoff {
+            if handoff || exposed {
                 // A counter reset alone is insufficient proof of a new grant.
                 let old = prior.components(separatedBy: " · ")
                 let new = try XCTUnwrap(live.value as? String).components(separatedBy: " · ")
@@ -438,7 +454,7 @@ final class ViewingTests: XCTestCase {
             try exerciseEditor(app, number: a * b, desktop: true)
             print("Corrected editor text verified. Check Mac before the Dock switch.")
             Thread.sleep(forTimeInterval: 8)
-            try chooseDockItem(.calculator)
+            try selectApp(.calculator)
             print("New desktop picture. Check Calculator focus and zero.")
             Thread.sleep(forTimeInterval: 7)
         }
@@ -539,7 +555,7 @@ final class ViewingTests: XCTestCase {
             app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: reference.origin.y)).tap()
             XCTAssertTrue(app.staticTexts["outsideTap"].waitForExistence(timeout: 3))
             XCTAssertEqual(app.staticTexts["outsideTap"].label,
-                           desktopMiss ? "Tap the active window or an available Dock app." : "Outside the selected window")
+                           desktopMiss ? "Tap an exposed window or an available Dock app." : "Outside the selected window")
             XCTAssertEqual(app.staticTexts["desktopControl"].exists, desktopMiss)
             verifySession()
             XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
@@ -751,17 +767,18 @@ final class ViewingTests: XCTestCase {
         }
         try verifyAnswer(expected)
         if dock == "roundtrip" || disconnectLive {
-            print("Calculator verified twice. Check the Mac before the Dock tap.")
+            print("Calculator verified twice. Check the Mac before switching.")
             Thread.sleep(forTimeInterval: 7)
             app.openControls()
             app.buttons["Fit"].tap()
-            try chooseDockItem(.safari)
+            try selectApp(.safari)
             print("New desktop picture. Check browser focus.")
+            if exposed { Thread.sleep(forTimeInterval: 8) }
             try scrollAndLink(display: true, connected: app, dockRotation: try XCTUnwrap(dockRotation))
             print("Phone verified the link twice. Check arrival on the Mac.")
             Thread.sleep(forTimeInterval: 8)
             if handoff {
-                try chooseDockItem(.editor)
+                try selectApp(.editor)
                 let identity = try XCTUnwrap(live.value as? String)
                 let fit = initialSurface.height / 1080
                 let rect = CGRect(x: initialSurface.midX + (336 - 960) * fit, y: initialSurface.minY + 77 * fit,
@@ -782,7 +799,7 @@ final class ViewingTests: XCTestCase {
                 print("Corrected editor text verified. Check Mac before the Dock switch.")
                 Thread.sleep(forTimeInterval: 8)
             }
-            try chooseDockItem(.calculator)
+            try selectApp(.calculator)
             enlargeDesktop()
             _ = try waitForKeypad(app)
             try verifyAnswer(expected)

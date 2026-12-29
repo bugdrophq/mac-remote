@@ -87,7 +87,7 @@ struct GestureSummary {
 }
 
 #if DEBUG
-// Reading grants only. Sample the queue independently of input, without
+// Reading and visible-window grants. Sample the queue independently of input, without
 // recording event times, coordinates, page data or keyboard cadence.
 final class ReadingTiming {
     private var due: ContinuousClock.Instant?
@@ -137,7 +137,7 @@ final class ReadingTiming {
 // No per-key or per-ack entries, even temporarily.
 final class ControlHistory {
     enum Event: String {
-        case drawerOpen, drawerClosed, direct, trackpad, fit, stale, backpressure, switching, dock
+        case drawerOpen, drawerClosed, direct, trackpad, fit, stale, backpressure, switching, dock, windowSelection
         case stopped, disconnected, suspended, picture, viewing, switchFailed, captureFailed
     }
     enum Origin: String { case packet, timer, operatorAction, peer, lifecycle, transition }

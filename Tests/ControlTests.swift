@@ -661,6 +661,37 @@ final class ControlTests: XCTestCase {
         XCTAssertFalse(accepts(5, window: nil))
     }
 
+    func testExposedDocumentRejectsOcclusionAndNewSiblingWithoutFocusChange() {
+        let display = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let frame = CGRect(x: 200, y: 80, width: 920, height: 800)
+        let target = DesktopInput.Foreground(name: "Reader", owner: 7, window: 11, frame: frame,
+                                              element: AXUIElementCreateApplication(7))
+        func row(_ id: CGWindowID, _ owner: pid_t, _ rect: CGRect, layer: CGWindowLevel = 0) -> [String: Any] {
+            [kCGWindowBounds as String: rect.dictionaryRepresentation, kCGWindowAlpha as String: 1.0,
+             kCGWindowNumber as String: id, kCGWindowOwnerPID as String: owner,
+             kCGWindowIsOnscreen as String: true, kCGWindowLayer as String: NSNumber(value: layer)]
+        }
+        let doc = row(11, 7, frame)
+        let dock = row(12, 8, display, layer: CGWindowLevelForKey(.dockWindow))
+        let panel = row(13, 8, frame, layer: CGWindowLevelForKey(.dockWindow))
+        let other = row(14, 9, frame)
+        let sibling = row(15, 7, CGRect(x: 1200, y: 80, width: 240, height: 240))
+        func exposed(_ list: [[String: Any]], dockPID: pid_t? = 8) -> Bool {
+            target.exposed(in: list, at: CGPoint(x: 260, y: 190), display: display, systemDock: dockPID)
+        }
+        XCTAssertTrue(exposed([doc, other]))
+        XCTAssertTrue(exposed([dock, doc]))
+        XCTAssertFalse(exposed([dock, doc], dockPID: nil))
+        XCTAssertFalse(exposed([dock, dock, doc]))
+        XCTAssertFalse(exposed([panel, doc]))
+        XCTAssertFalse(exposed([other, doc]))
+        XCTAssertFalse(exposed([[:], doc]))
+        XCTAssertFalse(exposed([row(11, 7, frame.offsetBy(dx: 1, dy: 0))]))
+        XCTAssertTrue(target.visibleInventory([dock, doc, other]))
+        XCTAssertFalse(target.visibleInventory([doc, sibling]))
+        XCTAssertFalse(target.visibleInventory([row(16, 7, frame)]))
+    }
+
     func testSplitContactsStayLocalThroughLiftAndCancellation() {
         for firstOnImage in [true, false] {
             var route = SurfaceContacts()

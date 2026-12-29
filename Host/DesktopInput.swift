@@ -362,6 +362,7 @@ final class DesktopInput: InputSink {
         // Carry the original scratch binding through switches and verified moves.
         var scratch: ScratchDocument?
         private(set) var continuingWindow = false
+        var visibleSelection = false
 
         // A desktop drag changes the bounds of the already focused window.
         // It must never activate the application or pick a sibling window.
@@ -375,9 +376,61 @@ final class DesktopInput: InputSink {
         }
 
         var validDestination: Bool {
+            if visibleSelection {
+                return Self.current(on: CGDisplayBounds(CGMainDisplayID())) == self && visibleDocument()
+            }
             guard continuingWindow else { return soleApplication != nil }
             return Self.current(on: CGDisplayBounds(CGMainDisplayID())) == self &&
                 attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false
+        }
+
+        // For a tap on a visible document, the point identifies the window.
+        // Require that exact document to be the only one on screen. This
+        // cannot authorize an app-only selection from the Dock.
+        func visibleDocument(at point: CGPoint? = nil) -> Bool {
+            let ax = AXUIElementCreateApplication(owner)
+            guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success,
+                  sameField(element, focused(ax)),
+                  sameField(element, attribute(ax, kAXMainWindowAttribute as CFString)),
+                  let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
+                  sameField(element, soleStandardWindow(windows)), windowFrame(element) == frame,
+                  attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false,
+                  let children = attribute(element, kAXChildrenAttribute as CFString) as? [AXUIElement],
+                  children.allSatisfy({ permitsWindowChild(role: attribute($0, kAXRoleAttribute as CFString) as? String) }),
+                  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                        kCGNullWindowID) as? [[String: Any]] else { return false }
+            guard visibleInventory(list) else { return false }
+            guard let point else { return true }
+            let docks = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+            let dock = docks.count == 1 && docks[0].bundleURL?.path == "/System/Library/CoreServices/Dock.app"
+                ? docks[0].processIdentifier : nil
+            return exposed(in: list, at: point, display: CGDisplayBounds(CGMainDisplayID()), systemDock: dock)
+        }
+
+        func visibleInventory(_ list: [[String: Any]]) -> Bool {
+            let surfaces = list.filter { $0[kCGWindowOwnerPID as String] as? pid_t == owner }
+            return surfaceIssue(surfaces, frame: frame) == nil &&
+                surfaces.contains { matchesWindow($0, id: window, owner: owner, bounds: frame) }
+        }
+
+        // AppKit can hit through an overlay. Walk the front-to-back list
+        // independently. The system Dock maintains one display-sized layer
+        // even over the unobstructed desktop. Never exempt individual panels.
+        func exposed(in list: [[String: Any]], at point: CGPoint, display: CGRect, systemDock: pid_t?) -> Bool {
+            var passedDock = false
+            for row in list {
+                guard let data = row[kCGWindowBounds as String] as? [String: Any],
+                      let rect = CGRect(dictionaryRepresentation: data as CFDictionary) else { return false }
+                guard rect.contains(point) else { continue }
+                if !passedDock, let systemDock, rect == display,
+                   row[kCGWindowOwnerPID as String] as? pid_t == systemDock,
+                   row[kCGWindowLayer as String] as? CGWindowLevel == CGWindowLevelForKey(.dockWindow) {
+                    passedDock = true
+                    continue
+                }
+                return acceptsHit(row, number: Int(window), point: point, owner: owner, window: window, bounds: frame)
+            }
+            return false
         }
 
         func isTranslation(of source: Self) -> Bool {
@@ -550,17 +603,20 @@ final class DesktopInput: InputSink {
                 "com.apple.tccuiservice", "com.apple.usernotificationcenter"].contains(bundle.lowercased())
     }
 
-    // The position is the only information supplied by the viewer. Resolve the
-    // actual Dock item twice, including immediately before pressing it. Never
-    // send a pointer event to whatever happens to be under an old coordinate.
-    struct DockAction {
+    // Resolve the target twice, including immediately before activation.
+    // Never deliver the selecting tap into the destination.
+    struct AppAction {
         var destination: Foreground? = nil
         var launch: DockLaunch? = nil
         let press: (_ stillValid: () -> Bool) -> Bool
     }
 
     static func permitsDockTarget(_ bundle: String, owner: pid_t, from: pid_t, matches: Int) -> Bool {
-        matches == 1 && owner > 0 && owner != from && owner != getpid() && permitsDockBundle(bundle)
+        matches == 1 && permitsOtherApp(bundle, owner: owner, from: from)
+    }
+
+    private static func permitsOtherApp(_ bundle: String, owner: pid_t, from: pid_t) -> Bool {
+        owner > 0 && owner != from && owner != getpid() && permitsDockBundle(bundle)
     }
 
     private static func permitsDockBundle(_ bundle: String) -> Bool {
@@ -680,17 +736,57 @@ final class DesktopInput: InputSink {
         return id
     }
 
-    static func dockAction(_ unit: CGPoint, from: Foreground) -> DockAction? {
+    #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+    private static func exposedWindow(at point: CGPoint, from: Foreground) -> Foreground? {
+        let display = CGDisplayBounds(CGMainDisplayID())
+        let number = NSWindow.windowNumber(at: appKitPoint(point, primaryHeight: display.height),
+                                           belowWindowWithWindowNumber: 0)
+        guard let id = CGWindowID(exactly: number), id != 0, display.contains(point), !from.frame.contains(point),
+              let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              list.count == 1, let row = list.first, let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+              let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
+              !app.isHidden, !app.isActive, !app.isTerminated, let name = app.localizedName,
+              let bundle = app.bundleIdentifier, permitsOtherApp(bundle, owner: pid, from: from.owner)
+        else { return nil }
+        let ax = AXUIElementCreateApplication(pid)
+        var local: AXUIElement?, global: AXUIElement?
+        var hitOwner: pid_t = 0
+        let x = Float(point.x), y = Float(point.y)
+        guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success, let window = focused(ax),
+              let frame = windowFrame(window), display.contains(frame), !frame.isEmpty,
+              acceptsHit(row, number: number, point: point, owner: pid, window: id, bounds: frame),
+              AXUIElementCopyElementAtPosition(ax, x, y, &local) == .success, let local,
+              AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success,
+              let global, CFEqual(global, local), AXUIElementGetPid(global, &hitOwner) == .success,
+              hitOwner == pid, sameField(window, attribute(local, kAXWindowAttribute as CFString))
+        else { return nil }
+        var target = Foreground(name: name, owner: pid, window: id, frame: frame, element: window)
+        target.visibleSelection = true
+        return target.visibleDocument(at: point) ? target : nil
+    }
+    #endif
+
+    static func appAction(_ unit: CGPoint, from: Foreground) -> AppAction? {
         let display = CGDisplayBounds(CGMainDisplayID())
         let point = CGPoint(x: display.minX + unit.x * display.width, y: display.minY + unit.y * display.height)
-        guard display.contains(point), !from.frame.contains(point),
-              let (item, url) = dockItem(at: point) else { return nil }
+        guard display.contains(point), !from.frame.contains(point) else { return nil }
+        #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+        if let target = exposedWindow(at: point, from: from) {
+            return AppAction(destination: target) { stillValid in
+                guard let app = NSRunningApplication(processIdentifier: target.owner),
+                      exposedWindow(at: point, from: from) == target,
+                      DisplayStream.unlocked, !IsSecureEventInputEnabled(), stillValid() else { return false }
+                return app.activate(options: [])
+            }
+        }
+        #endif
+        guard let (item, url) = dockItem(at: point) else { return nil }
         let matches = NSWorkspace.shared.runningApplications.filter {
             $0.bundleURL?.standardizedFileURL == url && $0.activationPolicy == .regular
         }
         if matches.isEmpty {
             guard let launch = DockLaunch(url), launch.canStart else { return nil }
-            return DockAction(launch: launch) { stillValid in
+            return AppAction(launch: launch) { stillValid in
                 guard let (hit, current) = dockItem(at: point), CFEqual(hit, item), current == url,
                       DockLaunch(current)?.bundle == launch.bundle, launch.canStart, stillValid() else { return false }
                 return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
@@ -731,7 +827,7 @@ final class DesktopInput: InputSink {
         }
         guard disposableTarget() else { return nil }
         #endif
-        return DockAction(destination: next) { stillValid in
+        return AppAction(destination: next) { stillValid in
             #if DEBUG && LOCAL_CALCULATOR_SETUP
             guard disposableTarget() else { return false }
             #endif
@@ -860,6 +956,12 @@ final class DesktopInput: InputSink {
                 .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
         else { return refuse(.modifier) }
         guard window != nil || Foreground.current(on: originalBounds) == foreground else { return refuse(.foreground) }
+        // The visible-document check already verifies the focused standard
+        // window, its children and its on-screen siblings. Do this once per
+        // validation, including both sides of video encoding.
+        if let foreground, foreground.visibleSelection {
+            return foreground.visibleDocument() || refuse(.foreground)
+        }
         guard let current = Self.focused(ax), CFEqual(current, front) else { return refuse(.focus) }
         guard Self.attribute(front, kAXSubroleAttribute as CFString) as? String == kAXStandardWindowSubrole
         else { return refuse(.windowRole) }
