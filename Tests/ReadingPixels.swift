@@ -4,6 +4,12 @@ import Vision
 // Work from a new upright screenshot. The previous link is only a search
 // region. Return the newly recognized label position or no target at all.
 enum ReadingPixels {
+    // Vision can read an upside-down heading. On the cleared desktop the
+    // departure heading must be in the upper part of the screen.
+    static func departure(_ point: CGPoint, on screen: CGRect) -> Bool {
+        screen.contains(point) && point.y < screen.minY + screen.height / 3
+    }
+
     // Read both labels again on the second screenshot. A narrower crop
     // can recover missing text, never override a conflicting observation.
     static func freshLink(piers: [CGPoint], links: [CGPoint], prior: (pier: CGPoint, link: CGPoint),

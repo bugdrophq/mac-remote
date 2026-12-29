@@ -1545,6 +1545,9 @@ private extension XCTestCase {
                     }
                     points[link] = try XCTUnwrap(target)
                 }
+                if roundTrip && rotation == nil {
+                    guard let heading = points[first], ReadingPixels.departure(heading, on: screen) else { continue }
+                }
                 if rotation != nil || points[first] != nil {
                     rotation = direction
                     return points
@@ -1575,6 +1578,33 @@ private extension XCTestCase {
         let bottom = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.81)
         let top = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.43)
         XCTAssertLessThan(departure.y, bottom.y)
+        // Preserve the phone report before failing a visual assertion.
+        // Unexpected targets and alerts still use emergency teardown.
+        func finishReading(count: Int) throws {
+            let stopped = off.waitForExistence(timeout: 35)
+            foreground()
+            if !stopped && grant != nil && live.exists && app.buttons["Controls"].isHittable {
+                app.openControls()
+                foreground()
+            } else {
+                XCTAssertTrue(stopped)
+                XCTAssertFalse(live.exists || surface.exists || control.exists)
+            }
+            app.buttons["Disconnect"].tap()
+            XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+            if let grant {
+                foreground()
+                XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+                app.buttons["Control report"].tap()
+                let grants = try archivePhoneReport(app)
+                let detail = app.staticTexts["controlReport"].label
+                app.buttons["Done"].tap()
+                XCTAssertTrue(grants == [grant])
+                XCTAssertTrue(detail.contains("peer stopped trigger=none actions=\(count) handled=\(count) keyboard=0 "))
+            }
+            XCTAssertTrue(stopped)
+        }
+
         var scrollCount = 0
         for step in 1...(roundTrip ? 16 : 14) {
             check(granted: true)
@@ -1617,6 +1647,11 @@ private extension XCTestCase {
                     XCTAssertEqual(control.value as? String, receipt)
                     #endif
                 }
+                if roundTrip && !(page[first].map { $0.y < threshold } ?? false) {
+                    print("Reading displacement missing. Check the Mac and Stop.")
+                    try finishReading(count: step)
+                    return XCTFail("First swipe did not move the heading")
+                }
                 let shifted = try XCTUnwrap(page[first])
                 XCTAssertLessThan(shifted.y, threshold)
                 print("Reading first scroll moved the heading.")
@@ -1626,7 +1661,11 @@ private extension XCTestCase {
                     if let current = page[first], abs(current.y - departure.y) <= 3 { break }
                     page = try read()
                 }
-                XCTAssertEqual(try XCTUnwrap(page[first]).y, departure.y, accuracy: 3)
+                guard let heading = page[first], abs(heading.y - departure.y) <= 3 else {
+                    print("Reading return missing. Check the Mac and Stop.")
+                    try finishReading(count: step)
+                    return XCTFail("Reverse swipe did not restore the heading")
+                }
                 print("Reading returned to departure. Check the Mac.")
                 Thread.sleep(forTimeInterval: 6)
             }
@@ -1658,6 +1697,11 @@ private extension XCTestCase {
             matches = result[last] != nil && result[pier] == nil && result[link] == nil ? matches + 1 : 0
             if matches == 2 { break }
         }
+        if roundTrip && matches != 2 {
+            print("Reading arrival missing. Check the Mac and Stop.")
+            try finishReading(count: scrollCount + 1)
+            return XCTFail("Link did not show the destination twice")
+        }
         XCTAssertEqual(matches, 2)
         #if DEBUG
         let after = try XCTUnwrap(control.value as? String)
@@ -1669,22 +1713,7 @@ private extension XCTestCase {
         #endif
         if connected != nil { return }
         print("Reading arrival verified twice. Stop sharing on the Mac.")
-        XCTAssertTrue(off.waitForExistence(timeout: 35))
-        XCTAssertFalse(live.exists || surface.exists || control.exists)
-        foreground()
-        app.buttons["Disconnect"].tap()
-        XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
-        if let grant {
-            foreground()
-            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
-            app.buttons["Control report"].tap()
-            let grants = try archivePhoneReport(app)
-            let detail = app.staticTexts["controlReport"].label
-            app.buttons["Done"].tap()
-            XCTAssertTrue(grants == [grant])
-            let count = scrollCount + 1
-            XCTAssertTrue(detail.contains("peer stopped trigger=none actions=\(count) handled=\(count) keyboard=0 "))
-        }
+        try finishReading(count: scrollCount + 1)
     }
 }
 

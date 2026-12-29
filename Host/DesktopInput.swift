@@ -1128,6 +1128,7 @@ final class DesktopInput: InputSink {
                                 release: { up.postToPid(pid) }) else { return false }
                 dragging = !action.finishesDrag
             case .scroll(_, let dy):
+                if nativeSafari { return scrollWeb(hit, at: point, delta: dy, before: deadline) }
                 guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
                     wheelCount: 1, wheel1: Int32(dy), wheel2: 0, wheel3: 0) else { return false }
                 event.location = point
@@ -1169,6 +1170,41 @@ final class DesktopInput: InputSink {
         return NSEvent.mouseEvent(with: type, location: local, modifierFlags: [],
                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window),
                                  context: nil, eventNumber: 0, clickCount: count, pressure: 1)?.cgEvent
+    }
+
+    // A process-directed wheel event can be acknowledged without moving
+    // the document. Only write the scrollbar of the actual web hit.
+    struct WebScroll: Equatable {
+        let web: AXUIElement
+        let area: AXUIElement
+        let frame: CGRect
+        let change: ReadingTrial.ScrollChange
+    }
+
+    private func webScroll(_ hit: AXUIElement, at point: CGPoint, delta: Int) -> WebScroll? {
+        guard let web = ReadingTrial.ancestor(hit, role: "AXWebArea"),
+              let area = ReadingTrial.ancestor(hit, role: kAXScrollAreaRole),
+              let frame = Self.windowFrame(area), let window = foreground?.frame,
+              window.contains(frame), frame.contains(point),
+              let change = ReadingTrial.change(web: web, area: area, window: front,
+                                               height: frame.height, delta: delta) else { return nil }
+        for element in [web, area, change.bar] {
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(element, &pid) == .success, pid == app.processIdentifier,
+                  Self.sameField(front, Self.attribute(element, kAXWindowAttribute as CFString)) else { return nil }
+        }
+        return WebScroll(web: web, area: area, frame: frame, change: change)
+    }
+
+    private func scrollWeb(_ hit: AXUIElement, at point: CGPoint, delta: Int,
+                           before deadline: ContinuousClock.Instant) -> Bool {
+        guard let scroll = webScroll(hit, at: point, delta: delta),
+              let current = target(at: point), CFEqual(current, hit),
+              webScroll(current, at: point, delta: delta) == scroll else { return refuse(failure ?? .elementMismatch) }
+        guard available else { return false }
+        guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+        delivery = .scrollbar
+        return scroll.change.apply()
     }
 
     // Safari can return a static label for the point above its native

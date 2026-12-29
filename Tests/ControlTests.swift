@@ -382,6 +382,22 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testWebScrollRevalidationRejectsReplacedAreaBarAndGeometry() {
+        let web = AXUIElementCreateApplication(101)
+        let area = AXUIElementCreateApplication(102)
+        let bar = AXUIElementCreateApplication(103)
+        let rect = CGRect(x: 150, y: 90, width: 600, height: 400)
+        func binding(_ scroll: AXUIElement, _ handle: AXUIElement, _ frame: CGRect, _ value: Double = 0) -> DesktopInput.WebScroll {
+            .init(web: web, area: scroll, frame: frame, change: .init(bar: handle, current: value, next: 0.04))
+        }
+        let before = binding(area, bar, rect)
+        XCTAssertEqual(before, binding(area, bar, rect))
+        XCTAssertNotEqual(before, binding(web, bar, rect))
+        XCTAssertNotEqual(before, binding(area, web, rect))
+        XCTAssertNotEqual(before, binding(area, bar, rect.offsetBy(dx: 0, dy: 1)))
+        XCTAssertNotEqual(before, binding(area, bar, rect, 0.01))
+    }
+
     func testTrialScrollStaysInTheVerifiedDocument() {
         func next(_ position: Double, _ delta: Int) -> Double? {
             DesktopInput.ReadingTrial.scrollValue(position, delta: delta, visibleHeight: 800, pageHeight: 2400)

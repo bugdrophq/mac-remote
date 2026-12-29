@@ -6,6 +6,13 @@ import XCTest
 // Independent evidence from the physical runner's recording. Does not replace
 // the live XCTest. Use only a private export of a Calculator-only run.
 final class RecordedViewTests: XCTestCase {
+    func testInvertedDepartureCannotSetReadingOrientation() {
+        let screen = CGRect(x: 0, y: 0, width: 896, height: 414)
+        XCTAssertTrue(ReadingPixels.departure(CGPoint(x: 400, y: 91), on: screen))
+        XCTAssertFalse(ReadingPixels.departure(CGPoint(x: 496, y: 323), on: screen))
+        XCTAssertFalse(ReadingPixels.departure(CGPoint(x: -1, y: 91), on: screen))
+    }
+
     func testFreshLinkUsesOnlyUniqueStableLabelsFromNewScreenshot() {
         let pier = CGPoint(x: 405, y: 224), link = CGPoint(x: 366, y: 252)
         let fresh = CGPoint(x: 367, y: 251), shifted = CGPoint(x: 366, y: 255)

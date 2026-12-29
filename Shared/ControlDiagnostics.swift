@@ -68,7 +68,7 @@ struct ControlNotice: Codable, Equatable {
     }
 }
 
-enum Delivery: String { case posted, press, focus, reposition }
+enum Delivery: String { case posted, press, focus, scrollbar, reposition }
 
 enum GestureKind: String { case tap, pan, pinch, drag, scroll, aim, contact }
 enum GestureResult: String { case ended, cancelled, multiple, margin, viewOnly, unavailable }
