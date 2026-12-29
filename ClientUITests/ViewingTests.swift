@@ -1151,7 +1151,7 @@ private extension XCTestCase {
             XCTAssertFalse(app.textFields["remoteDraft"].exists)
             app.openControls()
             app.buttons["Keys"].tap()
-            if title == "Redo" {
+            if title == "Redo" || (title == "Undo" && desktopGrant != nil) {
                 let edit = app.buttons["Edit on Mac"]
                 XCTAssertTrue(edit.waitForExistence(timeout: 3))
                 check()
