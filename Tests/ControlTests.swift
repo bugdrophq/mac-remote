@@ -557,6 +557,30 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testSafariControlsDistinguishWebToolbarAndConfirmedWindow() {
+        let hit = AXUIElementCreateApplication(7), parent = AXUIElementCreateApplication(8)
+        let front = AXUIElementCreateApplication(9)
+        func region(_ role: String?, ancestor: AXUIElement? = nil) -> DesktopInput.SafariRegion? {
+            DesktopInput.safariRegion(hit, front: front) { item, key in
+                if key as String == kAXRoleAttribute {
+                    if CFEqual(item, hit) { return kAXButtonRole as CFString }
+                    if CFEqual(item, front) { return kAXWindowRole as CFString }
+                    return role as CFString?
+                }
+                return CFEqual(item, hit) ? parent : ancestor
+            }
+        }
+        let original = region(kAXGroupRole, ancestor: front)
+        XCTAssertEqual(original, .window)
+        XCTAssertEqual(region("AXWebArea", ancestor: front), .web)
+        XCTAssertNotEqual(original, region("AXWebArea", ancestor: front))
+        XCTAssertEqual(region(kAXToolbarRole, ancestor: front), .toolbar([parent]))
+        XCTAssertNil(region(kAXToolbarRole, ancestor: hit))
+        XCTAssertNil(region(nil, ancestor: front))
+        XCTAssertNil(region(kAXGroupRole))
+        XCTAssertNil(region(kAXGroupRole, ancestor: parent)) // cycle exhausts the walk
+    }
+
     func testWebControlMustRemainEnabledAndOnTheSamePageInTheSameState() throws {
         let hit = AXUIElementCreateApplication(7), page = AXUIElementCreateApplication(9)
         let frame = CGRect(x: 100, y: 70, width: 32, height: 32)

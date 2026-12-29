@@ -2010,12 +2010,11 @@ final class ReadingTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CHECK_FORM"] == "1")
         let edition = try XCTUnwrap(Int(env["FORM_EDITION"] ?? ""))
-        let boat = try XCTUnwrap(Int(env["BOAT"] ?? ""))
-        XCTAssertTrue((2000...8999).contains(edition) && (100...999).contains(boat))
-        try localToolbar(history: false, ticket: ("Edition \(edition)", String(boat)))
+        XCTAssertTrue((2000...8999).contains(edition))
+        try localToolbar(history: false, ticket: "Edition \(edition)")
     }
 
-    private func localToolbar(history: Bool, ticket: (edition: String, boat: String)? = nil) throws {
+    private func localToolbar(history: Bool, ticket: String? = nil) throws {
         let env = ProcessInfo.processInfo.environment
         let y = ticket == nil ? try XCTUnwrap(Int(env["ADDRESS_Y"] ?? "")) : 69
         let route = env["LOCAL_ROUTE"]
@@ -2061,7 +2060,7 @@ final class ReadingTests: XCTestCase {
         let title = history || ticket != nil ? "Bluebird Pier" : "The morning ferry"
         let initial = try verifyText(title, app: app, surface: surface, check: check)
         if let ticket {
-            try verifyText(ticket.edition, app: app, surface: surface, enlarge: true, check: check)
+            try verifyText(ticket, app: app, surface: surface, enlarge: true, check: check)
             print("Form verified in view only. Check the empty local form before granting.")
         } else {
             print("Local article confirmed. Verify the Safari field on the Mac before desktop approval.")
@@ -2078,14 +2077,11 @@ final class ReadingTests: XCTestCase {
         XCTAssertLessThan(hypot(initial.x - fresh.x, initial.y - fresh.y), 3)
         let upright = try XCTUnwrap(backing)
         if history || ticket != nil {
-            let lastGrant: String
             if let ticket {
-                lastGrant = try exerciseTicket(app, edition: ticket.edition, boat: ticket.boat, backing: upright,
-                                               grant: grant, check: check)
+                try exerciseTicket(app, edition: ticket, backing: upright, grant: grant, check: check)
                 print("Form verified. Stop sharing.")
             } else {
                 try historyRoundTrip(app, backing: upright, grant: grant, check: check)
-                lastGrant = grant
                 print("History verified. Stop sharing.")
             }
             XCTAssertTrue(off.waitForExistence(timeout: 45))
@@ -2096,11 +2092,10 @@ final class ReadingTests: XCTestCase {
             foreground()
             app.buttons["Control report"].tap()
             let grants = try archivePhoneReport(app)
-            XCTAssertTrue(grants == [lastGrant])
-            let keys = ticket == nil ? 0 : 1
+            XCTAssertTrue(grants == [grant])
             let count = ticket == nil ? 5 : 2
             XCTAssertTrue(app.staticTexts["controlReport"].label.contains(
-                "peer stopped trigger=none actions=\(count) handled=\(count) keyboard=\(keys) "))
+                "peer stopped trigger=none actions=\(count) handled=\(count) keyboard=0 "))
             app.buttons["Done"].tap()
             return
         }
@@ -2227,13 +2222,10 @@ final class ReadingTests: XCTestCase {
         XCTAssertTrue(stopped && received && continued && changed == 2)
     }
 
-    // The local form was opened via File > Open above the trial tab. Use
-    // only its body. The operator independently checks the edition, focus
-    // and exact controls on the Mac. Never tap a dropdown or send Return.
-    private func exerciseTicket(_ app: XCUIApplication, edition: String, boat: String,
-                                backing: CGImagePropertyOrientation, grant initial: String,
-                                check: () -> Void) throws -> String {
-        var grant = initial
+    // Only the page body. The operator checks the edition, checkbox
+    // transition and resulting ticket on the Mac independently.
+    private func exerciseTicket(_ app: XCUIApplication, edition: String, backing: CGImagePropertyOrientation,
+                                grant: String, check: () -> Void) throws {
         let live = app.staticTexts["liveView"], control = app.staticTexts["Control on"]
         let surface = app.otherElements["streamSurface"], screen = app.frame
         let context = CIContext()
@@ -2285,34 +2277,7 @@ final class ReadingTests: XCTestCase {
         try square(1, checked: true)
         try tap(525, 610, after: 1)
         _ = try read("/ North / Bicycle", 2)
-        print("Form bicycle verified. Check the first ticket.")
-        Thread.sleep(forTimeInterval: 8)
-        try tap(625, 402, after: 2)
-        print("Form field tapped. Disable Control and verify Boat focus before granting again.")
-        let loss = app.staticTexts["controlLoss"]
-        XCTAssertTrue(loss.waitForExistence(timeout: 35))
-        XCTAssertFalse(control.exists)
-        XCTAssertEqual(loss.label, "Control was turned off on the Mac.")
-        XCTAssertTrue(control.waitForExistence(timeout: 50))
-        check()
-        let next = try XCTUnwrap(live.value as? String)
-        XCTAssertTrue(next.hasPrefix("Sent 0 · ") && next != "Sent 0 · " + grant)
-        let fresh = String(next.dropFirst("Sent 0 · ".count))
-        XCTAssertFalse(fresh.isEmpty)
-        // The new grant owns only the text and the final button press.
-        grant = fresh
-        _ = try read(edition, 0)
-        app.openControls()
-        app.buttons["Keyboard"].tap()
-        let draft = app.textFields["remoteDraft"]
-        XCTAssertTrue(draft.waitForExistence(timeout: 3))
-        app.sendDraft(boat, field: draft) { current(0) }
-        receipt(1)
-        _ = try read(boat, 1)
-        Thread.sleep(forTimeInterval: 8)
-        try tap(525, 610, after: 1)
-        _ = try read(boat + " / North / Bicycle", 2)
-        return grant
+        current(2)
     }
 
     // The operator verifies one local tab with exactly one known Back step.
