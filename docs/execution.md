@@ -90,7 +90,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B5 · Applications and windows
 
-- [ ] **Dock.** Launch a closed eligible app. Activate a running one, then return. Verify the foreground, fresh image and next working tap after each switch.
+- [ ] **Dock.** Launch a closed eligible app. Activate a running one, then return. Verify the foreground, fresh image and next working tap after each switch. The two running Dock apps passed on one Space at 0c2a3c8. Cold launch still needs a safe icon that remains present after Quit.
 - [x] **Visible app.** Tap the exposed article behind Calculator. Verify it takes focus without scrolling, then scroll and follow a link. Return through the Calculator Dock icon, verify the result survived and enter new digits.
 - [ ] **Same app.** Switch between two disposable windows of one app. Confirm which receives the next action and that the old one remains unchanged. The current single-document guard excludes this case.
 - [x] **Geometry.** Resize smaller and larger using the relocated corner. Move and return via the relocated title bar. Compare independent bounds and returned images. Cancel a separate return move before lift.
@@ -126,7 +126,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B9 · Integrated everyday use
 
-Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes. The one-Space rehearsal at 735b518 used the same ordinary host and client as the saved-edit pass. It started at the open local article, scrolled, followed a link, moved the editor 100 points left and returned to a working browser link. Opening the page and changing Spaces during this route remain unverified. That run also passed correction, calculation, insertion and reconnect. Reset for the Finder keyboard change at 17aad21 and the Safari change at b3d342f. Full runs are at 0/3.
+Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes. The one-Space rehearsal at 735b518 used the same ordinary host and client as the saved-edit pass. It started at the open local article, scrolled, followed a link, moved the editor 100 points left and returned to a working browser link. Opening the page and changing Spaces during this route remain unverified. That run also passed correction, calculation, insertion and reconnect. Reset for the Finder keyboard change at 17aad21 and the Safari and Dock changes through 0c2a3c8. Full runs are at 0/3.
 
 - [ ] Open the browser, navigate to a local page, scroll and follow a link.
 - [ ] Switch to TextEdit, enter a fresh sentence and correct it.

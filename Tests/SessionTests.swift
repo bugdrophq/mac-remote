@@ -1238,7 +1238,7 @@ final class SessionTests: XCTestCase {
     func testDesktopSwitchRefusesChangesBeforeAndAfterPress() async throws {
         enum Change: CaseIterable {
             case takeover, focus, display, slowLookup, pressFailed, wrongDestination, changedAfterPress, ambiguous
-            case changedBeforeFrame, observerUnavailable, siblingAndBack
+            case changedBeforeFrame, observerUnavailable, siblingAndBack, returnedToSource
         }
         for change in Change.allCases {
             let source = SyntheticSource(.display)
@@ -1249,10 +1249,21 @@ final class SessionTests: XCTestCase {
                                     element: AXUIElementCreateApplication(getpid() + 1))
             b.visibleSelection = change == .observerUnavailable || change == .siblingAndBack
             var loseFocus: (() -> Void)?
-            var current = a
+            var current: HostModel.Focus? = a
+            var sawOffscreen = false
             var display = CGMainDisplayID()
             var presses = 0
-            let nav = HostModel.Navigation(current: { current }, valid: { _ in change != .ambiguous }, desktopCapture: { _, id in
+            let nav = HostModel.Navigation(current: { current }, valid: { _ in change != .ambiguous },
+                                           awaitingSpace: { focus in
+                XCTAssertEqual(change, .returnedToSource)
+                XCTAssertEqual(focus, b)
+                XCTAssertFalse(sawOffscreen)
+                sawOffscreen = true
+                // The next poll sees the original app again. The transition
+                // must fail rather than wait for another activation.
+                current = a
+                return true
+            }, desktopCapture: { _, id in
                 XCTAssertEqual(change, .changedBeforeFrame)
                 let wrong = SyntheticSource(.display)
                 wrong.entireDisplayID = id &+ 1
@@ -1273,6 +1284,7 @@ final class SessionTests: XCTestCase {
                     guard valid() else { return false }
                     presses += 1
                     current = change == .wrongDestination ? SyntheticSource.makeFocus(7) : b
+                    if change == .returnedToSource { current = nil }
                     if change == .changedAfterPress { display &+= 1 }
                     if change == .siblingAndBack {
                         // The polling loop sees the expected target again.
@@ -1304,9 +1316,16 @@ final class SessionTests: XCTestCase {
             host.enableControl(for: try XCTUnwrap(host.controlRequest), desktop: true)
             try await until { client.desktopControl }
             XCTAssertTrue(client.send(.click(.zero)))
+            if change == .returnedToSource {
+                XCTAssertTrue(client.send(.text("stale")))
+                try await until { sawOffscreen && client.grant == nil && !client.hasPicture }
+                XCTAssertFalse(host.controlEnabled)
+            }
             try await until { host.sharing == nil && client.video == nil && !client.switching }
             XCTAssertEqual(presses, [.takeover, .focus, .display, .slowLookup, .observerUnavailable].contains(change) ? 0 : 1)
             XCTAssertNil(loseFocus)
+            XCTAssertEqual(sawOffscreen, change == .returnedToSource)
+            XCTAssertNil(client.grant)
             XCTAssertFalse(host.desktopControl || host.controlEnabled || client.desktopControl)
             XCTAssertTrue(source.sink.actions.isEmpty)
         }
