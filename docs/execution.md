@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. A physical Safari address-field tap passed on the ordinary desktop. The reading route also passed, including reverse scrolling and the local link. The ordinary desktop TextEdit correction, Undo, Redo and two-line keyboard check passed. Word and partial-span selection, replacement, Undo and Redo passed on both screens. Clipboard, saved edit continuity and the remaining B and C checks are open.
+**Phase A verified.** Phase 0 merged through [the desktop grant](https://github.com/bugdrophq/mac-remote/pull/7). The ordinary desktop calculation, report recovery and rollback passed on the rig. A physical Safari address-field tap passed on the ordinary desktop. The reading route also passed, including reverse scrolling and the local link. The ordinary desktop TextEdit correction, Undo, Redo and two-line keyboard check passed. Word and partial-span selection, replacement, Undo and Redo passed on both screens. The saved TextEdit correction survived a trip to Calculator and the result was inserted once. Clipboard and the remaining B and C checks are open.
 
 ## Active plan
 
@@ -68,7 +68,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [x] **Keys.** Insert a line break and tab. Move the caret with arrows and delete one character. Check the surrounding text remains intact.
 - [x] **Selection.** Select a word, then a longer span. Replace only the selection. Undo and redo with the expected text after each. Select All, double-click word selection and dragging across two interior words passed, including the unchanged surrounding text.
 - [ ] **Clipboard.** From the phone, copy a unique synthetic selection in scratch TextEdit and paste it once. Cut and paste a second selection. Verify source and destination on both screens. Use only the Mac clipboard. Never read or log prior contents. Record only the change count before each copy or cut. Require a new count and an exact match to the expected synthetic selection. Verify the count remains stable through comparison and immediately before paste or cleanup. If it changes unexpectedly, skip the paste and leave the clipboard untouched. During cleanup, clear only the last verified test value if still current and verify removal.
-- [ ] **Continuity.** Switch away and back. Confirm the saved edit survives. Leave a draft unsent and switch or disconnect. Check neither window receives it. The unsent draft was discarded across suspension and reconnect. Saved edit continuity across windows remains open.
+- [x] **Continuity.** Switch away and back. Confirm the saved edit survives. Leave a draft unsent and switch or disconnect. Check neither window receives it. The unsent draft was discarded across suspension and reconnect. Verified the saved correction before switching and the two exact lines after returning to the same document.
 
 #### B3 · Mouse and touch
 
@@ -126,13 +126,13 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B9 · Integrated everyday use
 
-Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes.
+Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes. The one-Space rehearsal at 735b518 used the same ordinary host and client as the saved-edit pass. It started at the open local article, scrolled, followed a link, moved the editor 100 points left and returned to a working browser link. Opening the page and changing Spaces during this route remain unverified. Full runs are at 0/3.
 
 - [ ] Open the browser, navigate to a local page, scroll and follow a link.
-- [ ] Switch to TextEdit, enter a fresh sentence and correct it.
-- [ ] Compute an independent result in Calculator, return to the editor and insert the result exactly once.
+- [x] Switch to TextEdit, enter a fresh sentence and correct it.
+- [x] Compute an independent result in Calculator, return to the editor and insert the result exactly once.
 - [ ] Move the scratch window, change Spaces, return to the browser and verify the next action works.
-- [ ] Disconnect and reconnect with no inherited view or control. End paired with sharing off. Record every intervention.
+- [x] Disconnect and reconnect with no inherited view or control. End paired with sharing off. Record every intervention.
 
 ### C · Fix and verify
 

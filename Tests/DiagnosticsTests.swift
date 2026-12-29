@@ -71,9 +71,43 @@ final class DiagnosticsTests: XCTestCase {
 
     #if DEBUG
     @MainActor
+    func testFreshDestinationFirstClickTimingAndRefusalAreIndependentOfScrolling() {
+        let point = CGPoint(x: 0.41732, y: 0.63821)
+        let frame = CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)
+        for late in [true, false] {
+            let sink = RecordingInput(), stream = UUID()
+            let session = ControlSession(stream: stream, sink: sink, selectedFrame: frame)
+            let packet = ControlPacket(stream: stream, grant: session.id, sequence: 1, sent: Date(), action: .click(point))
+            let history = ControlHistory(), timing = PointerTiming()
+            history.begin(.display, switching: true)
+            timing.start()
+            timing.checked(.milliseconds(68))
+            let age = late ? 1.2 : 0.05
+            let accepted = session.receive(packet, now: packet.sent.addingTimeInterval(age))
+            timing.click(age: age, received: ContinuousClock.now.advanced(by: late ? .seconds(2) : .zero),
+                         bodyDelay: late ? .milliseconds(580) : .milliseconds(10))
+            XCTAssertEqual(accepted, !late)
+            XCTAssertEqual(session.rejection, late ? .late : nil)
+            history.action(packet.action, sequence: 1, age: age, handled: accepted)
+            history.finish(ControlNotice(label: 7, reason: late ? .timeout : .stopped, trigger: late ? 1 : nil),
+                           origin: .packet, handled: session.sequence, check: session.rejection, pointerTiming: timing)
+            let report = history.report
+            XCTAssertTrue(report.contains(late ? "peakClickAge=1s+" : "peakClickAge=<100ms"))
+            XCTAssertFalse(report.contains("peakScrollAge") || report.contains("41732") || report.contains("63821"))
+            XCTAssertTrue(report.contains("peakCaptureCheck=<100ms"))
+            XCTAssertTrue(report.contains(late ? "peakClickBody=<1000ms peakQueueDelay=1s+" : "peakClickBody=<50ms"))
+            if late {
+                XCTAssertTrue(report.contains("check=late trigger=1 actions=1 handled=0"))
+                XCTAssertFalse(session.receive(packet, now: packet.sent))
+            }
+            XCTAssertEqual(sink.actions, late ? [] : [packet.action])
+        }
+    }
+
+    @MainActor
     func testReadingDelayIsBoundedAndFrozenPerGrant() {
         let history = ControlHistory()
-        let timing = ReadingTiming()
+        let timing = PointerTiming()
         timing.start()
         XCTAssertNil(timing.summary)
         for _ in 0..<10001 { timing.sample() }
@@ -84,7 +118,7 @@ final class DiagnosticsTests: XCTestCase {
         timing.scroll(age: 0.1, received: .now)
         history.begin(.display, switching: false)
         history.finish(ControlNotice(label: 1, reason: .timeout), origin: .packet, handled: 0,
-                       check: .late, readingTiming: timing)
+                       check: .late, pointerTiming: timing)
         let first = history.report
         XCTAssertTrue(first.contains("peakScrollAge=1s+ peakQueueDelay=1s+ peakCaptureCheck=<250ms complete=9999 encodeStarts=1"))
         timing.checked(.seconds(3))

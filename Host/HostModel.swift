@@ -283,9 +283,13 @@ final class HostModel: ObservableObject {
                 #endif
                 let accepted = control.receive(packet, now: now, videoDeadline: self.receiptDeadline)
                 #if DEBUG
-                if case .scroll = packet.action {
-                    (self.source as? DisplayStream)?.readingTiming?.scroll(age: now.timeIntervalSince(packet.sent),
-                                                                         received: received)
+                if let timing = (self.source as? DisplayStream)?.pointerTiming {
+                    let age = now.timeIntervalSince(packet.sent)
+                    switch packet.action {
+                    case .scroll: timing.scroll(age: age, received: received)
+                    case .click: timing.click(age: age, received: received, bodyDelay: channel.clickBodyDelay)
+                    default: break
+                    }
                 }
                 self.history.action(packet.action, sequence: packet.sequence, age: now.timeIntervalSince(packet.sent),
                                     delivery: control.delivery, handled: accepted)
@@ -561,9 +565,9 @@ final class HostModel: ObservableObject {
         controlExplanation = nil
         #if DEBUG
         history.begin(sharing, switching: alternate != nil)
-        if sink.inputMode == .reading || pinned?.visibleSelection == true, let stream = source as? DisplayStream {
-            stream.readingTiming = ReadingTiming()
-            stream.readingTiming?.start()
+        if sink.inputMode == .reading || (desktop && destination != nil), let stream = source as? DisplayStream {
+            stream.pointerTiming = PointerTiming()
+            stream.pointerTiming?.start()
         }
         #endif
         peer.send(.control(streamID, session.id, alternate: alternate?.name,
@@ -782,8 +786,8 @@ final class HostModel: ObservableObject {
         let stream = source as? DisplayStream
         history.finish(notice, origin: origin, handled: control.sequence,
                        releaseRequested: control.releasedDrag, check: failure,
-                       readingTiming: stream?.readingTiming)
-        stream?.readingTiming = nil
+                       pointerTiming: stream?.pointerTiming)
+        stream?.pointerTiming = nil
         #endif
         if sharing != nil && transferToken == nil { requestID = UUID() }
         peer?.send(.control(streamID, nil, notice: notice, requestID: requestID))

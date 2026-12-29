@@ -51,6 +51,28 @@ final class ChannelTests: XCTestCase {
         }
         valid.start()
         wait(for: [success], timeout: 5)
+        #if DEBUG
+        let click = expectation(description: "click interval available only in its callback")
+        let following = expectation(description: "no interval on a keyboard command")
+        let stream = UUID(), grant = UUID()
+        let server = try XCTUnwrap(accepted.last)
+        server.onMessage = { [weak server] message in
+            guard case .input(let packet) = message else { return XCTFail("Unexpected message") }
+            switch packet.action {
+            case .click:
+                XCTAssertNotNil(server?.clickBodyDelay)
+                click.fulfill()
+            case .delete:
+                XCTAssertNil(server?.clickBodyDelay)
+                following.fulfill()
+            default: XCTFail("Unexpected action")
+            }
+        }
+        valid.send(.input(ControlPacket(stream: stream, grant: grant, sequence: 1, sent: Date(), action: .click(.zero))))
+        valid.send(.input(ControlPacket(stream: stream, grant: grant, sequence: 2, sent: Date(), action: .delete)))
+        wait(for: [click, following], timeout: 5, enforceOrder: true)
+        XCTAssertNil(server.clickBodyDelay)
+        #endif
         valid.close()
         XCTAssertEqual(requests, 1)
     }

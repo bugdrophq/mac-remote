@@ -69,6 +69,11 @@ final class Channel {
     var onMessage: ((Message) -> Void)?
     var onVideo: ((Data) -> Void)?
     var onClose: (() -> Void)?
+    #if DEBUG
+    // Available only during the click callback. This includes time waiting
+    // for bytes and queue scheduling, not just network transit.
+    private(set) var clickBodyDelay: Duration?
+    #endif
     private var closed = false
 
     init(_ connection: NWConnection) {
@@ -122,6 +127,9 @@ final class Channel {
 
     private func receive(count: Int, header: Bool = true, video: Bool = false) {
         guard !closed else { return }
+        #if DEBUG
+        let bodyStart: ContinuousClock.Instant? = header || video ? nil : .now
+        #endif
         connection.receive(minimumIncompleteLength: count, maximumLength: count) { [weak self] data, _, done, error in
             guard let self, !self.closed else { return }
             guard let data, data.count == count, error == nil else { self.close(); return }
@@ -135,6 +143,12 @@ final class Channel {
             } else {
                 if video { self.onVideo?(data) }
                 else if let message = try? JSONDecoder().decode(Message.self, from: data) {
+                    #if DEBUG
+                    if case .input(let packet) = message, case .click = packet.action {
+                        self.clickBodyDelay = bodyStart?.duration(to: .now)
+                    }
+                    defer { self.clickBodyDelay = nil }
+                    #endif
                     self.onMessage?(message)
                 } else { self.close(); return }
                 if done { self.close() } else { self.receive(count: 4) }

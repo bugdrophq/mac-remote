@@ -1455,14 +1455,18 @@ final class SessionTests: XCTestCase {
         XCTAssertNotEqual(client.grant, grant)
         XCTAssertTrue(before.sink.actions.isEmpty && after.sink.actions.isEmpty)
         XCTAssertEqual(activations, 1)
-        XCTAssertTrue(client.send(.text("fresh")))
+        let firstClick = RemoteAction.click(CGPoint(x: 0.5, y: 0.5))
+        XCTAssertTrue(client.send(firstClick))
         try await until { client.applied == 1 }
-        XCTAssertEqual(after.sink.actions, [.text("fresh")])
+        XCTAssertEqual(after.sink.actions, [firstClick])
+        XCTAssertTrue(client.send(.text("fresh")))
+        try await until { client.applied == 2 }
+        XCTAssertEqual(after.sink.actions, [firstClick, .text("fresh")])
         XCTAssertTrue(client.desktopEditing)
         let shortcuts: [RemoteAction] = [.key(.copy), .key(.cut), .key(.paste), .key(.redo)]
         for action in shortcuts { XCTAssertTrue(client.send(action)) }
-        try await until { client.applied == 5 }
-        XCTAssertEqual(after.sink.actions, [.text("fresh")] + shortcuts)
+        try await until { client.applied == 6 }
+        XCTAssertEqual(after.sink.actions, [firstClick, .text("fresh")] + shortcuts)
         client.restore()
         XCTAssertFalse(client.desktopEditing || client.send(.key(.paste)))
         try await until { host.sharing == nil }

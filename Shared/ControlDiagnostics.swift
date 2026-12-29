@@ -88,13 +88,15 @@ struct GestureSummary {
 }
 
 #if DEBUG
-// Reading and visible-window grants. Sample the queue independently of input, without
+// Reading and switched desktop grants. Sample the queue independently of input, without
 // recording event times, coordinates, page data or keyboard cadence.
-final class ReadingTiming {
+final class PointerTiming {
     private var due: ContinuousClock.Instant?
     private var queueDelay = Duration.zero
     private var longestCheck = Duration.zero
     private var oldestScroll: Duration?
+    private var oldestClick: Duration?
+    private var longestClickBody: Duration?
     private(set) var samples = 0
     private(set) var encoded = 0
 
@@ -122,14 +124,24 @@ final class ReadingTiming {
         oldestScroll = max(oldestScroll ?? value, value)
     }
 
+    func click(age: TimeInterval, received: ContinuousClock.Instant, bodyDelay: Duration?) {
+        measureQueue(at: received)
+        let value = Duration.seconds(min(2, max(-1, age)))
+        oldestClick = max(oldestClick ?? value, value)
+        if let bodyDelay { longestClickBody = max(longestClickBody ?? .zero, bodyDelay) }
+    }
+
     var summary: String? {
-        guard let oldestScroll else { return nil }
+        guard oldestScroll != nil || oldestClick != nil else { return nil }
         func band(_ d: Duration) -> String {
             if d < .zero { return "ahead" }
             for ms in [50, 100, 250, 500, 1000] where d < .milliseconds(ms) { return "<\(ms)ms" }
             return "1s+"
         }
-        return "peakScrollAge=\(band(oldestScroll)) peakQueueDelay=\(band(queueDelay)) " +
+        let click = oldestClick.map { "peakClickAge=\(band($0)) " } ?? ""
+        let body = longestClickBody.map { "peakClickBody=\(band($0)) " } ?? ""
+        let scroll = oldestScroll.map { "peakScrollAge=\(band($0)) " } ?? ""
+        return click + body + scroll + "peakQueueDelay=\(band(queueDelay)) " +
             "peakCaptureCheck=\(band(longestCheck)) complete=\(samples) encodeStarts=\(encoded)"
     }
 }
@@ -236,7 +248,7 @@ final class ControlHistory {
     }
 
     func finish(_ notice: ControlNotice, origin: Origin, handled: UInt64, releaseRequested: Bool? = nil,
-                check: InputFailure? = nil, readingTiming: ReadingTiming? = nil) {
+                check: InputFailure? = nil, pointerTiming: PointerTiming? = nil) {
         let reason = notice.reason ?? .unknown
         let tag = notice.label.map { String($0, radix: 16) } ?? "unmatched"
         let trigger = notice.trigger.map(String.init) ?? "none"
@@ -247,7 +259,7 @@ final class ControlHistory {
         let header = "v1 \(tag) \(origin.rawValue) \(reason.rawValue)\(detail) trigger=\(trigger) " +
             "actions=\(count) handled=\(handled - min(handled, ignored))\(skipped) keyboard=\(keyboard)\(release) " +
             "frame=\(age) eventsDropped=\(dropped)"
-        let snapshot = ([header] + [readingTiming?.summary].compactMap { $0 } + events).joined(separator: "\n")
+        let snapshot = ([header] + [pointerTiming?.summary].compactMap { $0 } + events).joined(separator: "\n")
         if reason == .disconnected || reason == .suspended { lifecycle = snapshot }
         else if reason.normal { normal = snapshot }
         else { incidents = Array((incidents + [snapshot]).suffix(2)) }
