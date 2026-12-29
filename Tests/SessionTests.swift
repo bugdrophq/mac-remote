@@ -710,8 +710,12 @@ final class SessionTests: XCTestCase {
         host.enableControl(for: offer)
         try await until { client.alternate == b.name }
         let old = try XCTUnwrap(client.grant)
+        if outcome == .roundTrip {
+            XCTAssertTrue(client.send(.text("draft")))
+            try await until { first.sink.actions == [.text("draft")] }
+        }
         XCTAssertTrue(client.send(.begin(.zero)))
-        try await until { first.sink.actions.count == 1 }
+        try await until { first.sink.actions.last == .begin(.zero) }
         client.switchApp()
         client.switchApp()
         XCTAssertNil(client.grant)
@@ -751,7 +755,7 @@ final class SessionTests: XCTestCase {
             back.deliver?(frame) {}
             try await until { client.alternate == b.name }
             XCTAssertNotEqual(client.grant, old)
-            XCTAssertEqual(first.sink.actions, [.begin(.zero)])
+            XCTAssertEqual(first.sink.actions, [.text("draft"), .begin(.zero)])
             XCTAssertTrue(back.sink.actions.isEmpty)
             XCTAssertEqual(activations, 2)
             XCTAssertEqual(offscreenChecks, 4)
@@ -763,6 +767,12 @@ final class SessionTests: XCTestCase {
             XCTAssertTrue(client.hasPicture)
             XCTAssertFalse(client.send(.click(.zero)))
             back.sink.available = true
+            let staleOffer = try XCTUnwrap(host.controlRequest)
+            valid = false
+            XCTAssertNil(host.controlRequest)
+            host.enableControl(for: staleOffer)
+            XCTAssertFalse(host.controlEnabled)
+            valid = true
             host.enableControl(for: try XCTUnwrap(host.controlRequest))
             try await until { client.grant != nil }
             XCTAssertNotEqual(retired, client.grant)

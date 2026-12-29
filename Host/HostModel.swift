@@ -37,6 +37,8 @@ final class HostModel: ObservableObject {
     private var transfer: Timer?
     private var activationObserver: NSObjectProtocol?
     private var approvedFocus: Focus?
+    // Disabling control clears the switch list, not the capture boundary.
+    private var pinnedCapture: Focus?
 
     struct ControlRequest: Equatable {
         let destinations: [Focus]
@@ -387,8 +389,8 @@ final class HostModel: ObservableObject {
               let sharing, source?.target == sharing, control == nil else { return nil }
         let foreground = source?.foreground
         guard (sharing == .display) == (foreground != nil) else { return nil }
-        if !destinations.isEmpty {
-            guard let foreground, let candidate = switchingTo ?? foreground.selected(),
+        if pinnedCapture != nil || !destinations.isEmpty {
+            guard let foreground, let candidate = pinnedCapture ?? foreground.selected(),
                   candidate == foreground, navigation.valid(candidate),
                   destinations.allSatisfy({ $0.owner != foreground.owner && $0.name != foreground.name &&
                       navigation.valid($0) }) else { return nil }
@@ -415,6 +417,9 @@ final class HostModel: ObservableObject {
         control = session
         controlledApp = request.label
         approvedFocus = pinned
+        if let scratch = (sink as? DesktopInput)?.boundScratch {
+            approvedFocus?.scratch = scratch
+        }
         peer.send(.control(streamID, session.id, alternate: alternate?.name))
         let check = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
             guard let self, let control = self.control else { timer.invalidate(); return }
@@ -499,6 +504,7 @@ final class HostModel: ObservableObject {
             // Require the exact destination on consecutive observations.
             guard arrived else { arrived = true; return }
             if self.source == nil {
+                self.pinnedCapture = to
                 self.startCapture(self.navigation.capture(to))
             } else if self.displayed {
                 guard let request = self.offer, request.foreground == to,
@@ -572,6 +578,7 @@ final class HostModel: ObservableObject {
         delivered = false
         let old = source
         source = nil
+        pinnedCapture = nil
         receiptTimeout?.cancel()
         receiptTimeout = nil
         receiptDeadline = nil

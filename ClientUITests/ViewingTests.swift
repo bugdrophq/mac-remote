@@ -1,6 +1,21 @@
 import XCTest
 import Vision
 
+private extension XCTestCase {
+    func launchForMeasurement(_ app: XCUIApplication) {
+        continueAfterFailure = false
+        app.launch()
+        addTeardownBlock { [weak self] in
+            // Limit emergency cleanup to the client launched by this test.
+            // No coordinate fallback, alert handling or foreground takeover.
+            guard (self?.testRun?.totalFailureCount ?? 0) > 0, app.state == .runningForeground,
+                  !app.alerts.firstMatch.exists else { return }
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
+        }
+    }
+}
+
 // Calculator checks use window-only capture unless a separately selected
 // cleared-display case explicitly requests a desktop session.
 final class ViewingTests: XCTestCase {
@@ -8,7 +23,7 @@ final class ViewingTests: XCTestCase {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["CHECK_SAVED"] == "1")
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        launchForMeasurement(app)
         let button = app.buttons["windowOnly"]
         XCTAssertTrue(button.waitForExistence(timeout: 8))
         XCTAssertEqual(app.state, .runningForeground)
@@ -26,7 +41,7 @@ final class ViewingTests: XCTestCase {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["CHECK_RESTARTS"] == "1")
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        launchForMeasurement(app)
         let reconnect = app.buttons["windowOnly"]
         for cycle in 0...3 {
             XCTAssertTrue(reconnect.waitForExistence(timeout: 8))
@@ -61,7 +76,7 @@ final class ViewingTests: XCTestCase {
         XCTAssertTrue(answers.allSatisfy { $0.count == 3 && $0.allSatisfy(\.isNumber) })
         XCTAssertNotEqual(answers[0], answers[1])
         let app = XCUIApplication()
-        app.launch()
+        launchForMeasurement(app)
         let reconnect = app.buttons["windowOnly"]
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         XCTAssertEqual(app.state, .runningForeground)
@@ -110,7 +125,7 @@ final class ViewingTests: XCTestCase {
         let answer = try XCTUnwrap(env["FIRST"])
         XCTAssertTrue(answer.count == 3 && answer.allSatisfy(\.isNumber))
         let app = XCUIApplication()
-        app.launch()
+        launchForMeasurement(app)
         let reconnect = app.buttons["windowOnly"]
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         XCTAssertEqual(app.state, .runningForeground)
@@ -198,7 +213,7 @@ final class ViewingTests: XCTestCase {
         XCTAssertTrue(digits.allSatisfy { (7...9).contains($0) })
         let expected = String(a * b)
         let app = XCUIApplication()
-        app.launch()
+        launchForMeasurement(app)
         let reconnect = app.buttons[display ? "Reconnect" : "windowOnly"]
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         XCTAssertEqual(app.state, .runningForeground)
@@ -472,7 +487,7 @@ final class ScratchTests: XCTestCase {
     private func interruptDraft(background: Bool) throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        launchForMeasurement(app)
         let reconnect = app.buttons[background ? "textEditOnly" : "Reconnect"]
         let target = background ? "TextEdit" : "Main display"
         let off = app.staticTexts["viewOff"]
@@ -556,7 +571,7 @@ final class ScratchTests: XCTestCase {
         try XCTSkipUnless((100...999).contains(number))
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        launchForMeasurement(app)
         let reconnect = app.buttons[display ? "Reconnect" : "textEditOnly"]
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         func foreground() {
@@ -847,7 +862,7 @@ private extension XCTestCase {
     func scrollAndLink(display: Bool, connected: XCUIApplication? = nil) throws {
         continueAfterFailure = false
         let app = connected ?? XCUIApplication()
-        if connected == nil { app.launch() }
+        if connected == nil { launchForMeasurement(app) }
         let reconnect = app.buttons[display ? "Reconnect" : "readingOnly"]
         let target = display ? "Main display" : "Reading trial"
         let control = app.staticTexts["Control on"]
@@ -1105,7 +1120,7 @@ final class WindowDragTests: XCTestCase {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SCRATCH_DRAG"] == "1")
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        launchForMeasurement(app)
         let reconnect = app.buttons["textEditOnly"]
         let control = app.staticTexts["Control on"]
         let live = app.staticTexts["liveView"]

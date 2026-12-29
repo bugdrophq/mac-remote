@@ -296,6 +296,7 @@ final class DesktopInput: InputSink {
     var trialIssue: String? { trial?.lastIssue ?? inputIssue }
     #endif
     private let document: ScratchDocument?
+    var boundScratch: ScratchDocument? { document }
     private let window: CGWindowID?
     private let originalBounds: CGRect
     private var bounds: CGRect { document?.bounds ?? originalBounds }
@@ -338,7 +339,7 @@ final class DesktopInput: InputSink {
         let element: AXUIElement
         private(set) var accessories: [Accessory] = []
         private(set) var article: ReadingTrial?
-        // Carry the original scratch binding across a verified drop only.
+        // Carry the original scratch binding through switches and verified moves.
         var scratch: ScratchDocument?
 
         func isTranslation(of source: Self) -> Bool {
