@@ -76,7 +76,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [ ] **Trackpad.** Move the aiming ring without clicking, tap to click and return to Direct touch. Record phone feedback separately from Mac cursor movement.
 - [ ] **Clicks.** Double-click a word, then right-click a harmless selection. Verify the expected selection and context menu. Dismiss the menu and perform another action on the same grant.
 - [ ] **Drag.** Move a disposable selection, release and move again without carrying the selection. Cancel a second drag and verify no drop or stuck button.
-- [ ] **Miss.** Tap verified inert background. Confirm unchanged focus and no delivery. The next valid click must work exactly once without a new grant.
+- [x] **Miss.** Tap verified inert background. Confirm unchanged focus and no delivery. The next valid click must work exactly once without a new grant.
 
 #### B4 · Viewport and gestures
 
@@ -113,7 +113,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B8 · Safety and recovery
 
-- [ ] **Control lifecycle.** Prove view-only denial, enable, Disable with the image still live, another denied input and a fresh explicit grant. Verify exactly one intended effect after regrant.
+- [x] **Control lifecycle.** Prove view-only denial, enable, Disable with the image still live, another denied input and a fresh explicit grant. Verify exactly one intended effect after regrant.
 - [ ] **Interruption.** Stop mid-drag, then separately disconnect mid-drag. Verify release, cleared video, no delayed drop and no inherited action after reconnect.
 - [ ] **Suspension.** Background the phone with an unsent draft. Resume and reconnect. Verify discarded draft, fresh picture and fresh authorization.
 - [ ] **Host restart.** Restart only the test host. Verify the old session ends, saved pairing works and neither viewing nor control resumes without approval.

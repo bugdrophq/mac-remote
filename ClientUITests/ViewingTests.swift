@@ -259,7 +259,14 @@ final class ViewingTests: XCTestCase {
             guard ["inspect", "roundtrip", "editor", "route", "handoff"].contains(dock), display, !roundTrip,
                   env["CHECK_OUTSIDE"] == nil else { return XCTFail("Use a cleared desktop with no other scenarios") }
         }
-        let miss = env["CHECK_OUTSIDE"] == "1"
+        let desktopMiss = env["CHECK_OUTSIDE"] == "desktop"
+        if desktopMiss && !ordinary { return XCTFail("This miss requires ordinary desktop control") }
+        let miss = desktopMiss || env["CHECK_OUTSIDE"] == "1"
+        let regrant = env["CHECK_REGRANT"] == "1"
+        var pinnedDesktopLabel: String?
+        if regrant && (!ordinary || dock != nil || miss || env["CHECK_INTERRUPTED_REPORT"] != nil) {
+            return XCTFail("Use a standalone ordinary desktop calculation for Disable and regrant")
+        }
         let startsInEditor = dock == "editor" || dock == "route"
         if miss && (!display || roundTrip || dock != nil) { return XCTFail("Use the centered display Calculator only") }
         if swipe && (!roundTrip || integrated || !display) { return XCTFail("Use the two-window route") }
@@ -270,6 +277,7 @@ final class ViewingTests: XCTestCase {
         let b = try XCTUnwrap(Int(env["MULTIPLIER"] ?? ""))
         let digits = [a, b / 10, b % 10]
         XCTAssertTrue(digits.allSatisfy { (7...9).contains($0) })
+        if regrant { XCTAssertNotEqual(a, 7, "Distinguish the new first digit from the denied taps") }
         var expected = String(a * b)
         let app = XCUIApplication()
         launchForMeasurement(app)
@@ -331,6 +339,10 @@ final class ViewingTests: XCTestCase {
             XCTAssertFalse(app.alerts.firstMatch.exists)
             XCTAssertEqual(surface.frame, initialSurface)
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
+            if let pinnedDesktopLabel {
+                XCTAssertTrue(app.staticTexts["desktopControl"].exists &&
+                              (live.value as? String)?.hasSuffix(" · " + pinnedDesktopLabel) == true)
+            }
         }
         enum DockItem: Int { case safari, calculator, editor }
         func chooseDockItem(_ item: DockItem) throws {
@@ -393,13 +405,55 @@ final class ViewingTests: XCTestCase {
             }
             print("View-only keypad verified. Waiting for the session grant.")
             XCTAssertTrue(enabled.waitForExistence(timeout: 120))
-            if (ordinary && !miss) || dock == "roundtrip" || handoff { XCTAssertTrue(app.staticTexts["desktopControl"].exists) }
+            if (ordinary && !miss) || desktopMiss || dock == "roundtrip" || handoff {
+                XCTAssertTrue(app.staticTexts["desktopControl"].exists)
+            }
+            if regrant {
+                verifySession()
+                let first = try XCTUnwrap(live.value as? String)
+                XCTAssertTrue(first.hasPrefix("Sent 0 · ") && first.count > "Sent 0 · ".count)
+                print("First desktop grant verified. Disable Control on the Mac, keep sharing.")
+                let loss = app.staticTexts["controlLoss"]
+                XCTAssertTrue(loss.waitForExistence(timeout: 60))
+                func verifyDisabled() {
+                    XCTAssertTrue(app.state == .runningForeground && !app.alerts.firstMatch.exists)
+                    XCTAssertTrue(live.exists && live.label == "Live · Main display" && surface.exists)
+                    XCTAssertTrue(surface.frame == initialSurface && XCUIDevice.shared.orientation == orientation)
+                    XCTAssertFalse(enabled.exists || app.staticTexts["desktopControl"].exists)
+                    XCTAssertTrue(loss.label == "Control was turned off on the Mac.")
+                }
+                verifyDisabled()
+                enlargeDesktop()
+                let grid = try XCTUnwrap(waitForKeypad(app).grid)
+                XCTAssertEqual(grid.origin.x, baseline.origin.x, accuracy: 0.005)
+                XCTAssertEqual(grid.origin.y, baseline.origin.y, accuracy: 0.005)
+                verifyDisabled()
+                app.coordinate(withNormalizedOffset: CGVector(dx: grid.origin.x, dy: grid.origin.y)).tap()
+                XCTAssertTrue(try waitForKeypad(app).answers.isEmpty)
+                verifyDisabled()
+                app.openControls()
+                XCTAssertFalse(app.buttons["Keyboard"].exists || app.buttons["Trackpad"].exists)
+                XCTAssertTrue(app.buttons["Request Control"].isHittable)
+                app.buttons["Request Control"].tap()
+                XCTAssertTrue(app.staticTexts["Request sent. Waiting for Mac approval."].waitForExistence(timeout: 3))
+                XCTAssertFalse(app.buttons["Request Control"].exists || enabled.exists)
+                app.buttons["Done"].tap()
+                verifyDisabled()
+                print("Disabled tap and request verified. Check zero on Mac before regrant.")
+                XCTAssertTrue(enabled.waitForExistence(timeout: 60))
+                verifySession()
+                XCTAssertTrue(app.staticTexts["desktopControl"].exists && !loss.exists)
+                let next = try XCTUnwrap(live.value as? String)
+                XCTAssertTrue(next.hasPrefix("Sent 0 · ") && next.count > "Sent 0 · ".count && next != first)
+                pinnedDesktopLabel = String(next.dropFirst("Sent 0 · ".count))
+            }
             if integrated { app.checkControls(next: "Safari", keyboard: false) }
             XCTAssertEqual(surface.frame, initialSurface)
             XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
             if display { enlargeDesktop() }
         }
         let startLabel = (live.value as? String)?.components(separatedBy: " · ").last
+        if regrant { XCTAssertTrue(pinnedDesktopLabel != nil && pinnedDesktopLabel == startLabel) }
         let initial = try waitForKeypad(app)
         XCTAssertTrue(initial.answers.isEmpty)
         let zoomed = !display && env["ZOOM_PAN"] == "1"
@@ -411,16 +465,18 @@ final class ViewingTests: XCTestCase {
         } else { reference = baseline }
         if miss {
             // The operator verifies a clear strip of desktop to the left of Calculator.
-            XCTAssertFalse(app.staticTexts["desktopControl"].exists)
+            XCTAssertEqual(app.staticTexts["desktopControl"].exists, desktopMiss)
             verifySession()
             let stamp = try XCTUnwrap(live.value as? String)
-            XCTAssertTrue(stamp.hasPrefix("Sent 0 · "))
+            XCTAssertTrue(stamp.hasPrefix("Sent 0 · ") && stamp.count > "Sent 0 · ".count)
+            if desktopMiss { pinnedDesktopLabel = String(stamp.dropFirst("Sent 0 · ".count)) }
             let x = reference.origin.x - 2 * reference.dx
             XCTAssertTrue((0.1...0.42).contains(x))
             app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: reference.origin.y)).tap()
             XCTAssertTrue(app.staticTexts["outsideTap"].waitForExistence(timeout: 3))
-            XCTAssertEqual(app.staticTexts["outsideTap"].label, "Outside the selected window")
-            XCTAssertFalse(app.staticTexts["desktopControl"].exists)
+            XCTAssertEqual(app.staticTexts["outsideTap"].label,
+                           desktopMiss ? "Tap the active window or an available Dock app." : "Outside the selected window")
+            XCTAssertEqual(app.staticTexts["desktopControl"].exists, desktopMiss)
             verifySession()
             XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
             XCTAssertEqual(live.value as? String, stamp.replacingOccurrences(of: "Sent 0", with: "Sent 1"))
@@ -799,6 +855,7 @@ final class ViewingTests: XCTestCase {
             let expected = miss ? "actions=6 handled=5 ignored=1" : "actions=5 handled=5"
             let detail = app.staticTexts["controlReport"]
             XCTAssertTrue(detail.label.contains("peer stopped trigger=none " + expected))
+            if miss { XCTAssertTrue(detail.label.contains("ignoredOutside#1")) }
             app.buttons["Done"].tap()
             XCTAssertTrue(detail.waitForNonExistence(timeout: 4))
             // Keep the incident available for independent comparison with
