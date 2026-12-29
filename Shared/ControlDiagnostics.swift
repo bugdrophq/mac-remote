@@ -87,7 +87,7 @@ struct GestureSummary {
 }
 
 #if DEBUG
-// Reading grants only. Sample the queue independently of input, without
+// Reading and visible-window grants. Sample the queue independently of input, without
 // recording event times, coordinates, page data or keyboard cadence.
 final class ReadingTiming {
     private var due: ContinuousClock.Instant?

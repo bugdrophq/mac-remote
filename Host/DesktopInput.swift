@@ -956,7 +956,12 @@ final class DesktopInput: InputSink {
                 .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
         else { return refuse(.modifier) }
         guard window != nil || Foreground.current(on: originalBounds) == foreground else { return refuse(.foreground) }
-        if let foreground, foreground.visibleSelection, !foreground.visibleDocument() { return refuse(.foreground) }
+        // The visible-document check already verifies the focused standard
+        // window, its children and its on-screen siblings. Do this once per
+        // validation, including both sides of video encoding.
+        if let foreground, foreground.visibleSelection {
+            return foreground.visibleDocument() || refuse(.foreground)
+        }
         guard let current = Self.focused(ax), CFEqual(current, front) else { return refuse(.focus) }
         guard Self.attribute(front, kAXSubroleAttribute as CFString) as? String == kAXStandardWindowSubrole
         else { return refuse(.windowRole) }

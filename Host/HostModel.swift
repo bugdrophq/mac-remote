@@ -561,7 +561,7 @@ final class HostModel: ObservableObject {
         controlExplanation = nil
         #if DEBUG
         history.begin(sharing, switching: alternate != nil)
-        if sink.inputMode == .reading, let stream = source as? DisplayStream {
+        if sink.inputMode == .reading || pinned?.visibleSelection == true, let stream = source as? DisplayStream {
             stream.readingTiming = ReadingTiming()
             stream.readingTiming?.start()
         }

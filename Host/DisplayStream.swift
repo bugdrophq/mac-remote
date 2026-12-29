@@ -54,8 +54,12 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
            !article.current { return false }
         if let displayID {
             guard displayID == CGMainDisplayID(), CGDisplayBounds(displayID) == capturedBounds,
-                  requiredFocus == nil || originalFocus == requiredFocus,
-                  originalFocus == nil || foreground != nil else { return false }
+                  requiredFocus == nil || originalFocus == requiredFocus else { return false }
+            if let destination = desktopDestination, destination.visibleSelection {
+                // captureValid already checked the exact foreground in this
+                // call. Keep the independent notification and stream checks.
+                guard stream != nil, captureBinding != nil, originalFocus == destination else { return false }
+            } else if originalFocus != nil && foreground == nil { return false }
         }
         return document?.current != false && trial?.current != false
     }
