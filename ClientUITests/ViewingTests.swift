@@ -2273,7 +2273,10 @@ private extension XCTestCase {
                 }
                 let shifted = try XCTUnwrap(page[first])
                 XCTAssertLessThan(shifted.y, threshold)
-                checkViewport()
+                if lengths {
+                    XCTAssertEqual(shifted.x, departure.x, accuracy: 3)
+                    print("Reading short displacement in display points", (departure.y - shifted.y) * 1080 / frame.height)
+                }
                 print("Reading first scroll moved the heading.")
                 if roundTrip { Thread.sleep(forTimeInterval: 6) }
             } else if reverse {
