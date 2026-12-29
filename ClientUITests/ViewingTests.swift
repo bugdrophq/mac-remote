@@ -266,6 +266,8 @@ final class ViewingTests: XCTestCase {
         let trackpad = env["CHECK_TRACKPAD"] == "1"
         let desktopAim = display && trackpad
         let viewport = env["CHECK_DESKTOP_VIEWPORT"] == "1"
+        let rotate = env["CHECK_FITTED_ROTATION"] == "1"
+        if rotate && !viewport { return XCTFail("Use rotation with the ordinary desktop viewport case") }
         if desktopAim || viewport {
             guard ordinary && dock == nil && !miss && !regrant && !(desktopAim && viewport)
                     && env["CHECK_INTERRUPTED_REPORT"] == nil else {
@@ -335,6 +337,7 @@ final class ViewingTests: XCTestCase {
             }
         }
         let orientation = XCUIDevice.shared.orientation
+        var portrait = false
         // Center the basic Calculator on the test display before reconnecting.
         // Both pinches are phone gestures. A grant resets the viewport to fit.
         func enlargeDesktop() {
@@ -347,8 +350,12 @@ final class ViewingTests: XCTestCase {
             XCTAssertTrue(enabled.exists && live.exists && live.label == "Live · " + target)
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.alerts.firstMatch.exists)
-            XCTAssertEqual(surface.frame, initialSurface)
-            XCTAssertEqual(XCUIDevice.shared.orientation, orientation)
+            if portrait {
+                XCTAssertEqual(surface.frame, app.frame)
+                XCTAssertEqual(surface.frame.width, initialSurface.height, accuracy: 1)
+                XCTAssertEqual(surface.frame.height, initialSurface.width, accuracy: 1)
+            } else { XCTAssertEqual(surface.frame, initialSurface) }
+            XCTAssertEqual(XCUIDevice.shared.orientation, portrait ? .portrait : orientation)
             if let pinnedDesktopLabel {
                 XCTAssertTrue(app.staticTexts["desktopControl"].exists &&
                               (live.value as? String)?.hasSuffix(" · " + pinnedDesktopLabel) == true)
@@ -360,7 +367,7 @@ final class ViewingTests: XCTestCase {
             verifySession()
             let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
             verifySession()
-            let side = CGFloat(min(image.width, image.height)) * 0.64
+            let side = CGFloat(min(image.width, image.height)) * (portrait ? 0.30 : 0.64)
             let rect = CGRect(x: (CGFloat(image.width) - side) / 2, y: (CGFloat(image.height) - side) / 2,
                               width: side, height: side)
             let patch = try XCTUnwrap(image.cropping(to: rect))
@@ -570,6 +577,29 @@ final class ViewingTests: XCTestCase {
             Thread.sleep(forTimeInterval: 9)
         }
         // Basic Calculator has four columns. Multiplication is next to 9.
+        func fittedTap(_ column: Int, index: Int) throws {
+            func locate() throws -> CGPoint {
+                verifySession()
+                let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+                verifySession()
+                return try XCTUnwrap(CalculatorPixels.fittedKey(image, screen: app.frame.size, column: column))
+            }
+            let first = try locate()
+            let fresh = try locate()
+            XCTAssertLessThan(hypot((first.x - fresh.x) * app.frame.width,
+                                    (first.y - fresh.y) * app.frame.height), 2)
+            verifySession()
+            XCTAssertTrue(enabled.value as? String == "Acknowledged \(index)" &&
+                          live.value as? String == "Sent \(index) · " + (pinnedDesktopLabel ?? ""))
+            app.coordinate(withNormalizedOffset: CGVector(dx: fresh.x, dy: fresh.y)).tap()
+            let receipt = NSPredicate(format: "value == %@", "Acknowledged \(index + 1)")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: receipt, object: enabled)],
+                                          timeout: 3), .completed)
+            try inspectCenter(portrait ? "Portrait fitted digit" : "Landscape fitted multiply")
+            print("Fitted tap \(index + 1) acknowledged. Check Mac Calculator.")
+            Thread.sleep(forTimeInterval: 9)
+            verifySession()
+        }
         let keys = [(a - 7, 0), (3, 0), (digits[1] - 7, 0), (digits[2] - 7, 0), (3, 3)]
         for (index, (column, row)) in keys.enumerated() {
             if viewport && index == 1 {
@@ -578,10 +608,30 @@ final class ViewingTests: XCTestCase {
                 XCTAssertFalse(app.buttons["Keyboard"].exists)
                 app.buttons["Fit"].tap()
                 try inspectCenter("Desktop after Fit")
+                if rotate {
+                    try fittedTap(column, index: index)
+                    continue
+                }
                 enlargeDesktop()
                 verifySession()
                 XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
                 reference = baseline
+            }
+            if rotate && index == 2 {
+                verifySession()
+                XCUIDevice.shared.orientation = .portrait
+                portrait = true
+                verifySession()
+                app.checkControls(keyboard: false)
+                try inspectCenter("Portrait fitted")
+                try fittedTap(column, index: index)
+                XCUIDevice.shared.orientation = orientation
+                portrait = false
+                verifySession()
+                app.checkControls(keyboard: false)
+                enlargeDesktop()
+                reference = baseline
+                continue
             }
             if zoomed && index == 1 {
                 verifySession()
@@ -1077,21 +1127,36 @@ final class ScratchTests: XCTestCase {
         try interruptDraft(background: true)
     }
 
-    private func interruptDraft(background: Bool) throws {
+    func testDesktopBackgroundWithDraft() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CLEARED_DISPLAY_DRAFT"] == "1")
+        try interruptDraft(background: true, desktop: true)
+    }
+
+    private func interruptDraft(background: Bool, desktop: Bool = false) throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         launchForMeasurement(app)
-        let reconnect = app.buttons[background ? "textEditOnly" : "Reconnect"]
-        let target = background ? "TextEdit" : "Main display"
+        let restricted = background && !desktop
+        let reconnect = app.buttons[restricted ? "textEditOnly" : "Reconnect"]
+        let target = restricted ? "TextEdit" : "Main display"
         let off = app.staticTexts["viewOff"]
         let live = app.staticTexts["liveView"]
         let surface = app.otherElements["streamSurface"]
         let control = app.staticTexts["Control on"]
         let keyboard = app.buttons["Keyboard"]
         let field = app.textFields["remoteDraft"]
+        var grants = [String]()
         func check() {
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.alerts.firstMatch.exists)
+        }
+        func checkNoInput() {
+            guard desktop else { return }
+            check()
+            XCTAssertTrue(app.staticTexts["desktopControl"].exists && surface.exists && live.label == "Live · " + target)
+            XCTAssertTrue(control.value as? String == "Acknowledged 0" &&
+                          live.value as? String == "Sent 0 · " + (grants.last ?? ""))
         }
         XCTAssertTrue(reconnect.waitForExistence(timeout: 10))
         check()
@@ -1110,12 +1175,21 @@ final class ScratchTests: XCTestCase {
             print("Focus trial \(attempt) view only. Waiting for a new grant.")
             XCTAssertTrue(control.waitForExistence(timeout: 60))
             check()
+            if desktop {
+                let value = try XCTUnwrap(live.value as? String)
+                let label = String(value.dropFirst("Sent 0 · ".count))
+                XCTAssertTrue(!label.isEmpty && !grants.contains(label))
+                grants.append(label)
+                checkNoInput()
+            }
             app.openControls()
+            checkNoInput()
             keyboard.tap()
             XCTAssertTrue(field.waitForExistence(timeout: 4))
             let value = field.value as? String ?? ""
             XCTAssertTrue(value.isEmpty || value == "Plain text")
             XCTAssertTrue(app.buttons["sendDraft"].exists && !app.buttons["sendDraft"].isEnabled)
+            checkNoInput()
             if attempt == 1 {
                 field.tap()
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
@@ -1126,6 +1200,7 @@ final class ScratchTests: XCTestCase {
                 XCTAssertTrue(live.exists && control.exists)
                 if background {
                     check()
+                    checkNoInput()
                     print("Draft staged. Backgrounding the phone app.")
                     XCUIDevice.shared.press(.home)
                     XCTAssertTrue(app.wait(for: .runningBackground, timeout: 4)
@@ -1135,6 +1210,14 @@ final class ScratchTests: XCTestCase {
                     check()
                     XCTAssertFalse(live.exists || surface.exists || control.exists || field.exists || keyboard.exists)
                     XCTAssertFalse(app.staticTexts["authenticated"].exists)
+                    if desktop {
+                        XCTAssertFalse(app.staticTexts["desktopControl"].exists)
+                        XCTAssertTrue(app.buttons["Control report"].exists)
+                        print("Suspended session ended. Check blank Mac and sharing off.")
+                        Thread.sleep(forTimeInterval: 9)
+                        check()
+                        XCTAssertTrue(reconnect.isHittable)
+                    }
                     reconnect.tap()
                 } else {
                     print("Draft staged. Change focus now.")
@@ -1147,6 +1230,18 @@ final class ScratchTests: XCTestCase {
         check()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+        if desktop {
+            check()
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+            app.buttons["Control report"].tap()
+            let archived = try archivePhoneReport(app)
+            XCTAssertTrue(archived == grants)
+            let report = app.staticTexts["controlReport"].label
+            XCTAssertTrue(report.contains("lifecycle suspended trigger=none actions=0 handled=0 keyboard=0"))
+            XCTAssertTrue(report.contains("peer stopped trigger=none actions=0 handled=0 keyboard=0"))
+            app.buttons["Done"].tap()
+            XCTAssertTrue(app.buttons["Control report"].waitForExistence(timeout: 4))
+        }
     }
 
     func testScratchEditorCommands() throws {

@@ -87,6 +87,24 @@ final class RecordedViewTests: XCTestCase {
         XCTAssertFalse(contrast.keypad)
         XCTAssertNil(contrast.grid)
         XCTAssertTrue(contrast.answers.isEmpty)
+        XCTAssertNil(try CalculatorPixels.fittedKey(XCTUnwrap(bitmap.makeImage()),
+            screen: CGSize(width: 896, height: 414), column: 3))
+    }
+
+    func testFittedKeyRejectsShiftAndScaleAfterRotation() throws {
+        let grid = CalculatorPixels.Grid(origin: CGPoint(x: 239.0 / 640, y: 141.0 / 320),
+                                         dx: 54.0 / 640, dy: 54.0 / 320)
+        for screen in [CGSize(width: 896, height: 414), CGSize(width: 414, height: 896)] {
+            let scale = min(screen.width / 1920, screen.height / 1080)
+            let key = try XCTUnwrap(grid.fittedKey(column: 3, screen: screen))
+            XCTAssertEqual(key.x * screen.width, screen.width / 2 + 81 * scale, accuracy: 0.01)
+            XCTAssertEqual(key.y * screen.height, screen.height / 2 - 19 * scale, accuracy: 0.01)
+            XCTAssertNil(grid.fittedKey(column: 4, screen: screen))
+            let moved = CalculatorPixels.Grid(origin: CGPoint(x: 0.4, y: 0.44), dx: grid.dx, dy: grid.dy)
+            let enlarged = CalculatorPixels.Grid(origin: grid.origin, dx: grid.dx * 2, dy: grid.dy * 2)
+            XCTAssertNil(moved.fittedKey(column: 2, screen: screen))
+            XCTAssertNil(enlarged.fittedKey(column: 2, screen: screen))
+        }
     }
 
     func testVisualGridRequiresConsistentKeysInBothRotations() throws {
