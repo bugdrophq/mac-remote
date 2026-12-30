@@ -1335,6 +1335,8 @@ final class DesktopInput: InputSink {
         }
         if let point = action.point, trial == nil,
            document != nil || (foreground != nil && (windowDrag != nil || action.startsDrag)) {
+            // Staged moves validate after computing each destination below.
+            // Other paths still need the initial check before hit testing.
             guard let screen = NSScreen.screens.first, windowDrag != nil || available else { return false }
             let frame = foreground?.frame ?? bounds
             let unit = WindowDrag.local(point, in: frame, display: foreground == nil ? frame : originalBounds)
@@ -2185,7 +2187,6 @@ struct WindowDrag {
     func step(_ unit: CGPoint, workArea: CGRect, before deadline: ContinuousClock.Instant,
               now: () -> ContinuousClock.Instant = { .now },
               validate: () -> InputFailure?) -> Result<CGRect, InputFailure> {
-        if let reason = validate() { return .failure(reason) }
         guard let next = destination(unit, workArea: workArea) else { return .failure(.dragDestination) }
         if let reason = validate() { return .failure(reason) }
         guard now() < deadline else { return .failure(.deadline) }

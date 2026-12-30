@@ -305,6 +305,7 @@ final class HostModel: ObservableObject {
                     switch packet.action {
                     case .scroll: timing.scroll(age: age, received: received)
                     case .click: timing.click(age: age, received: received, bodyDelay: channel.clickBodyDelay)
+                    case .drop: timing.drop = control.dropBudget
                     default: break
                     }
                 }

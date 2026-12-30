@@ -101,6 +101,11 @@ struct GestureSummary {
 // Reading and switched desktop grants. Sample the queue independently of input, without
 // recording event times, coordinates, page data or keyboard cadence.
 final class PointerTiming {
+    struct DropBudget {
+        let videoLimited: Bool
+        let received, eligible, finished: Duration
+    }
+    var drop: DropBudget?
     private var due: ContinuousClock.Instant?
     private var queueDelay = Duration.zero
     private var longestCheck = Duration.zero
@@ -142,7 +147,7 @@ final class PointerTiming {
     }
 
     var summary: String? {
-        guard oldestScroll != nil || oldestClick != nil else { return nil }
+        guard oldestScroll != nil || oldestClick != nil || drop != nil else { return nil }
         func band(_ d: Duration) -> String {
             if d < .zero { return "ahead" }
             for ms in [50, 100, 250, 500, 1000] where d < .milliseconds(ms) { return "<\(ms)ms" }
@@ -151,7 +156,12 @@ final class PointerTiming {
         let click = oldestClick.map { "peakClickAge=\(band($0)) " } ?? ""
         let body = longestClickBody.map { "peakClickBody=\(band($0)) " } ?? ""
         let scroll = oldestScroll.map { "peakScrollAge=\(band($0)) " } ?? ""
-        return click + body + scroll + "peakQueueDelay=\(band(queueDelay)) " +
+        func remaining(_ duration: Duration) -> String { duration <= .zero ? "expired" : band(duration) }
+        let budget = drop.map {
+            "dropLimit=\($0.videoLimited ? "video" : "input") remainingAtReceipt=\(remaining($0.received)) " +
+            "afterEligibility=\(remaining($0.eligible)) afterDeliveryCheck=\(remaining($0.finished)) "
+        } ?? ""
+        return click + body + scroll + budget + "peakQueueDelay=\(band(queueDelay)) " +
             "peakCaptureCheck=\(band(longestCheck)) complete=\(samples) encodeStarts=\(encoded)"
     }
 }

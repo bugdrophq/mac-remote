@@ -128,6 +128,27 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertFalse(history.normal?.contains("peak") ?? true)
     }
 
+    func testDropTimingIsBandedAndCannotDescribeAnotherRefusal() {
+        let timing = PointerTiming()
+        timing.drop = .init(videoLimited: true, received: .milliseconds(85),
+                            eligible: .milliseconds(28), finished: .zero)
+        XCTAssertTrue(timing.summary?.hasPrefix("dropLimit=video remainingAtReceipt=<100ms " +
+                      "afterEligibility=<50ms afterDeliveryCheck=expired ") == true)
+        let stream = UUID(), sink = RecordingInput()
+        let session = ControlSession(stream: stream, sink: sink)
+        func send(_ action: RemoteAction, _ sequence: UInt64) -> Bool {
+            let packet = ControlPacket(stream: stream, grant: session.id, sequence: sequence,
+                                       sent: .now, action: action)
+            return session.receive(packet, now: packet.sent)
+        }
+        XCTAssertTrue(send(.begin(.zero), 1))
+        XCTAssertTrue(send(.drop(.zero), 2))
+        timing.drop = session.dropBudget
+        XCTAssertTrue(timing.summary?.hasPrefix("dropLimit=input ") == true)
+        XCTAssertFalse(send(.drop(.zero), 3))
+        XCTAssertNil(session.dropBudget)
+    }
+
     func testPrivateValuesAndKeyboardCadenceNeverEnterReport() {
         let history = ControlHistory()
         history.begin(.textEdit, switching: false)
