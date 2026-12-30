@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import VideoToolbox
 @testable import RemotePair
@@ -176,6 +177,18 @@ final class VideoTests: XCTestCase {
             DesktopInput.VisibleDockCandidate(in: rows, owner: 9, frame: frame) == origin
         }
         let document = row(17, shown: true)
+        let focus = DesktopInput.Foreground(name: "Test", owner: 9, window: 17, frame: frame,
+                                            element: AXUIElementCreateApplication(getpid()))
+        let url = URL(fileURLWithPath: "/Test.app")
+        let blocked = try XCTUnwrap(focus.dockOrigin(app: .current, url: url, rows: [document] + siblings) { false })
+        XCTAssertEqual(blocked.returnURL, url)
+        XCTAssertTrue(blocked.accessories.isEmpty)
+        let verified = try XCTUnwrap(focus.dockOrigin(app: .current, url: url, rows: [document] + siblings) { true })
+        XCTAssertEqual(verified.accessories, origin.hidden)
+        let missing = verified.dockOrigin(app: .current, url: url, rows: []) { true }
+        XCTAssertEqual(missing?.returnURL, url)
+        XCTAssertEqual(missing?.accessories, [])
+        XCTAssertNil(focus.dockOrigin(app: .current, url: url, rows: [document]) { true })
         XCTAssertTrue(returned([document] + siblings.reversed()))
         XCTAssertFalse(returned([document, row(18), row(19), row(20, width: 131)]))
         XCTAssertFalse(returned([document, row(18), row(19), row(20, shown: true)]))

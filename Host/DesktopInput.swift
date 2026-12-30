@@ -407,20 +407,31 @@ final class DesktopInput: InputSink {
             #else
             guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == owner,
                   app.isActive, !app.isTerminated, !app.isHidden,
-                  let url = app.bundleURL?.standardizedFileURL,
-                  let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
-                                                         kCGNullWindowID) as? [[String: Any]],
-                  let candidate = VisibleDockCandidate(in: rows, owner: owner, frame: frame),
-                  candidate.window == window, visibleDocument(),
-                  Self.current(on: CGDisplayBounds(CGMainDisplayID())) == self else { return nil }
+                  let url = app.bundleURL?.standardizedFileURL else { return nil }
+            let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                   kCGNullWindowID) as? [[String: Any]]
+            return dockOrigin(app: app, url: url, rows: rows ?? []) {
+                visibleDocument() && Self.current(on: CGDisplayBounds(CGMainDisplayID())) == self
+            }
+            #endif
+        }
+
+        func dockOrigin(app: NSRunningApplication, url: URL, rows: [[String: Any]],
+                        verified: () -> Bool) -> Self? {
+            // A sole unambiguous window already has a standard Dock path.
+            // Otherwise retain the URL for refusal even if verification fails.
+            if dockWindow(in: rows, owner: owner, frame: frame) == window { return nil }
             var pin = self
-            pin.accessories = candidate.hidden
+            pin.accessories = []
             pin.returnApplication = app
             pin.returnURL = url
             pin.visibleSelection = false
             pin.continuingWindow = false
+            if let candidate = VisibleDockCandidate(in: rows, owner: owner, frame: frame),
+               candidate.window == window, verified() {
+                pin.accessories = candidate.hidden
+            }
             return pin
-            #endif
         }
 
         func canReturn(to app: NSRunningApplication) -> Bool {

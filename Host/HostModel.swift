@@ -321,8 +321,14 @@ final class HostModel: ObservableObject {
                 if control.ignoredOutside {
                     let previous = self.returnWindow
                     self.returnWindow = nil
+                    if self.desktopControl {
+                        guard let from = self.approvedFocus, self.source?.foreground == from else {
+                            self.stopSharing(.switchFailed)
+                            return
+                        }
+                    }
                     if self.desktopControl, case .click(let point) = packet.action,
-                       let from = self.approvedFocus, self.source?.foreground == from,
+                       let from = self.approvedFocus,
                        let selection = self.navigation.appAction(point, from, previous?.origin) {
                         if selection.kind == .refusedReturn {
                             self.stopSharing(.switchFailed)

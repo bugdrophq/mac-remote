@@ -1387,7 +1387,7 @@ final class SessionTests: XCTestCase {
     func testDesktopDockReturnBelongsOnlyToTheNextUninterruptedGrant() async throws {
         enum Route: CaseIterable {
             case success, noObserver, changedOnDeparture, changedBefore, changedDuring, changedBeforeFrame
-            case invalidInventory, failed, disable, disconnect, miss
+            case invalidInventory, failed, disable, disconnect, miss, lostForeground
         }
         for route in Route.allCases {
             let first = SyntheticSource(.display), second = SyntheticSource(.display), back = SyntheticSource(.display)
@@ -1466,6 +1466,7 @@ final class SessionTests: XCTestCase {
                 XCTAssertTrue(client.send(.click(.zero)))
                 try await until { client.outsideTap == 1 && first.focusChanged == nil }
             }
+            if route == .lostForeground { second.focus = nil }
             XCTAssertTrue(client.send(dock))
             if route == .miss || route == .disable {
                 try await until { client.outsideTap == (route == .miss ? 2 : 1) }
@@ -1473,7 +1474,7 @@ final class SessionTests: XCTestCase {
                 continue
             }
             XCTAssertTrue(client.send(.text("stale")))
-            if [.invalidInventory, .changedOnDeparture, .noObserver].contains(route) {
+            if [.invalidInventory, .changedOnDeparture, .noObserver, .lostForeground].contains(route) {
                 try await until { host.sharing == nil && !client.hasPicture || !second.sink.actions.isEmpty }
                 XCTAssertNil(host.sharing)
                 XCTAssertNil(first.focusChanged)
