@@ -18,8 +18,15 @@ final class ClientModel: ObservableObject {
         case unavailable, available(UUID), pending(UUID), closed
     }
     @Published private(set) var controlAsk = ControlAsk.unavailable
-    @Published private(set) var oneUseOffer: OneUseOffer?
-    @Published private(set) var oneUseViewing = false
+    private enum Approval: Equatable {
+        case offered(OneUseOffer), starting(UUID), viewing, requestingControl(UUID), controlling, switching
+    }
+    @Published private var approval: Approval?
+    var oneUseOffer: OneUseOffer? {
+        if case .offered(let offer) = approval { return offer }
+        return nil
+    }
+    var oneUseViewing: Bool { approval != nil && video != nil }
     @Published private(set) var inputMode = InputMode.tap
     @Published private(set) var grant: UUID?
     @Published private(set) var alternate: String?
@@ -182,17 +189,22 @@ final class ClientModel: ObservableObject {
                 guard self.active else { self.restore(); return }
                 switch offer {
                 case .view?:
-                    guard self.video == nil, !self.switching, !self.oneUseViewing else { channel.close(); return }
+                    guard self.video == nil, !self.switching, self.approval == nil else { channel.close(); return }
                 case .control(_, let stream)?:
-                    guard self.oneUseViewing, self.hasPicture, self.target == .display,
+                    guard self.approval == .viewing, self.hasPicture, self.target == .display,
                           self.streamID == stream, self.grant == nil else { channel.close(); return }
                 case nil:
-                    if self.video == nil { self.oneUseViewing = false }
+                    guard self.approval != nil, self.grant == nil else { channel.close(); return }
                 }
-                self.oneUseOffer = offer
+                self.approval = offer.map(Approval.offered) ?? (self.video == nil ? nil : .viewing)
             case (.connected, .viewing(let target, let id, let requestID)) where self.video == nil:
                 guard self.active, only == nil || target == only else { channel.close(); return }
-                self.oneUseOffer = nil
+                if let approval = self.approval {
+                    guard target == .display, requestID == nil,
+                          approval == .starting(id) || (self.switching && approval == .switching)
+                    else { channel.close(); return }
+                    self.approval = self.switching ? .requestingControl(id) : .viewing
+                }
                 self.switching = false
                 self.target = target
                 #if DEBUG
@@ -208,6 +220,17 @@ final class ClientModel: ObservableObject {
             case (.connected, .control(let id, let grant, let alternate, let notice, let mode, let requestID, let desktop, let editKeys))
                 where id == self.streamID:
                 guard self.active else { self.restore(); return }
+                if let approval = self.approval {
+                    guard requestID == nil else { channel.close(); return }
+                    if grant != nil {
+                        guard approval == .requestingControl(id), desktop == true, self.hasPicture
+                        else { channel.close(); return }
+                        self.approval = .controlling
+                    } else {
+                        guard approval == .controlling else { channel.close(); return }
+                        self.approval = notice?.reason == .switching ? .switching : .viewing
+                    }
+                }
                 if desktop == true && (grant == nil || self.target != .display || only != nil || alternate != nil) {
                     channel.close()
                     return
@@ -251,6 +274,7 @@ final class ClientModel: ObservableObject {
                     self.outsideTap = nil
                 }
             case (.connected, .switching):
+                guard self.approval == nil || self.approval == .switching else { channel.close(); return }
                 self.clearVideo(.switching)
                 self.switching = true
             case (.connected, .stopped):
@@ -379,13 +403,13 @@ final class ClientModel: ObservableObject {
     func redeem(_ offer: OneUseOffer) {
         guard active, state == .connected, !switching, grant == nil, offer == oneUseOffer, let peer else { return }
         switch offer {
-        case .view:
-            guard video == nil, !oneUseViewing else { return }
-            oneUseViewing = true
+        case .view(let id):
+            guard video == nil else { return }
+            approval = .starting(id)
         case .control(_, let stream):
             guard oneUseViewing, target == .display, hasPicture, streamID == stream else { return }
+            approval = .requestingControl(stream)
         }
-        oneUseOffer = nil
         peer.send(.redeem(offer))
     }
 
@@ -427,8 +451,7 @@ final class ClientModel: ObservableObject {
     }
 
     private func clearVideo(_ reason: ControlReason) {
-        oneUseOffer = nil
-        if reason != .switching { oneUseViewing = false }
+        if reason != .switching { approval = nil }
         finishGrant(ControlNotice(label: label, reason: reason))
         #if DEBUG
         if video != nil || state == .connected {

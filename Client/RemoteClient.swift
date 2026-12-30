@@ -36,7 +36,7 @@ struct RemoteClient: App {
 
     private var connection: some View {
         VStack(spacing: 22) {
-            if client.state != .scanning && client.video == nil {
+            if client.state != .scanning && client.video == nil && client.oneUseOffer == nil {
                 Image(systemName: "desktopcomputer").font(.system(size: 64)).foregroundStyle(.tint)
                 Text("Mac Remote").font(.largeTitle.bold())
             }

@@ -494,11 +494,12 @@ final class HostModel: ObservableObject {
         startCapture(capture)
     }
 
-    private func startCapture(_ capture: VideoSource, on expectedDisplay: CGDirectDisplayID? = nil) {
+    private func startCapture(_ capture: VideoSource, on expectedDisplay: CGDirectDisplayID? = nil,
+                              stream: UUID = UUID()) {
         guard state == .connected, trust != nil, let channel = peer, source == nil else { return }
         guard restriction == nil || capture.target == restriction else { return }
         captureError = nil
-        streamID = UUID()
+        streamID = stream
         source = capture
         sharing = capture.target
         controlExplanation = nil
@@ -510,9 +511,16 @@ final class HostModel: ObservableObject {
         capture.start(frame: { [weak self, weak channel, weak capture] data, sent in
             guard let self, let channel, let capture, self.source === capture, self.peer === channel,
                   self.state == .connected else { return }
-            if let arm = self.oneUse, arm.monitor != nil {
-                guard self.checkApproval(arm), capture.foreground == arm.target.focus else {
-                    self.stopSharing(.captureFailed)
+            if let arm = self.oneUse {
+                if arm.monitor != nil {
+                    guard self.checkApproval(arm), capture.foreground == arm.target.focus else {
+                        self.stopSharing(.captureFailed)
+                        return
+                    }
+                } else if arm.activeControl?.interrupted != false {
+                    // During a switch the old sink still observes local input
+                    // until the replacement has received its first picture.
+                    self.stopSharing(.timer, failure: .takeover)
                     return
                 }
             }
@@ -623,11 +631,15 @@ final class HostModel: ObservableObject {
         (sink as? DesktopInput)?.entireDesktop = desktop
         let editKeys = desktop && peerEditKeys && sink.inputMode == .full
         let session = ControlSession(stream: streamID, sink: sink, selectedFrame: frame, desktopEditing: editKeys)
-        if let arm = oneUse, arm.monitor != nil {
+        if let arm = oneUse {
             // Install the new sink before releasing the pre-grant monitors.
-            guard desktop, request.foreground == arm.target.focus, sink.available,
-                  checkApproval(arm), arm.allowsControl else { return }
-            arm.beginControl()
+            guard desktop, sink.available, !sink.interrupted else { return }
+            if arm.monitor != nil {
+                guard request.foreground == arm.target.focus, checkApproval(arm), arm.allowsControl else { return }
+            } else {
+                guard arm.activeControl?.interrupted == false, transferToken != nil else { return }
+            }
+            arm.beginControl(session)
         }
         #if DEBUG
         mouseUpOnStop = false
@@ -1003,6 +1015,7 @@ extension HostModel {
         let expires = Date().addingTimeInterval(300)
         fileprivate(set) var allowsControl: Bool
         fileprivate var monitor: InputSink?
+        fileprivate weak var activeControl: ControlSession?
         fileprivate var offer: OneUseOffer?
         fileprivate var timer: Timer?
         fileprivate var guards = Set<AnyCancellable>()
@@ -1016,7 +1029,8 @@ extension HostModel {
             self.deadline = now.advanced(by: .seconds(300))
         }
 
-        fileprivate func beginControl() {
+        fileprivate func beginControl(_ control: ControlSession) {
+            activeControl = control
             timer?.invalidate()
             guards.removeAll()
             monitor = nil
@@ -1093,16 +1107,16 @@ extension HostModel {
               arm.offer == token else { return }
         arm.offer = nil
         switch token {
-        case .view:
+        case .view(let id):
             guard sharing == nil else { stopSharing(); return }
             let capture = navigation.desktopCapture(arm.target.focus, arm.target.display)
             guard capture.target == .display, checkApproval(arm) else { stopSharing(); return }
-            startCapture(capture, on: arm.target.display)
+            startCapture(capture, on: arm.target.display, stream: id)
         case .control(_, let stream):
             guard stream == streamID, arm.allowsControl, let request = offer,
                   request.offersDesktop, request.foreground == arm.target.focus else { stopSharing(); return }
             grant(request, desktop: true)
-            if !desktopControl { stopSharing() }
+            if !desktopControl && arm.allowsControl { stopSharing() }
         }
     }
 }

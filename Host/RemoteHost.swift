@@ -67,7 +67,7 @@ private struct HostMenu: Scene {
         MenuBarExtra(host.sharing == nil ? "Mac Remote" : "Sharing", systemImage: host.sharing == nil ? "display" : "record.circle.fill") {
             if let sharing = host.sharing {
                 Text("Sharing " + sharing.rawValue)
-                if host.controlEnabled {
+                if host.controlEnabled && host.oneUse == nil {
                     Button("Disable Control", action: host.disableControl)
                 } else if let request = host.controlRequest, AXIsProcessTrusted() {
                     GrantButton(host: host, request: request)
@@ -240,7 +240,7 @@ struct PairingView: View {
                                 Button("Control Entire Desktop") { host.enableControl(for: request, desktop: true) }
                                     .accessibilityIdentifier("grantDesktop")
                             }
-                        } else if target == .display && host.displayed {
+                        } else if host.oneUse == nil && target == .display && host.displayed {
                             Text("To request control, stop sharing and share again with the intended window in front.")
                         }
                     }

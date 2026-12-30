@@ -332,6 +332,12 @@ final class ViewingTests: XCTestCase {
         if swipe && (!roundTrip || integrated || !display) { return XCTFail("Use the two-window route") }
         let diagnostics = env["CHECK_DIAGNOSTICS"]
         if diagnostics != nil && display { return XCTFail("Use only the isolated Calculator window") }
+        let oneUse = env["CHECK_ONE_USE"]
+        if let oneUse {
+            guard ordinary && display && dock == nil && !miss && !regrant && !refusal && !desktopAim && !viewport,
+                  env["CHECK_INTERRUPTED_REPORT"] == nil, ["cancel", "view", "control"].contains(oneUse)
+            else { return XCTFail("Use a standalone one-use Calculator case") }
+        }
         let target = display ? "Main display" : "Calculator"
         let a = try XCTUnwrap(Int(env["FACTOR"] ?? ""))
         let b = try XCTUnwrap(Int(env["MULTIPLIER"] ?? ""))
@@ -355,6 +361,21 @@ final class ViewingTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 10))
         let live = app.staticTexts["liveView"]
         let surface = app.otherElements["streamSurface"]
+        if let oneUse {
+            let start = app.buttons["Start Viewing"]
+            XCTAssertTrue(start.waitForExistence(timeout: 5) && start.isHittable)
+            XCTAssertFalse(surface.exists || live.exists || app.alerts.firstMatch.exists)
+            if oneUse == "cancel" {
+                print("Unused approval visible. Cancel One Use on the Mac.")
+                XCTAssertTrue(start.waitForNonExistence(timeout: 60))
+                XCTAssertTrue(app.staticTexts["viewOff"].exists)
+                XCTAssertFalse(surface.exists || live.exists || app.alerts.firstMatch.exists)
+                app.buttons["Disconnect"].tap()
+                XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+                return
+            }
+            start.tap()
+        }
         XCTAssertTrue(live.waitForExistence(timeout: 90))
         XCTAssertEqual(live.label, "Live · " + target)
         let enabled = app.staticTexts["Control on"]
@@ -640,6 +661,24 @@ final class ViewingTests: XCTestCase {
                 print("View-only tap attempted. Verify zero on Mac before grant.")
             }
             print("View-only keypad verified. Waiting for the session grant.")
+            if let oneUse {
+                app.openControls()
+                let start = app.buttons["Start Desktop Control"]
+                XCTAssertFalse(enabled.exists || app.buttons["Request Control"].exists)
+                Thread.sleep(forTimeInterval: 12)
+                XCTAssertTrue(live.exists && app.state == .runningForeground && !app.alerts.firstMatch.exists)
+                XCTAssertFalse(enabled.exists)
+                if oneUse == "view" {
+                    XCTAssertFalse(start.exists)
+                    XCTAssertTrue(app.staticTexts["One-use session · Viewing only"].exists)
+                    app.buttons["Disconnect"].tap()
+                    XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+                    XCTAssertFalse(surface.exists || live.exists || enabled.exists)
+                    return
+                }
+                XCTAssertTrue(start.isHittable)
+                start.tap()
+            }
             XCTAssertTrue(enabled.waitForExistence(timeout: 120))
             if (ordinary && !miss) || desktopMiss || dock == "roundtrip" || handoff {
                 XCTAssertTrue(app.staticTexts["desktopControl"].exists)
@@ -1388,6 +1427,7 @@ final class ViewingTests: XCTestCase {
             reconnect.tap()
             XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 10))
             XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
+            if oneUse != nil { XCTAssertFalse(app.buttons["Start Viewing"].waitForExistence(timeout: 2)) }
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.alerts.firstMatch.exists)
             if env["CHECK_INTERRUPTED_REPORT"] == "1" {

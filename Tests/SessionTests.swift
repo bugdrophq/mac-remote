@@ -158,6 +158,7 @@ final class SessionTests: XCTestCase {
         var stopped = false
         let sink = RecordingInput()
         var canRequestControl = true
+        var makingInput: (() -> Void)?
         var missingInput = false
         var selectedFrame: CGRect?
         var captureMiss: (CapturePhase, WindowMiss)?
@@ -177,7 +178,8 @@ final class SessionTests: XCTestCase {
                                     element: AXUIElementCreateApplication(getpid()))
         }
         func makeInput(for focus: DesktopInput.Foreground?) -> InputSink? {
-            missingInput || focus != foreground ? nil : sink
+            makingInput?()
+            return missingInput || focus != foreground ? nil : sink
         }
         func start(frame: @escaping (Data, @escaping () -> Void) -> Void, failed: @escaping () -> Void) {
             deliver = frame
@@ -198,7 +200,8 @@ final class SessionTests: XCTestCase {
     @MainActor
     func testOneUseApproval() async throws {
         enum Route: CaseIterable {
-            case cancel, expired, changed, scoped, beforeFrame, viewing, expiredControl, takeover, revoke, suspend, control
+            case cancel, expired, changed, scoped, beforeFrame, viewing, expiredControl, expiryDuringGrant
+            case takeover, revoke, suspend, control, afterGrant, switched, interruptedSwitch
         }
         let frame = try await VideoTests.frame()
         for route in Route.allCases {
@@ -207,9 +210,20 @@ final class SessionTests: XCTestCase {
             var current = screen.focus
             screen.entireDisplayID = CGMainDisplayID()
             screen.selectedFrame = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+            let next = SyntheticSource(.display)
+            next.selectedFrame = screen.selectedFrame
+            next.entireDisplayID = screen.entireDisplayID
+            next.focus = SyntheticSource.makeFocus(2)
             var changed: (() -> Void)?
             let nav = HostModel.Navigation(current: { current }, valid: { _ in true },
-                desktopCapture: { _, _ in screen }, watchSelection: { _, callback in
+                desktopCapture: { focus, _ in focus == screen.focus ? screen : next },
+                appAction: { _, _, _, _ in
+                    DesktopInput.AppAction(destination: next.focus!) { valid in
+                        guard valid() else { return false }
+                        current = next.focus
+                        return true
+                    }
+                }, watchSelection: { _, callback in
                     changed = callback
                     return AnyCancellable {}
                 }, approvalMonitor: { _ in monitor }, now: { now })
@@ -274,8 +288,9 @@ final class SessionTests: XCTestCase {
             XCTAssertNotEqual(view, allow)
             phone.redeem(view)
             XCTAssertEqual(phone.oneUseOffer, allow)
-            if route == .expiredControl {
-                now = now.advanced(by: .seconds(300))
+            if route == .expiredControl || route == .expiryDuringGrant {
+                if route == .expiredControl { now = now.advanced(by: .seconds(300)) }
+                else { screen.makingInput = { now = now.advanced(by: .seconds(300)) } }
                 phone.redeem(allow)
                 try await until { host.oneUse?.allowsControl == false }
                 XCTAssertNil(host.controlRequest)
@@ -287,13 +302,39 @@ final class SessionTests: XCTestCase {
             if route == .suspend { phone.suspend(background: true) }
             if route == .revoke { host.revoke() }
             phone.redeem(allow)
-            if route != .control {
+            if [.takeover, .suspend, .revoke].contains(route) {
                 try await until { host.oneUse == nil && host.sharing == nil && phone.video == nil }
                 XCTAssertFalse(host.controlEnabled)
                 XCTAssertTrue(screen.sink.actions.isEmpty)
                 continue
             }
             try await until { host.desktopControl && phone.desktopControl }
+            if route == .switched || route == .interruptedSwitch {
+                let first = try XCTUnwrap(phone.grant)
+                XCTAssertTrue(phone.send(.click(CGPoint(x: 0.4, y: 0.95))))
+                try await until { next.deliver != nil && !phone.hasPicture }
+                XCTAssertFalse(phone.send(.delete))
+                if route == .interruptedSwitch { screen.sink.interrupted = true }
+                next.deliver?(frame) {}
+                if route == .interruptedSwitch {
+                    XCTAssertTrue(next.stopped)
+                    XCTAssertNil(host.sharing)
+                } else {
+                    try await until { phone.desktopControl && phone.hasPicture }
+                    XCTAssertNotEqual(first, phone.grant)
+                    XCTAssertTrue(phone.send(.click(CGPoint(x: 0.5, y: 0.5))))
+                    try await until { phone.applied == 1 }
+                    XCTAssertEqual(next.sink.actions.count, 1)
+                }
+                continue
+            }
+            if route == .afterGrant {
+                screen.sink.interrupted = true
+                screen.deliver?(frame) {}
+                XCTAssertTrue(screen.stopped, "No frame can pass after local takeover, even before the timer")
+                XCTAssertNil(host.sharing)
+                continue
+            }
             phone.redeem(allow)
             XCTAssertTrue(phone.send(.click(CGPoint(x: 0.5, y: 0.5))))
             try await until { phone.applied == 1 }
@@ -310,6 +351,142 @@ final class SessionTests: XCTestCase {
             XCTAssertNil(host.sharing)
             XCTAssertFalse(host.controlEnabled)
         }
+    }
+
+    @MainActor
+    func testOneUsePhoneRejectsUnrequestedDisplayAndControl() async throws {
+        enum Route: CaseIterable { case beforeTap, otherStream, noControlTap }
+        for route in Route.allCases {
+            let (_, _, _, memory, _) = fixture()
+            let saved = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+            memory.record = saved
+            let params = Channel.parameters(key: saved.key)
+            params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+            let listener = try NWListener(using: params)
+            final class Connection { var peer: Channel? }
+            let server = Connection()
+            let ready = expectation(description: "Loopback ready")
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+            let id = UUID()
+            listener.newConnectionHandler = { connection in
+                let channel = Channel(connection)
+                server.peer = channel
+                channel.onMessage = { [weak channel] message in
+                    switch message {
+                    case .reconnectScoped: channel?.send(.authenticated)
+                    case .ping: channel?.send(.pong)
+                    default: break
+                    }
+                }
+                channel.start()
+            }
+            listener.start(queue: .main)
+            defer { server.peer?.close(); listener.cancel() }
+            await fulfillment(of: [ready], timeout: 3)
+            let port = try XCTUnwrap(listener.port)
+            memory.network.connect = { _, key in
+                NWConnection(host: "127.0.0.1", port: port, using: Channel.parameters(key: key))
+            }
+            let phone = ClientModel(store: memory.store, network: memory.network)
+            defer { phone.restore() }
+            phone.reconnect()
+            XCTAssertEqual(phone.state, .connecting)
+            try await until { phone.state == .connected }
+            let peer = try XCTUnwrap(server.peer)
+            peer.send(.oneUse(.view(id)))
+            try await until { phone.oneUseOffer == .view(id) }
+            if route != .beforeTap { phone.redeem(.view(id)) }
+            peer.send(.viewing(.display, route == .otherStream ? UUID() : id))
+            if route == .noControlTap {
+                let frame = try await VideoTests.frame()
+                peer.sendVideo(frame)
+                try await until { phone.hasPicture }
+                peer.send(.oneUse(.control(UUID(), stream: id)))
+                peer.send(.control(id, UUID(), mode: .full, desktop: true))
+            }
+            try await until { phone.state != .connected || phone.grant != nil || (route != .noControlTap && phone.video != nil) }
+            XCTAssertNil(phone.video)
+            XCTAssertNil(phone.grant)
+            XCTAssertFalse(phone.desktopControl)
+        }
+    }
+
+    @MainActor
+    func testOneUseHostConsumesEachDecisionOnce() async throws {
+        let screen = SyntheticSource(.display)
+        screen.entireDisplayID = CGMainDisplayID()
+        screen.selectedFrame = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        var captures = 0
+        let nav = HostModel.Navigation(current: { screen.focus }, valid: { _ in true },
+            desktopCapture: { _, _ in captures += 1; return screen },
+            watchSelection: { _, _ in AnyCancellable {} }, approvalMonitor: { _ in RecordingInput() })
+        let (host, _, mac, phone, _) = fixture(navigation: nav)
+        defer { host.shutdown() }
+        let saved = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        mac.record = saved
+        host.restore()
+        try await until { host.state == .paired }
+        var prior: OneUseOffer?
+        for compatible in [true, true, false] {
+            let target = try XCTUnwrap(host.approvalTarget())
+            XCTAssertTrue(host.approveOnce(target, control: true))
+            let peer = Channel(phone.network.connect(saved.address, saved.key))
+            defer { peer.close() }
+            var view: OneUseOffer?, control: OneUseOffer?, stream: UUID?, grants = 0, replies = 0
+            peer.onReady = { [weak peer] in peer?.send(.reconnectScoped(only: nil, oneUse: compatible ? true : nil)) }
+            peer.onMessage = { [weak peer] message in
+                switch message {
+                case .authenticated: peer?.send(.ping)
+                case .pong: replies += 1
+                case .oneUse(.view(let id)): view = .view(id)
+                case .oneUse(.control(let id, let s)): control = .control(id, stream: s)
+                case .viewing(_, let id, _): stream = id
+                case .control(_, _?, _, _, _, _, _, _): grants += 1
+                default: break
+                }
+            }
+            peer.onVideo = { [weak peer] _ in
+                guard let stream else { return XCTFail() }
+                peer?.send(.acceptedFrame(stream))
+                peer?.send(.displayed(stream, inputVersion: InputVersion.desktop.rawValue))
+            }
+            peer.start()
+            try await until { replies == 1 && (!compatible || view != nil) }
+            if let prior { peer.send(.redeem(prior)) }
+            peer.send(.redeem(.view(UUID())))
+            peer.send(.ping)
+            try await until { replies == 2 }
+            XCTAssertNil(host.sharing)
+            if !compatible {
+                XCTAssertNil(view)
+                XCTAssertNil(host.oneUse)
+                break
+            }
+            let exact = try XCTUnwrap(view)
+            prior = exact
+            peer.send(.redeem(exact))
+            peer.send(.redeem(exact))
+            try await until { stream != nil }
+            XCTAssertFalse(host.controlEnabled)
+            let frame = try await VideoTests.frame()
+            screen.deliver?(frame) {}
+            try await until { control != nil }
+            let allow = try XCTUnwrap(control)
+            peer.send(.redeem(allow))
+            peer.send(.redeem(allow))
+            peer.send(.ping)
+            try await until { replies == 3 }
+            XCTAssertEqual(grants, 1)
+            host.stopSharing()
+            peer.send(.redeem(allow))
+            peer.send(.ping)
+            try await until { replies == 4 }
+            XCTAssertEqual(grants, 1)
+            XCTAssertNil(host.sharing)
+            peer.close()
+            try await until { host.state == .paired }
+        }
+        XCTAssertEqual(captures, 2)
     }
 
     @MainActor
