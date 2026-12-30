@@ -75,7 +75,8 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 - [x] **Direct touch.** Verify fresh Calculator results, small controls and edge targets. The ordinary desktop checks covered 801 and 623 across grants, the exposed Finder disclosure near the list edge and the Calculator Dock icon. Checked effects and action counts separately.
 - [x] **Trackpad.** Move the aiming ring without clicking, tap to click and return to Direct touch. Record phone feedback separately from Mac cursor movement.
 - [ ] **Clicks.** Double-click a word, then right-click a harmless selection. Verify the expected selection and context menu. Dismiss the menu and perform another action on the same grant.
-- [ ] **Drag.** Move a disposable selection, release and move again without carrying the selection. Cancel a second drag and verify no drop or stuck button.
+- [x] **Reselect and cancel.** Verify two distinct selection ranges on both devices. Stop during a third sweep. Confirm no third drop, the previous selection intact after lift and the mouse button up. Passed on the ordinary desktop with 14c9d07.
+- [ ] **Move selected text.** Drag selected disposable text to a different position, release, then move again without carrying the selection. Verify each effect on both screens.
 - [x] **Miss.** Tap verified inert background. Confirm unchanged focus and no delivery. The next valid click must work exactly once without a new grant.
 
 #### B4 · Viewport and gestures
