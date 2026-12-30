@@ -4,6 +4,17 @@ import Vision
 // Work from a new upright screenshot. The previous link is only a search
 // region. Return the newly recognized label position or no target at all.
 enum ReadingPixels {
+    static func stableArrival(_ observations: [[String: [CGPoint]]]) -> Bool {
+        guard observations.count == 2 else { return false }
+        let headings = observations.compactMap { labels -> CGPoint? in
+            guard let heading = labels["Juniper Harbor"], heading.count == 1,
+                  labels["Boarding pier"] == nil, labels["Cross the bay"] == nil,
+                  labels["The morning ferry"] == nil else { return nil }
+            return heading[0]
+        }
+        return headings.count == 2 && hypot(headings[0].x - headings[1].x, headings[0].y - headings[1].y) < 3
+    }
+
     // Vision can read an upside-down heading. On the cleared desktop the
     // departure heading must be in the upper part of the screen.
     static func departure(_ point: CGPoint, on screen: CGRect) -> Bool {

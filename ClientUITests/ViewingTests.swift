@@ -489,6 +489,25 @@ final class ViewingTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["desktopControl"].exists)
             verifySession()
         }
+        func verifyArrival() throws {
+            guard twoSpaces else {
+                try verifyText("Juniper Harbor", app: app, surface: surface, check: verifySession)
+                return
+            }
+            let rotation = try XCTUnwrap(dockRotation), context = CIContext()
+            var prior = [String: [CGPoint]]()
+            for _ in 0..<6 {
+                verifySession()
+                XCTAssertFalse(app.textFields["remoteDraft"].exists || app.keyboards.firstMatch.exists)
+                let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+                verifySession()
+                let page = try readArticle(CIImage(cgImage: image).oriented(rotation), context: context,
+                                           screen: app.frame, frame: surface.frame, shortStrokes: true).0
+                if ReadingPixels.stableArrival([prior, page]) { return }
+                prior = page
+            }
+            XCTFail("No stable arrival heading on the fresh article frames")
+        }
         if switchToCalculator {
             if twoSpaces {
                 XCTAssertEqual(try confirmWindow(app, rect: editorRect(initialSurface), desktop: true), dockRotation)
@@ -536,7 +555,7 @@ final class ViewingTests: XCTestCase {
                 print(spaceDeparture ? "Arrival verified. Check before changing Spaces." :
                       "Arrival verified. Confirm article and exposed blank editor.")
                 Thread.sleep(forTimeInterval: 12)
-                try verifyText("Juniper Harbor", app: app, surface: surface, check: verifySession)
+                try verifyArrival()
                 if readingReturn {
                     try selectApp(.blankEditor)
                     print("Editor selected. Check blank scratch, geometry and caret.")
@@ -962,7 +981,7 @@ final class ViewingTests: XCTestCase {
             try selectApp(.safari)
             print("Article selected. Check arrival unchanged.")
             Thread.sleep(forTimeInterval: 10)
-            try verifyText("Juniper Harbor", app: app, surface: surface, check: verifySession)
+            try verifyArrival()
             let point = try verifyText("Return to Cedar Island", app: app, surface: surface,
                                        enlarge: true, check: verifySession)
             let fit = editorRect(initialSurface).width / 610
@@ -1994,6 +2013,40 @@ private extension XCTestCase {
         }
     }
 
+    // Keep the same article crop and scale before and after a switch.
+    func readArticle(_ upright: CIImage, context: CIContext, screen: CGRect, frame: CGRect,
+                     shortStrokes: Bool) throws -> ([String: [CGPoint]], Bool, CGImage) {
+        let request = VNRecognizeTextRequest()
+        request.usesLanguageCorrection = false
+        request.minimumTextHeight = 0.006
+        // The landscape article occupies the middle of the live
+        // surface. Enlarge its small link text before recognition.
+        let margin = shortStrokes ? 0.235 : 0.30
+        let crop = frame.intersection(screen.insetBy(dx: screen.width * margin, dy: 0))
+        let sx = upright.extent.width / screen.width, sy = upright.extent.height / screen.height
+        let rect = CGRect(x: crop.minX * sx, y: (screen.height - crop.maxY) * sy,
+                          width: crop.width * sx, height: crop.height * sy)
+        // The desktop recording and the live screenshot can have
+        // different backing scales. Read at four pixels per point.
+        let scale: CGFloat = shortStrokes ? 4 / sx : 2
+        let patch = upright.cropped(to: rect).transformed(by: .init(scaleX: scale, y: scale))
+        let pixels = try XCTUnwrap(context.createCGImage(patch, from: patch.extent))
+        try VNImageRequestHandler(cgImage: pixels, orientation: .up).perform([request])
+        let results = request.results ?? []
+        var matches = [String: [CGPoint]]()
+        for match in results {
+            guard let label = match.topCandidates(1).first?.string,
+                  ["The morning ferry", "Boarding pier", "Cross the bay", "Juniper Harbor"].contains(label)
+            else { continue }
+            let point = CGPoint(x: crop.minX + match.boundingBox.midX * crop.width,
+                                y: crop.minY + (1 - match.boundingBox.midY) * crop.height)
+            XCTAssertTrue(frame.contains(point))
+            matches[label, default: []].append(point)
+        }
+
+        return (matches, results.contains { $0.topCandidates(1).first?.string == "Cross the bay." }, pixels)
+    }
+
     @discardableResult
     func verifyText(_ expected: String, app: XCUIApplication, surface: XCUIElement,
                     enlarge: Bool = false, onMatch: ((CGImagePropertyOrientation) -> Void)? = nil,
@@ -2067,7 +2120,7 @@ private extension XCTestCase {
             evidence.lifetime = .keepAlways
             add(evidence)
         }
-        XCTFail("Could not verify two matching scratch lines in the returned video")
+        XCTFail("Could not verify matching text on two fresh frames")
         throw CocoaError(.fileReadUnknown)
     }
 }
@@ -2521,37 +2574,13 @@ private extension XCTestCase {
             let aligned = (screen.width > screen.height) == (image.width > image.height)
             let rotations: [CGImagePropertyOrientation] = rotation.map { [$0] } ?? (aligned ? [.up, .down] : [.right, .left])
             for direction in rotations {
-                let request = VNRecognizeTextRequest()
-                request.usesLanguageCorrection = false
-                request.minimumTextHeight = 0.006
-                // The landscape article occupies the middle of the live
-                // surface. Enlarge its small link text before recognition.
-                let margin = shortStrokes ? 0.235 : 0.30
-                let crop = frame.intersection(screen.insetBy(dx: screen.width * margin, dy: 0))
                 let upright = CIImage(cgImage: image).oriented(direction)
-                let sx = upright.extent.width / screen.width, sy = upright.extent.height / screen.height
-                let rect = CGRect(x: crop.minX * sx, y: (screen.height - crop.maxY) * sy,
-                                  width: crop.width * sx, height: crop.height * sy)
-                // The desktop recording and the live screenshot can have
-                // different backing scales. Read at four pixels per point.
-                let scale: CGFloat = shortStrokes ? 4 / sx : 2
-                let patch = upright.cropped(to: rect).transformed(by: .init(scaleX: scale, y: scale))
-                let pixels = try XCTUnwrap(context.createCGImage(patch, from: patch.extent))
-                try VNImageRequestHandler(cgImage: pixels, orientation: .up).perform([request])
-                var matches = [String: [CGPoint]]()
-                for match in request.results ?? [] {
-                    guard let label = match.topCandidates(1).first?.string, [first, pier, link, last].contains(label)
-                    else { continue }
-                    let point = CGPoint(x: crop.minX + match.boundingBox.midX * crop.width,
-                                        y: crop.minY + (1 - match.boundingBox.midY) * crop.height)
-                    XCTAssertTrue(frame.contains(point))
-                    matches[label, default: []].append(point)
-                }
+                let (matches, dot, pixels) = try readArticle(upright, context: context, screen: screen, frame: frame,
+                                                            shortStrokes: shortStrokes)
                 XCTAssertTrue(matches.values.allSatisfy { $0.count == 1 })
                 var points = matches.compactMapValues(\.first)
                 if dockRotation != nil, points[pier] != nil {
-                    let dot = request.results?.contains { $0.topCandidates(1).first?.string == link + "." }
-                    print("Reading pier", points[link] != nil ? "exact" : dot == true ? "punctuation" : "no link")
+                    print("Reading pier", points[link] != nil ? "exact" : dot ? "punctuation" : "no link")
                 }
                 if let prior = recheck {
                     let target = try ReadingPixels.freshLink(piers: matches[pier] ?? [],

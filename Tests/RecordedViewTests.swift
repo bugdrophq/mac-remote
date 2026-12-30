@@ -6,6 +6,19 @@ import XCTest
 // Independent evidence from the physical runner's recording. Does not replace
 // the live XCTest. Use only a private export of a Calculator-only run.
 final class RecordedViewTests: XCTestCase {
+    func testArrivalNeedsTwoFreshUniqueStationaryHeadings() {
+        let point = CGPoint(x: 400, y: 90)
+        let arrival = ["Juniper Harbor": [point]]
+        XCTAssertTrue(ReadingPixels.stableArrival([arrival, arrival]))
+        XCTAssertFalse(ReadingPixels.stableArrival([arrival]))
+        XCTAssertFalse(ReadingPixels.stableArrival([arrival, [:]]))
+        XCTAssertFalse(ReadingPixels.stableArrival([arrival, ["Juniper Harbor": [point, point]]]))
+        XCTAssertFalse(ReadingPixels.stableArrival([arrival, ["Juniper Harbor": [CGPoint(x: 403, y: 90)]]]))
+        for other in ["The morning ferry", "Cross the bay", "Boarding pier"] {
+            XCTAssertFalse(ReadingPixels.stableArrival([arrival, ["Juniper Harbor": [point], other: [point]]]))
+        }
+    }
+
     func testInvertedDepartureCannotSetReadingOrientation() {
         let screen = CGRect(x: 0, y: 0, width: 896, height: 414)
         XCTAssertTrue(ReadingPixels.departure(CGPoint(x: 400, y: 91), on: screen))
