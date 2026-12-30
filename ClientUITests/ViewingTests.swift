@@ -282,7 +282,8 @@ final class ViewingTests: XCTestCase {
         let editorCapture = dock == "editorCapture"
         let guide = twoSpaces || editorCapture
         let readingReturn = dock == "readingReturn" || guide
-        let continuity = dock == "continuity" || readingReturn
+        let editorDock = dock == "editorDock"
+        let continuity = dock == "continuity" || readingReturn || editorDock
         let exposed = env["CHECK_VISIBLE_WINDOW"] == "1"
         let dockReturn = ordinary && dock == "roundtrip"
         var scratchLine: String?
@@ -376,8 +377,9 @@ final class ViewingTests: XCTestCase {
         XCTAssertFalse(app.buttons["Keyboard"].exists || app.buttons["Trackpad"].exists)
         app.buttons["Done"].tap()
         if dock != nil {
-            _ = try dockCenters(app, controlled: false, editor: handoff || guide)
-            print(handoff || guide ? "Three Dock icons located in view only." : "Both Dock icons located in view only.")
+            let includeEditor = handoff || guide || editorDock
+            _ = try dockCenters(app, controlled: false, editor: includeEditor)
+            print(includeEditor ? "Three Dock icons located in view only." : "Both Dock icons located in view only.")
             if dock == "inspect" {
                 app.openControls()
                 app.buttons["Disconnect"].tap()
@@ -426,6 +428,17 @@ final class ViewingTests: XCTestCase {
             add(evidence)
         }
         var seen = [String]()
+        func disconnectAfterEditorCheck() throws {
+            app.openControls()
+            app.buttons["Disconnect"].tap()
+            XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+            XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
+            XCTAssertEqual(app.state, .runningForeground)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            app.buttons["Control report"].tap()
+            XCTAssertTrue(try archivePhoneReport(app).elementsEqual(seen.suffix(2).reversed()))
+            app.buttons["Done"].tap()
+        }
         func pinFreshDesktop() throws {
             let start = try XCTUnwrap(live.value as? String)
             let label = String(start.dropFirst("Sent 0 · ".count))
@@ -457,7 +470,7 @@ final class ViewingTests: XCTestCase {
                 XCTAssertTrue(readingReturn)
                 point = try exposedPatch(app, editor: item == .blankEditor,
                                          rotation: XCTUnwrap(dockRotation), check: verifySession)
-            } else if let scratchLine, item == .editor, !twoSpaces {
+            } else if let scratchLine, item == .editor, !twoSpaces, !editorDock {
                 let before = try XCTUnwrap(pinnedDesktopLabel)
                 XCTAssertEqual(prior, "Sent 5 · " + before)
                 XCTAssertEqual(enabled.value as? String, "Acknowledged 5")
@@ -476,7 +489,7 @@ final class ViewingTests: XCTestCase {
                 XCTAssertTrue(CGRect(x: 760, y: 191, width: 160, height: 80).contains(location))
                 print("Exposed heading verified. Check the unchanged article after activation.")
             } else {
-                let includeEditor = handoff || twoSpaces
+                let includeEditor = handoff || twoSpaces || editorDock
                 let stable = try ReadingPixels.settledDock(count: includeEditor ? 3 : 2) {
                     verifySession()
                     XCTAssertEqual(live.value as? String, prior)
@@ -597,15 +610,7 @@ final class ViewingTests: XCTestCase {
                         verifySession()
                         XCTAssertEqual(seen.count, 3)
                         XCTAssertEqual(live.value as? String, "Sent 3 · " + (try XCTUnwrap(pinnedDesktopLabel)))
-                        app.openControls()
-                        app.buttons["Disconnect"].tap()
-                        XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
-                        XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
-                        XCTAssertEqual(app.state, .runningForeground)
-                        XCTAssertFalse(app.alerts.firstMatch.exists)
-                        app.buttons["Control report"].tap()
-                        XCTAssertTrue(try archivePhoneReport(app).elementsEqual(seen.suffix(2).reversed()))
-                        app.buttons["Done"].tap()
+                        try disconnectAfterEditorCheck()
                         return
                     }
                 }
@@ -937,12 +942,17 @@ final class ViewingTests: XCTestCase {
                                editorBacking: try XCTUnwrap(dockRotation), check: verifySession)
             }
             _ = try checkLine(scratchLine)
-            print("Editor restored. Check original window, text and caret before insertion.")
+            print("Editor restored. Check original window, text and caret.")
             Thread.sleep(forTimeInterval: 15)
             _ = try checkLine(scratchLine)
             verifySession()
             XCTAssertEqual(live.value as? String, "Sent 0 · " + grant)
             XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
+            if editorDock {
+                XCTAssertEqual(seen.count, 3)
+                try disconnectAfterEditorCheck()
+                return
+            }
             try exerciseEditor(app, number: a * b, totalOnly: true, desktop: true, desktopGrant: grant)
             let first = try checkLine(scratchLine), second = try checkLine("total " + expected)
             XCTAssertLessThan(first.y, second.y)
