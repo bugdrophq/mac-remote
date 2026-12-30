@@ -201,7 +201,7 @@ final class SessionTests: XCTestCase {
     func testOneUseApproval() async throws {
         enum Route: CaseIterable {
             case cancel, expired, changed, scoped, startup, beforeFrame, viewing, expiredControl, expiryDuringGrant
-            case takeover, revoke, suspend, control, afterGrant, switched, interruptedSwitch
+            case differentPair, locked, takeover, revoke, suspend, control, afterGrant, switched, interruptedSwitch
         }
         let frame = try await VideoTests.frame()
         for route in Route.allCases {
@@ -235,7 +235,8 @@ final class SessionTests: XCTestCase {
             let (host, phone, mac, saved, _) = fixture(navigation: nav)
             defer { phone.restore(); host.shutdown() }
             mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
-            saved.record = mac.record
+            saved.record = route == .differentPair
+                ? Trust(address: "192.168.1.1", key: Invitation.randomKey()) : mac.record
             host.restore()
             phone.restore()
             try await until { host.state == .paired }
@@ -244,6 +245,17 @@ final class SessionTests: XCTestCase {
             XCTAssertNotNil(host.oneUse)
             XCTAssertNil(screen.deliver)
             phone.reconnect(only: route == .scoped ? .calculator : nil)
+            if route == .differentPair {
+                try await until(attempts: 1100) {
+                    if case .error = phone.state { return true }
+                    return false
+                }
+                XCTAssertNil(phone.oneUseOffer)
+                XCTAssertNil(screen.deliver)
+                XCTAssertFalse(host.controlEnabled)
+                XCTAssertEqual(host.state, .paired)
+                continue
+            }
             try await until { phone.state == .connected && host.state == .connected }
             XCTAssertNil(host.approvalTarget())
             if route == .scoped {
@@ -304,11 +316,12 @@ final class SessionTests: XCTestCase {
                 XCTAssertTrue(phone.hasPicture)
                 continue
             }
+            if route == .locked { monitor.failure = .locked; monitor.available = false }
             if route == .takeover { monitor.interrupted = true }
             if route == .suspend { phone.suspend(background: true) }
             if route == .revoke { host.revoke() }
             phone.redeem(allow)
-            if [.takeover, .suspend, .revoke].contains(route) {
+            if [.locked, .takeover, .suspend, .revoke].contains(route) {
                 try await until { host.oneUse == nil && host.sharing == nil && phone.video == nil }
                 XCTAssertFalse(host.controlEnabled)
                 XCTAssertTrue(screen.sink.actions.isEmpty)
