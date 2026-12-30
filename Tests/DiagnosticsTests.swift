@@ -145,8 +145,14 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(send(.drop(.zero), 2))
         timing.drop = session.dropBudget
         XCTAssertTrue(timing.summary?.hasPrefix("dropLimit=input ") == true)
-        XCTAssertFalse(send(.drop(.zero), 3))
-        XCTAssertNil(session.dropBudget)
+        XCTAssertFalse(send(.move(.zero), 3))
+        timing.drop = session.dropBudget
+        XCTAssertNil(timing.summary)
+        let history = ControlHistory()
+        history.begin(.display, switching: false)
+        history.finish(ControlNotice(label: 1, reason: .unknown), origin: .packet,
+                       handled: session.sequence, check: session.rejection, pointerTiming: timing)
+        XCTAssertFalse(history.report.contains("dropLimit"))
     }
 
     func testPrivateValuesAndKeyboardCadenceNeverEnterReport() {

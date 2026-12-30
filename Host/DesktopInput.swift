@@ -1377,6 +1377,7 @@ final class DesktopInput: InputSink {
                 guard case .drop = action else { return true }
                 defer { releaseDrag() }
                 guard acceptsAnchor(move), available else { return false }
+                guard ContinuousClock.now < deadline else { return refuse(.deadline) }
                 if next == frame { return true }
                 committedWindowChange = true
                 delivery = .reposition

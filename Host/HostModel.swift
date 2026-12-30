@@ -302,10 +302,10 @@ final class HostModel: ObservableObject {
                 #if DEBUG
                 if let timing = (self.source as? DisplayStream)?.pointerTiming {
                     let age = now.timeIntervalSince(packet.sent)
+                    timing.drop = control.dropBudget
                     switch packet.action {
                     case .scroll: timing.scroll(age: age, received: received)
                     case .click: timing.click(age: age, received: received, bodyDelay: channel.clickBodyDelay)
-                    case .drop: timing.drop = control.dropBudget
                     default: break
                     }
                 }
