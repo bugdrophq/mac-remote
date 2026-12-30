@@ -100,10 +100,10 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B6 · Spaces
 
-- [ ] **App activation.** Use the Dock to reach an app on another cleared Space and return. Verify distinctive content on each visit. The phone reached Calculator from the local article, with one independently observed Space change and a verified calculation. The reverse direction is open.
+- [x] **App activation.** Use the Dock to reach an app on another cleared Space and return. At b017b02 the physical phone switched from the local article to Calculator and back. Verified two Space changes, both window identities, the fresh calculation, preserved scroll position and a working return link.
 - [ ] **Direct navigation.** Change Spaces deliberately without choosing the destination app. Confirm the correct desktop and reverse the move.
 - [ ] **Mission Control.** Where supported, select between two cleared Spaces and cancel a second selection. Preserve the desktop arrangement.
-- [ ] **After transition.** Verify no stale input during animation and a fresh, correctly mapped tap after settling. Do not credit Dock activation as direct Space selection.
+- [ ] **After transition.** Verify no stale input during animation and a fresh, correctly mapped tap after settling. Fresh phone taps worked in both directions. Stale input rejection during the animation has synthetic coverage only. Do not credit Dock activation as direct Space selection.
 
 #### B7 · Finder and files
 
