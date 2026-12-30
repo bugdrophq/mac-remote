@@ -507,6 +507,11 @@ final class HostModel: ObservableObject {
             #endif
         }, failed: { [weak self, weak capture] in
             guard let self, let capture, self.source === capture else { return }
+            #if DEBUG
+            if self.control != nil, let (phase, miss) = capture.captureMiss {
+                self.history.captureMiss(phase, miss)
+            }
+            #endif
             self.stopSharing(.captureFailed)
             self.captureError = capture.failureReason
         })
