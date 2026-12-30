@@ -35,7 +35,8 @@ final class HostModel: ObservableObject {
         var desktopCapture: (Focus, CGDirectDisplayID) -> VideoSource = {
             DisplayStream(.display, desktopDestination: $0, expectedDisplayID: $1)
         }
-        var appAction: (CGPoint, Focus) -> DesktopInput.AppAction? = DesktopInput.appAction
+        var appAction: (CGPoint, Focus, Focus?) -> DesktopInput.AppAction? = DesktopInput.appAction
+        var dockOrigin: (Focus) -> Focus? = { $0.dockOrigin() }
         var watchSelection: (Focus, @escaping () -> Void) -> AnyCancellable? = DisplayStream.watchSelection
         var displayID: () -> CGDirectDisplayID = CGMainDisplayID
     }
@@ -47,6 +48,22 @@ final class HostModel: ObservableObject {
     private var activationObserver: NSObjectProtocol?
     private var moveObserver: AnyCancellable?
     private var approvedFocus: Focus?
+    // One possible return after a Dock departure. Keep observing the
+    // original window while it is offscreen, including between focus polls.
+    private final class ReturnWindow {
+        let origin: Focus
+        let destination: Focus
+        let display: CGDirectDisplayID
+        var observer: AnyCancellable?
+        var changed = false
+        var abort: (() -> Void)?
+        init(_ origin: Focus, destination: Focus, display: CGDirectDisplayID) {
+            self.origin = origin
+            self.destination = destination
+            self.display = display
+        }
+    }
+    private var returnWindow: ReturnWindow?
     // Disabling control clears the switch list, not the capture boundary.
     private var pinnedCapture: Focus?
 
@@ -302,17 +319,38 @@ final class HostModel: ObservableObject {
                     return
                 }
                 if control.ignoredOutside {
+                    let previous = self.returnWindow
+                    self.returnWindow = nil
+                    if self.desktopControl {
+                        guard let from = self.approvedFocus, self.source?.foreground == from else {
+                            self.stopSharing(.switchFailed)
+                            return
+                        }
+                    }
                     if self.desktopControl, case .click(let point) = packet.action,
-                       let from = self.approvedFocus, self.source?.foreground == from,
-                       let selection = self.navigation.appAction(point, from) {
+                       let from = self.approvedFocus,
+                       let selection = self.navigation.appAction(point, from, previous?.origin) {
+                        if selection.kind == .refusedReturn {
+                            self.stopSharing(.switchFailed)
+                            return
+                        }
+                        if selection.kind == .returning {
+                            guard let previous, !previous.changed, previous.destination == from,
+                                  previous.display == self.navigation.displayID(),
+                                  selection.destination == previous.origin,
+                                  selection.destination?.accessories == previous.origin.accessories,
+                                  selection.destination?.returnApplication == previous.origin.returnApplication
+                            else { self.stopSharing(.switchFailed); return }
+                        }
                         guard selection.destination?.owner != from.owner, self.control === control,
                               control.eligible(), !control.interrupted,
                               self.navigation.current() == from else { self.stopSharing(.switchFailed); return }
                         #if DEBUG
-                        self.history.note(selection.windowTap ? .windowSelection : .dock)
+                        self.history.note(selection.kind == .window ? .windowSelection : .dock)
                         #endif
                         self.transition(control, from: from, to: selection.destination, moving: false,
-                                        selection: selection, sent: packet.sent)
+                                        selection: selection, sent: packet.sent,
+                                        returning: selection.kind == .returning ? previous : nil)
                         return
                     }
                     #if DEBUG
@@ -600,7 +638,8 @@ final class HostModel: ObservableObject {
     // A committed title drag invalidates the old coordinates just as a
     // switch does. Keep the approved order and require a new picture.
     private func transition(_ old: ControlSession, from: Focus, to target: Focus?, moving: Bool,
-                            selection: DesktopInput.AppAction? = nil, sent: Date? = nil) {
+                            selection: DesktopInput.AppAction? = nil, sent: Date? = nil,
+                            returning: ReturnWindow? = nil) {
         let desktop = desktopControl
         let launch = selection?.launch
         guard (target == nil) == (launch != nil), moving || desktop == (selection != nil)
@@ -622,6 +661,22 @@ final class HostModel: ObservableObject {
             }
         }
         transferToken = token
+        returning?.abort = { [weak self] in
+            guard let self, self.transferToken == token else { return }
+            self.stopSharing(.switchFailed)
+        }
+        var origin: ReturnWindow?
+        if selection?.kind == .offscreenDock, let target, let pin = navigation.dockOrigin(from) {
+            let candidate = ReturnWindow(pin, destination: target, display: displayID)
+            candidate.observer = source?.retainFocusObserver { [weak candidate] in
+                candidate?.changed = true
+                candidate?.abort?()
+            }
+            // Keep a broken observation as a refusal for this target. Dropping
+            // its identity would turn the next return into an unrelated miss.
+            if candidate.observer == nil { candidate.changed = true }
+            origin = candidate
+        }
         if let target, target.visibleSelection {
             moveObserver = navigation.watchSelection(target) { [weak self] in
                 guard let self, self.transferToken == token else { return }
@@ -647,7 +702,7 @@ final class HostModel: ObservableObject {
         var slideDeadline: ContinuousClock.Instant?
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
             guard let self, self.transfer === timer else { timer.invalidate(); return }
-            guard !old.interrupted, ContinuousClock.now < deadline,
+            guard !old.interrupted, returning?.changed != true, ContinuousClock.now < deadline,
                   self.navigation.displayID() == displayID, CGDisplayBounds(displayID) == display else {
                 self.stopSharing(.switchFailed)
                 self.captureError = old.interrupted ? "Local input interrupted switching." : "Window switch timed out."
@@ -701,11 +756,12 @@ final class HostModel: ObservableObject {
                     return
                 }
                 self.grant(request, desktop: desktop, destination: to)
-                guard self.controlEnabled, !old.interrupted else {
+                guard self.controlEnabled, !old.interrupted, returning?.changed != true else {
                     self.stopSharing(.switchFailed)
                     self.captureError = "Control eligibility changed during the switch."
                     return
                 }
+                self.returnWindow = origin
                 self.cancelTransfer()
             }
         }
@@ -721,7 +777,8 @@ final class HostModel: ObservableObject {
             guard let sent, let pressDeadline = old.outsideDeadline, selection.press({
                 navigation.current() == from && navigation.displayID() == displayID &&
                 CGDisplayBounds(displayID) == display && (-0.5...1).contains(-sent.timeIntervalSinceNow) &&
-                !old.interrupted && transferToken == token && ContinuousClock.now < pressDeadline
+                !old.interrupted && returning?.changed != true &&
+                transferToken == token && ContinuousClock.now < pressDeadline
             }) else {
                 stopSharing(.switchFailed)
                 return
@@ -750,6 +807,7 @@ final class HostModel: ObservableObject {
     private func endControl(_ cause: End, failure: InputFailure? = nil, trigger: UInt64? = nil) {
         if switchingTo != nil { stopSharing(); return }
         if transferToken == nil { destinations = [] }
+        returnWindow = nil
         approvedFocus = nil
         controlCheck?.invalidate()
         controlCheck = nil

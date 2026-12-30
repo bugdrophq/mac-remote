@@ -164,7 +164,9 @@ final class SessionTests: XCTestCase {
         var focus: DesktopInput.Foreground? = SyntheticSource.makeFocus(1)
         var foreground: DesktopInput.Foreground? { target == .display ? focus : nil }
         var focusChanged: (() -> Void)?
+        var canRetainFocus = true
         func retainFocusObserver(onChange: @escaping () -> Void) -> AnyCancellable? {
+            guard canRetainFocus else { return nil }
             focusChanged = onChange
             return AnyCancellable { [weak self] in self?.focusChanged = nil }
         }
@@ -1272,7 +1274,7 @@ final class SessionTests: XCTestCase {
                     wrong.deliver?(frame) { XCTFail("Wrong display sent") }
                 }
                 return wrong
-            }, appAction: { _, _ in
+            }, appAction: { _, _, _ in
                 DesktopInput.AppAction(destination: b) { valid in
                     switch change {
                     case .slowLookup: Thread.sleep(forTimeInterval: 0.55)
@@ -1341,7 +1343,7 @@ final class SessionTests: XCTestCase {
         let nav = HostModel.Navigation(current: { source.focus }, desktopCapture: { _, _ in
             XCTFail("No matching activation or window")
             return source
-        }, appAction: { _, _ in
+        }, appAction: { _, _, _ in
             DesktopInput.AppAction(launch: launch) { valid in
                 guard valid(), source.stopped else { return false }
                 presses += 1
@@ -1382,6 +1384,157 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor
+    func testDesktopDockReturnBelongsOnlyToTheNextUninterruptedGrant() async throws {
+        enum Route: CaseIterable {
+            case success, noObserver, changedOnDeparture, changedBefore, changedDuring, changedBeforeFrame
+            case invalidInventory, failed, disable, disconnect, miss, lostForeground
+        }
+        for route in Route.allCases {
+            let first = SyntheticSource(.display), second = SyntheticSource(.display), back = SyntheticSource(.display)
+            first.canRetainFocus = route != .noObserver
+            let a = try XCTUnwrap(first.focus)
+            let b = HostModel.Focus(name: "Other", owner: getpid() + 1, window: 22, frame: a.frame,
+                                    element: AXUIElementCreateApplication(getpid() + 1))
+            second.focus = b
+            for page in [first, second, back] {
+                page.selectedFrame = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+                page.entireDisplayID = CGMainDisplayID()
+            }
+            var current = a, presses = 0
+            let dock = RemoteAction.click(CGPoint(x: 0.4, y: 0.95))
+            let nav = HostModel.Navigation(current: { current }, valid: { _ in true }, desktopCapture: { focus, _ in
+                focus == b ? second : back
+            }, appAction: { point, from, previous in
+                if from == a {
+                    XCTAssertNil(previous)
+                    return DesktopInput.AppAction(destination: b, kind: .offscreenDock) { valid in
+                        guard valid() else { return false }
+                        current = b
+                        return true
+                    }
+                }
+                guard point != .zero else { return nil }
+                if route == .disable || route == .miss {
+                    XCTAssertNil(previous)
+                    return nil
+                }
+                XCTAssertEqual(previous, a)
+                guard previous != nil else { return nil }
+                return DesktopInput.AppAction.dockReturn(a, verified: route != .invalidInventory) { valid in
+                    guard valid() else { return false }
+                    presses += 1
+                    if route == .failed { return false }
+                    current = a
+                    if route == .changedDuring { first.focusChanged?() }
+                    return true
+                }
+            }, dockOrigin: { $0 })
+            let (host, client, mac, phone, _) = fixture(navigation: nav)
+            defer { host.shutdown() }
+            @MainActor
+            func waitForRoute(line: UInt = #line, _ check: () -> Bool) async throws {
+                do {
+                    try await until(check)
+                } catch {
+                    let activated = host.captureError == "Unexpected application activation during switching."
+                    XCTFail("Dock return \(route) timed out. Unexpected activation: \(activated)", line: line)
+                    throw error
+                }
+            }
+            mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+            phone.record = mac.record
+            host.restore()
+            client.restore()
+            try await waitForRoute { host.state == .paired }
+            client.reconnect()
+            try await waitForRoute { host.state == .connected && client.state == .connected }
+            let frame = try await VideoTests.frame()
+            host.startSharing(first)
+            first.deliver?(frame) {}
+            try await waitForRoute { host.displayed }
+            host.enableControl(for: try XCTUnwrap(host.controlRequest), desktop: true)
+            try await waitForRoute { client.desktopControl }
+            let outgoing = try XCTUnwrap(client.grant)
+            XCTAssertTrue(client.send(dock))
+            try await waitForRoute { second.deliver != nil }
+            if route == .changedOnDeparture { first.focusChanged?() }
+            second.deliver?(frame) {}
+            try await waitForRoute {
+                client.desktopControl && client.hasPicture && client.grant != nil && client.grant != outgoing
+            }
+            let destination = try XCTUnwrap(client.grant)
+            XCTAssertEqual(first.focusChanged != nil, route != .noObserver)
+            if route == .changedBefore { first.focusChanged?() }
+            if route == .disconnect {
+                client.restore()
+                try await waitForRoute { host.sharing == nil && first.focusChanged == nil }
+                continue
+            }
+            if route == .disable {
+                host.disableControl()
+                try await waitForRoute { !client.desktopControl && first.focusChanged == nil }
+                host.enableControl(for: try XCTUnwrap(host.controlRequest), desktop: true)
+                try await waitForRoute {
+                    client.desktopControl && client.grant != nil && client.grant != destination
+                }
+            }
+            if route == .miss {
+                XCTAssertTrue(client.send(.click(.zero)))
+                try await waitForRoute { client.outsideTap == 1 && first.focusChanged == nil }
+            }
+            if route == .lostForeground { second.focus = nil }
+            XCTAssertTrue(client.send(dock))
+            if route == .miss || route == .disable {
+                try await waitForRoute { client.outsideTap == (route == .miss ? 2 : 1) }
+                XCTAssertEqual(presses, 0)
+                continue
+            }
+            XCTAssertTrue(client.send(.text("stale")))
+            if [.invalidInventory, .changedOnDeparture, .noObserver, .lostForeground].contains(route) {
+                try await waitForRoute { host.sharing == nil && !client.hasPicture || !second.sink.actions.isEmpty }
+                XCTAssertNil(host.sharing)
+                XCTAssertNil(first.focusChanged)
+                XCTAssertNil(client.outsideTap)
+                XCTAssertFalse(host.controlEnabled || client.desktopControl)
+                XCTAssertTrue(second.sink.actions.isEmpty)
+                XCTAssertEqual(presses, 0)
+                continue
+            }
+            if route == .changedBeforeFrame {
+                try await waitForRoute { back.deliver != nil }
+                first.focusChanged?()
+                XCTAssertNil(host.sharing)
+                back.deliver?(frame) { XCTFail("Frame after focus loss acknowledged") }
+                try await waitForRoute { host.sharing == nil && !client.hasPicture && !client.switching }
+                XCTAssertFalse(host.displayed || host.controlEnabled || client.desktopControl)
+                XCTAssertTrue(back.sink.actions.isEmpty && second.sink.actions.isEmpty)
+                continue
+            }
+            if route == .success {
+                try await waitForRoute { back.deliver != nil }
+                XCTAssertFalse(client.hasPicture || client.desktopControl || host.controlEnabled)
+                second.deliver?(frame) { XCTFail("Old frame acknowledged") }
+                XCTAssertFalse(host.displayed)
+                back.deliver?(frame) {}
+                try await waitForRoute {
+                    client.hasPicture && client.desktopControl && first.focusChanged == nil &&
+                        client.grant != nil && client.grant != outgoing && client.grant != destination
+                }
+                XCTAssertTrue(back.sink.actions.isEmpty)
+                XCTAssertTrue(client.send(.text("fresh")))
+                try await waitForRoute { client.applied == 1 }
+                XCTAssertEqual(back.sink.actions, [.text("fresh")])
+            } else {
+                try await waitForRoute { host.sharing == nil && !client.hasPicture && first.focusChanged == nil }
+                XCTAssertNil(back.deliver)
+                XCTAssertFalse(client.desktopControl || host.controlEnabled)
+            }
+            XCTAssertEqual(presses, route == .changedBefore ? 0 : 1)
+            XCTAssertTrue(first.sink.actions.isEmpty && second.sink.actions.isEmpty)
+        }
+    }
+
+    @MainActor
     func testVisibleSelectionConsumesTapAndWaitsForFreshDestination() async throws {
         try await exerciseDesktopSelection(visible: true)
     }
@@ -1406,7 +1559,7 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(id, CGMainDisplayID())
             XCTAssertEqual(b, focus)
             return after
-        }, appAction: { point, from in
+        }, appAction: { point, from, _ in
             guard point == dockPoint, from == a else { return nil }
             return DesktopInput.AppAction(destination: b) { valid in
                 guard valid() else { return false }

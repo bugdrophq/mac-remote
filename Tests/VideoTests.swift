@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import VideoToolbox
 @testable import RemotePair
@@ -160,6 +161,53 @@ final class VideoTests: XCTestCase {
         XCTAssertNotEqual(first, candidate([row(42, frame, shown: true), hidden]))
         XCTAssertNotEqual(first, candidate([visible, row(19, panel)]))
         XCTAssertNotEqual(first, candidate([visible, row(18, panel.offsetBy(dx: 1, dy: 0))]))
+    }
+
+    func testDockReturnNeedsTheSameDocumentAndEveryHiddenSurface() throws {
+        let frame = CGRect(x: 100, y: 50, width: 900, height: 750)
+        func row(_ id: Int, shown: Bool = false, width: CGFloat = 130) -> [String: Any] {
+            let rect = id == 17 ? frame : CGRect(x: 5, y: 12, width: width, height: 70)
+            return ["kCGWindowOwnerPID": pid_t(9), "kCGWindowNumber": CGWindowID(id), "kCGWindowLayer": 0,
+                    "kCGWindowIsOnscreen": shown, "kCGWindowBounds": rect.dictionaryRepresentation]
+        }
+        let siblings = [row(18), row(19), row(20)]
+        let origin = try XCTUnwrap(DesktopInput.VisibleDockCandidate(
+            in: [row(17, shown: true)] + siblings, owner: 9, frame: frame))
+        func returned(_ rows: [[String: Any]]) -> Bool {
+            DesktopInput.VisibleDockCandidate(in: rows, owner: 9, frame: frame) == origin
+        }
+        let document = row(17, shown: true)
+        let focus = DesktopInput.Foreground(name: "Test", owner: 9, window: 17, frame: frame,
+                                            element: AXUIElementCreateApplication(getpid()))
+        let url = URL(fileURLWithPath: "/Test.app")
+        let blocked = try XCTUnwrap(focus.dockOrigin(app: .current, url: url, rows: [document] + siblings) { false })
+        XCTAssertEqual(blocked.returnURL, url)
+        XCTAssertTrue(blocked.accessories.isEmpty)
+        let verified = try XCTUnwrap(focus.dockOrigin(app: .current, url: url, rows: [document] + siblings) { true })
+        XCTAssertEqual(verified.accessories, origin.hidden)
+        let missing = verified.dockOrigin(app: .current, url: url, rows: []) { true }
+        XCTAssertEqual(missing?.returnURL, url)
+        XCTAssertEqual(missing?.accessories, [])
+        XCTAssertNil(focus.dockOrigin(app: .current, url: url, rows: [document]) { true })
+        XCTAssertTrue(returned([document] + siblings.reversed()))
+        XCTAssertFalse(returned([document, row(18), row(19), row(20, width: 131)]))
+        XCTAssertFalse(returned([document, row(18), row(19), row(20, shown: true)]))
+        XCTAssertFalse(returned([document, row(18), row(19), row(21)]))
+        let away = [row(17)] + siblings
+        XCTAssertFalse(returned(away))
+        XCTAssertNil(DesktopInput.dockWindow(in: away, owner: 9, frame: frame))
+        func accepts(_ rows: [[String: Any]]) -> Bool {
+            DesktopInput.uniqueOffscreenWindow(rows, owner: 9, id: origin.window, bounds: frame,
+                                               accessories: origin.hidden)
+        }
+        XCTAssertTrue(accepts(away.reversed()))
+        XCTAssertFalse(accepts([row(17, shown: true)] + siblings))
+        XCTAssertFalse(accepts([row(17), row(18), row(19)]))
+        XCTAssertFalse(accepts([row(17), row(18), row(19), row(20, shown: true)]))
+        XCTAssertFalse(accepts([row(17), row(18), row(19), row(20, width: 131)]))
+        XCTAssertFalse(accepts([row(17), row(18), row(19), row(21)]))
+        XCTAssertFalse(accepts(away + [row(18)]))
+        XCTAssertFalse(accepts(away + [["kCGWindowOwnerPID": pid_t(9)]]))
     }
 
     func testCalculatorContentWindowOnly() {

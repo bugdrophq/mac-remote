@@ -125,8 +125,9 @@ final class DesktopInput: InputSink {
                                       bounds: CGRect, accessories: [Accessory] = [], allowVisibleDocument: Bool = false) -> Bool {
         var pending = accessories
         var found = false
-        for entry in all where entry[kCGWindowOwnerPID as String] as? pid_t == owner &&
-            entry[kCGWindowLayer as String] as? Int == 0 {
+        for entry in all where entry[kCGWindowOwnerPID as String] as? pid_t == owner {
+            guard let layer = entry[kCGWindowLayer as String] as? Int else { return false }
+            if layer != 0 { continue }
             guard let data = entry[kCGWindowBounds as String] as? [String: Any],
                   let frame = CGRect(dictionaryRepresentation: data as CFDictionary) else { return false }
             // Exclude the menu strip and traffic-light widgets.
@@ -359,6 +360,8 @@ final class DesktopInput: InputSink {
         let frame: CGRect
         let element: AXUIElement
         private(set) var accessories: [Accessory] = []
+        private(set) var returnApplication: NSRunningApplication?
+        private(set) var returnURL: URL?
         private(set) var article: ReadingTrial?
         // Carry the original scratch binding through switches and verified moves.
         var scratch: ScratchDocument?
@@ -368,7 +371,8 @@ final class DesktopInput: InputSink {
         func matchesCapture(original: Self?, bound: Self?) -> Bool {
             // Original focus records window identity. The input binding must
             // also retain the stricter checks of a visible-window selection.
-            original == self && bound == self && bound?.visibleSelection == visibleSelection
+            original == self && bound == self && bound?.visibleSelection == visibleSelection &&
+                bound?.returnApplication == returnApplication && bound?.accessories == accessories
         }
 
         // A desktop drag changes the bounds of the already focused window.
@@ -383,12 +387,66 @@ final class DesktopInput: InputSink {
         }
 
         var validDestination: Bool {
+            if let returnApplication {
+                return soleApplication == returnApplication && returnApplication.isActive &&
+                    Self.current(on: CGDisplayBounds(CGMainDisplayID())) == self && visibleDocument()
+            }
             if visibleSelection {
                 return Self.current(on: CGDisplayBounds(CGMainDisplayID())) == self && visibleDocument()
             }
             guard continuingWindow else { return soleApplication != nil }
             return Self.current(on: CGDisplayBounds(CGMainDisplayID())) == self &&
                 attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false
+        }
+
+        // Only the outgoing, visible document can establish this binding.
+        // Other hidden surfaces are an inventory, never selectable targets.
+        func dockOrigin() -> Self? {
+            #if DEBUG && LOCAL_CALCULATOR_SETUP
+            return nil
+            #else
+            guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == owner,
+                  app.isActive, !app.isTerminated, !app.isHidden,
+                  let url = app.bundleURL?.standardizedFileURL else { return nil }
+            let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                   kCGNullWindowID) as? [[String: Any]]
+            return dockOrigin(app: app, url: url, rows: rows ?? []) {
+                visibleDocument() && Self.current(on: CGDisplayBounds(CGMainDisplayID())) == self
+            }
+            #endif
+        }
+
+        func dockOrigin(app: NSRunningApplication, url: URL, rows: [[String: Any]],
+                        verified: () -> Bool) -> Self? {
+            // A sole unambiguous window already has a standard Dock path.
+            // Otherwise retain the URL for refusal even if verification fails.
+            if dockWindow(in: rows, owner: owner, frame: frame) == window { return nil }
+            var pin = self
+            pin.accessories = []
+            pin.returnApplication = app
+            pin.returnURL = url
+            pin.visibleSelection = false
+            pin.continuingWindow = false
+            if let candidate = VisibleDockCandidate(in: rows, owner: owner, frame: frame),
+               candidate.window == window, verified() {
+                pin.accessories = candidate.hidden
+            }
+            return pin
+        }
+
+        func canReturn(to app: NSRunningApplication) -> Bool {
+            let ax = AXUIElementCreateApplication(owner)
+            guard app == returnApplication, !app.isActive, !app.isHidden, !app.isTerminated,
+                  owner == app.processIdentifier, !accessories.isEmpty,
+                  AXUIElementSetMessagingTimeout(ax, 0.1) == .success,
+                  let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
+                  let only = activationWindow(ax, listed: windows, pinned: self, requireOffscreen: true),
+                  CFEqual(only, element), sameField(element, attribute(ax, kAXMainWindowAttribute as CFString)),
+                  attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false,
+                  let children = attribute(element, kAXChildrenAttribute as CFString) as? [AXUIElement],
+                  children.allSatisfy({ permitsWindowChild(role: attribute($0, kAXRoleAttribute as CFString) as? String) })
+            else { return false }
+            return true
         }
 
         // For a tap on a visible document, the point identifies the window.
@@ -613,10 +671,19 @@ final class DesktopInput: InputSink {
     // Resolve the target twice, including immediately before activation.
     // Never deliver the selecting tap into the destination.
     struct AppAction {
+        enum Kind { case dock, window, offscreenDock, returning, refusedReturn }
         var destination: Foreground? = nil
         var launch: DockLaunch? = nil
-        var windowTap = false
+        var kind: Kind = .dock
         let press: (_ stillValid: () -> Bool) -> Bool
+
+        // A recognized attempt to leave the current app must never become
+        // an ordinary miss with queued input still going to that app.
+        static func dockReturn(_ target: Foreground, verified: Bool,
+                               press: @escaping (_ stillValid: () -> Bool) -> Bool) -> Self {
+            guard verified else { return Self(kind: .refusedReturn) { _ in false } }
+            return Self(destination: target, kind: .returning, press: press)
+        }
     }
 
     static func permitsDockTarget(_ bundle: String, owner: pid_t, from: pid_t, matches: Int) -> Bool {
@@ -807,13 +874,13 @@ final class DesktopInput: InputSink {
     }
     #endif
 
-    static func appAction(_ unit: CGPoint, from: Foreground) -> AppAction? {
+    static func appAction(_ unit: CGPoint, from: Foreground, returning: Foreground?) -> AppAction? {
         let display = CGDisplayBounds(CGMainDisplayID())
         let point = CGPoint(x: display.minX + unit.x * display.width, y: display.minY + unit.y * display.height)
         guard display.contains(point), !from.frame.contains(point) else { return nil }
         #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
         if let target = exposedWindow(at: point, from: from) {
-            return AppAction(destination: target, windowTap: true) { stillValid in
+            return AppAction(destination: target, kind: .window) { stillValid in
                 guard let app = NSRunningApplication(processIdentifier: target.owner),
                       exposedWindow(at: point, from: from) == target,
                       DisplayStream.unlocked, !IsSecureEventInputEnabled(), stillValid() else { return false }
@@ -828,6 +895,19 @@ final class DesktopInput: InputSink {
             }
         }
         let matches = instances()
+        #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
+        if let returning, let original = returning.returnApplication, returning.returnURL == url {
+            let verified = matches == [original] && original.bundleIdentifier.map {
+                permitsDockTarget($0, owner: returning.owner, from: from.owner, matches: matches.count)
+            } == true && display.contains(returning.frame) && returning.canReturn(to: original)
+            return AppAction.dockReturn(returning, verified: verified) { stillValid in
+                guard instances() == [original], let (hit, current) = dockItem(at: point),
+                      CFEqual(hit, item), current == url, returning.canReturn(to: original),
+                      DisplayStream.unlocked, !IsSecureEventInputEnabled(), stillValid() else { return false }
+                return original.activate(options: [])
+            }
+        }
+        #endif
         if matches.isEmpty {
             guard let launch = DockLaunch(url), launch.canStart else { return nil }
             return AppAction(launch: launch) { stillValid in
@@ -890,12 +970,17 @@ final class DesktopInput: InputSink {
         }
         guard disposableTarget() else { return nil }
         #endif
-        return AppAction(destination: next) { stillValid in
+        func offscreen(_ rows: [[String: Any]]) -> Bool {
+            uniqueOffscreenWindow(rows, owner: app.processIdentifier, id: id, bounds: frame)
+        }
+        let away = offscreen(list)
+        return AppAction(destination: next, kind: away ? .offscreenDock : .dock) { stillValid in
             #if DEBUG && LOCAL_CALCULATOR_SETUP
             guard disposableTarget() else { return false }
             #endif
             guard next.soleApplication == app, !app.isTerminated, windowFrame(only) == frame,
                   let fresh = inventory(), dockWindow(in: fresh, owner: app.processIdentifier, frame: frame) == id,
+                  offscreen(fresh) == away,
                   let (hit, current) = dockItem(at: point), CFEqual(hit, item), current == url,
                   stillValid() else { return false }
             return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
@@ -1023,6 +1108,19 @@ final class DesktopInput: InputSink {
         // The visible-document check already verifies the focused standard
         // window, its children and its on-screen siblings. Do this once per
         // validation, including both sides of video encoding.
+        if let foreground, let original = foreground.returnApplication {
+            // The current foreground was checked above. Revalidate the pinned
+            // inventory and the visible document independently for this frame.
+            guard original == app, original.isActive, !original.isHidden, !original.isTerminated,
+                  original.localizedName == foreground.name, foreground.article?.sameDocument != false
+            else { return refuse(.ownerMismatch) }
+            guard let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                        kCGNullWindowID) as? [[String: Any]],
+                  let candidate = VisibleDockCandidate(in: rows, owner: foreground.owner, frame: foreground.frame),
+                  candidate.window == foreground.window, candidate.hidden == foreground.accessories
+            else { return refuse(.windowGeometry) }
+            return foreground.visibleDocument() || refuse(.windowMismatch)
+        }
         if let foreground, foreground.visibleSelection {
             return foreground.visibleDocument() || refuse(.foreground)
         }
