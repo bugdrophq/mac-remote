@@ -356,6 +356,38 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testWindowListRefusalsPreserveThePinnedDocumentBoundary() {
+        // Identity tokens only. All attribute reads are local to this fixture.
+        let pinned = AXUIElementCreateApplication(1)
+        let other = AXUIElementCreateApplication(2)
+        let dialog = AXUIElementCreateApplication(3)
+        func check(_ windows: [AXUIElement]?, _ reason: String?, missing: String? = nil, active: String? = nil) {
+            var misses: [String] = []
+            let result = DesktopInput.soleStandardWindow(windows, matching: pinned, read: { item, key in
+                let name = key as String
+                if name == missing { return nil }
+                if name == kAXSubroleAttribute {
+                    return (CFEqual(item, dialog) ? kAXDialogSubrole : kAXStandardWindowSubrole) as CFString
+                }
+                return NSNumber(value: name == active)
+            }, miss: { misses.append($0.rawValue) })
+            XCTAssertEqual(misses, reason.map { [$0] } ?? [])
+            XCTAssertEqual(result.map { CFEqual($0, pinned) }, reason == nil ? true : nil)
+        }
+        check([pinned], nil)
+        check([dialog, pinned], nil)
+        check(nil, "windowList")
+        check([], "noDocument")
+        check([dialog], "noDocument")
+        check([pinned, other], "multipleDocuments")
+        check([other], "differentDocument")
+        check([pinned], "windowRole", missing: kAXSubroleAttribute)
+        for flag in [kAXFocusedAttribute, kAXModalAttribute, kAXMainAttribute] {
+            check([pinned, dialog], "windowRole", missing: flag)
+            check([pinned, dialog], "windowRole", active: flag)
+        }
+    }
+
     func testWindowRequiresReadableChildrenAndNoSheet() {
         XCTAssertTrue(DesktopInput.permitsWindowChild(role: "AXButton"))
         XCTAssertFalse(DesktopInput.permitsWindowChild(role: "AXSheet"))

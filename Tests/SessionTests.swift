@@ -451,14 +451,14 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(next.sink.actions.isEmpty)
         host.enableControl(for: try XCTUnwrap(host.controlRequest))
         try await until { client.grant != nil }
-        next.captureMiss = (.beforeEncode, .windows)
+        next.captureMiss = (.afterEncode, .multipleDocuments)
         next.failed?()
         try await until { client.video == nil }
         #if DEBUG
         XCTAssertTrue(host.history.incidents.last?.contains("captureFailed") == true)
         XCTAssertTrue(client.history.incidents.last?.contains("captureFailed") == true)
-        XCTAssertTrue(host.history.incidents.last?.contains("capture=beforeEncode window=windows") == true)
-        XCTAssertFalse(client.history.report.contains("window=windows"))
+        XCTAssertTrue(host.history.incidents.last?.contains("capture=afterEncode window=multipleDocuments") == true)
+        XCTAssertFalse(client.history.report.contains("window=multipleDocuments"))
         #endif
     }
 

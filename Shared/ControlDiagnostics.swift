@@ -17,7 +17,8 @@ enum InputFailure: String, Error {
 enum WindowMiss: String {
     case currentUnavailable, currentMismatch
     case lookup, application, focus, geometry, localHit, systemHit, hitMismatch, document
-    case main, windows, changed, children, inventory, occlusion
+    case main, changed, children, inventory, occlusion
+    case windowList, windowRole, noDocument, multipleDocuments, differentDocument
 }
 
 // A Dock tap can first miss the exposed-window check. Keep both stages.
