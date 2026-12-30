@@ -657,12 +657,19 @@ final class DesktopInput: InputSink {
     // Resolve the target twice, including immediately before activation.
     // Never deliver the selecting tap into the destination.
     struct AppAction {
+        enum Kind { case dock, window, offscreenDock, returning, refusedReturn }
         var destination: Foreground? = nil
         var launch: DockLaunch? = nil
-        var windowTap = false
-        var offscreenDock = false
-        var returning = false
+        var kind: Kind = .dock
         let press: (_ stillValid: () -> Bool) -> Bool
+
+        // A recognized attempt to leave the current app must never become
+        // an ordinary miss with queued input still going to that app.
+        static func dockReturn(_ target: Foreground, verified: Bool,
+                               press: @escaping (_ stillValid: () -> Bool) -> Bool) -> Self {
+            guard verified else { return Self(kind: .refusedReturn) { _ in false } }
+            return Self(destination: target, kind: .returning, press: press)
+        }
     }
 
     static func permitsDockTarget(_ bundle: String, owner: pid_t, from: pid_t, matches: Int) -> Bool {
@@ -859,7 +866,7 @@ final class DesktopInput: InputSink {
         guard display.contains(point), !from.frame.contains(point) else { return nil }
         #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
         if let target = exposedWindow(at: point, from: from) {
-            return AppAction(destination: target, windowTap: true) { stillValid in
+            return AppAction(destination: target, kind: .window) { stillValid in
                 guard let app = NSRunningApplication(processIdentifier: target.owner),
                       exposedWindow(at: point, from: from) == target,
                       DisplayStream.unlocked, !IsSecureEventInputEnabled(), stillValid() else { return false }
@@ -877,10 +884,10 @@ final class DesktopInput: InputSink {
         #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
         if let returning, let original = returning.returnApplication,
            original.bundleURL?.standardizedFileURL == url {
-            guard matches == [original], let bundle = original.bundleIdentifier,
-                  permitsDockTarget(bundle, owner: returning.owner, from: from.owner, matches: matches.count),
-                  display.contains(returning.frame), returning.canReturn(to: original) else { return nil }
-            return AppAction(destination: returning, returning: true) { stillValid in
+            let verified = matches == [original] && original.bundleIdentifier.map {
+                permitsDockTarget($0, owner: returning.owner, from: from.owner, matches: matches.count)
+            } == true && display.contains(returning.frame) && returning.canReturn(to: original)
+            return AppAction.dockReturn(returning, verified: verified) { stillValid in
                 guard instances() == [original], let (hit, current) = dockItem(at: point),
                       CFEqual(hit, item), current == url, returning.canReturn(to: original),
                       DisplayStream.unlocked, !IsSecureEventInputEnabled(), stillValid() else { return false }
@@ -950,15 +957,17 @@ final class DesktopInput: InputSink {
         }
         guard disposableTarget() else { return nil }
         #endif
-        let offscreen = !list.contains {
-            $0[kCGWindowNumber as String] as? CGWindowID == id && $0[kCGWindowIsOnscreen as String] as? Bool == true
+        func offscreen(_ rows: [[String: Any]]) -> Bool {
+            uniqueOffscreenWindow(rows, owner: app.processIdentifier, id: id, bounds: frame)
         }
-        return AppAction(destination: next, offscreenDock: offscreen) { stillValid in
+        let away = offscreen(list)
+        return AppAction(destination: next, kind: away ? .offscreenDock : .dock) { stillValid in
             #if DEBUG && LOCAL_CALCULATOR_SETUP
             guard disposableTarget() else { return false }
             #endif
             guard next.soleApplication == app, !app.isTerminated, windowFrame(only) == frame,
                   let fresh = inventory(), dockWindow(in: fresh, owner: app.processIdentifier, frame: frame) == id,
+                  offscreen(fresh) == away,
                   let (hit, current) = dockItem(at: point), CFEqual(hit, item), current == url,
                   stillValid() else { return false }
             return AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success

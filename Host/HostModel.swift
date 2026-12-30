@@ -56,6 +56,7 @@ final class HostModel: ObservableObject {
         let display: CGDirectDisplayID
         var observer: AnyCancellable?
         var changed = false
+        var abort: (() -> Void)?
         init(_ origin: Focus, destination: Focus, display: CGDirectDisplayID) {
             self.origin = origin
             self.destination = destination
@@ -323,7 +324,11 @@ final class HostModel: ObservableObject {
                     if self.desktopControl, case .click(let point) = packet.action,
                        let from = self.approvedFocus, self.source?.foreground == from,
                        let selection = self.navigation.appAction(point, from, previous?.origin) {
-                        if selection.returning {
+                        if selection.kind == .refusedReturn {
+                            self.stopSharing(.switchFailed)
+                            return
+                        }
+                        if selection.kind == .returning {
                             guard let previous, !previous.changed, previous.destination == from,
                                   previous.display == self.navigation.displayID(),
                                   selection.destination == previous.origin,
@@ -335,11 +340,11 @@ final class HostModel: ObservableObject {
                               control.eligible(), !control.interrupted,
                               self.navigation.current() == from else { self.stopSharing(.switchFailed); return }
                         #if DEBUG
-                        self.history.note(selection.windowTap ? .windowSelection : .dock)
+                        self.history.note(selection.kind == .window ? .windowSelection : .dock)
                         #endif
                         self.transition(control, from: from, to: selection.destination, moving: false,
                                         selection: selection, sent: packet.sent,
-                                        returning: selection.returning ? previous : nil)
+                                        returning: selection.kind == .returning ? previous : nil)
                         return
                     }
                     #if DEBUG
@@ -650,10 +655,17 @@ final class HostModel: ObservableObject {
             }
         }
         transferToken = token
+        returning?.abort = { [weak self] in
+            guard let self, self.transferToken == token else { return }
+            self.stopSharing(.switchFailed)
+        }
         var origin: ReturnWindow?
-        if selection?.offscreenDock == true, let target, let pin = navigation.dockOrigin(from) {
+        if selection?.kind == .offscreenDock, let target, let pin = navigation.dockOrigin(from) {
             let candidate = ReturnWindow(pin, destination: target, display: displayID)
-            candidate.observer = source?.retainFocusObserver { [weak candidate] in candidate?.changed = true }
+            candidate.observer = source?.retainFocusObserver { [weak candidate] in
+                candidate?.changed = true
+                candidate?.abort?()
+            }
             if candidate.observer != nil { origin = candidate }
         }
         if let target, target.visibleSelection {

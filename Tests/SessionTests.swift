@@ -1383,7 +1383,9 @@ final class SessionTests: XCTestCase {
 
     @MainActor
     func testDesktopDockReturnBelongsOnlyToTheNextUninterruptedGrant() async throws {
-        enum Route: CaseIterable { case success, changedBefore, changedDuring, failed, disable, disconnect, miss }
+        enum Route: CaseIterable {
+            case success, changedBefore, changedDuring, changedBeforeFrame, invalidInventory, failed, disable, disconnect, miss
+        }
         for route in Route.allCases {
             let first = SyntheticSource(.display), second = SyntheticSource(.display), back = SyntheticSource(.display)
             let a = try XCTUnwrap(first.focus)
@@ -1401,7 +1403,7 @@ final class SessionTests: XCTestCase {
             }, appAction: { point, from, previous in
                 if from == a {
                     XCTAssertNil(previous)
-                    return DesktopInput.AppAction(destination: b, offscreenDock: true) { valid in
+                    return DesktopInput.AppAction(destination: b, kind: .offscreenDock) { valid in
                         guard valid() else { return false }
                         current = b
                         return true
@@ -1413,7 +1415,7 @@ final class SessionTests: XCTestCase {
                     return nil
                 }
                 XCTAssertEqual(previous, a)
-                return DesktopInput.AppAction(destination: a, returning: true) { valid in
+                return DesktopInput.AppAction.dockReturn(a, verified: route != .invalidInventory) { valid in
                     guard valid() else { return false }
                     presses += 1
                     if route == .failed { return false }
@@ -1465,6 +1467,24 @@ final class SessionTests: XCTestCase {
                 continue
             }
             XCTAssertTrue(client.send(.text("stale")))
+            if route == .invalidInventory {
+                try await until { host.sharing == nil && !client.hasPicture && first.focusChanged == nil }
+                XCTAssertNil(client.outsideTap)
+                XCTAssertFalse(host.controlEnabled || client.desktopControl)
+                XCTAssertTrue(second.sink.actions.isEmpty)
+                XCTAssertEqual(presses, 0)
+                continue
+            }
+            if route == .changedBeforeFrame {
+                try await until { back.deliver != nil }
+                first.focusChanged?()
+                XCTAssertNil(host.sharing)
+                back.deliver?(frame) { XCTFail("Frame after focus loss acknowledged") }
+                try await until { host.sharing == nil && !client.hasPicture && !client.switching }
+                XCTAssertFalse(host.displayed || host.controlEnabled || client.desktopControl)
+                XCTAssertTrue(back.sink.actions.isEmpty && second.sink.actions.isEmpty)
+                continue
+            }
             if route == .success {
                 try await until { back.deliver != nil }
                 XCTAssertFalse(client.hasPicture || client.desktopControl || host.controlEnabled)
