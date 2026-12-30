@@ -1635,9 +1635,10 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(before.sink.actions.isEmpty && after.sink.actions.isEmpty)
         XCTAssertEqual(activations, 1)
         #if DEBUG
-        XCTAssertTrue(host.history.report.contains("ignoredOutside#1 window=inventory"))
+        XCTAssertTrue(host.history.report.contains("ignoredOutside#1 window=inventory dock=window"))
         XCTAssertFalse(host.history.report.contains("window=application"))
         XCTAssertFalse(client.history.report.contains("window=inventory"))
+        XCTAssertFalse(client.history.report.contains("dock=window"))
         #endif
         let firstClick = RemoteAction.click(CGPoint(x: 0.5, y: 0.5))
         XCTAssertTrue(client.send(firstClick))
