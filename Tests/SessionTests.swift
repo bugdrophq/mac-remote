@@ -1274,7 +1274,7 @@ final class SessionTests: XCTestCase {
                     wrong.deliver?(frame) { XCTFail("Wrong display sent") }
                 }
                 return wrong
-            }, appAction: { _, _, _ in
+            }, appAction: { _, _, _, _ in
                 DesktopInput.AppAction(destination: b) { valid in
                     switch change {
                     case .slowLookup: Thread.sleep(forTimeInterval: 0.55)
@@ -1343,7 +1343,7 @@ final class SessionTests: XCTestCase {
         let nav = HostModel.Navigation(current: { source.focus }, desktopCapture: { _, _ in
             XCTFail("No matching activation or window")
             return source
-        }, appAction: { _, _, _ in
+        }, appAction: { _, _, _, _ in
             DesktopInput.AppAction(launch: launch) { valid in
                 guard valid(), source.stopped else { return false }
                 presses += 1
@@ -1404,7 +1404,7 @@ final class SessionTests: XCTestCase {
             let dock = RemoteAction.click(CGPoint(x: 0.4, y: 0.95))
             let nav = HostModel.Navigation(current: { current }, valid: { _ in true }, desktopCapture: { focus, _ in
                 focus == b ? second : back
-            }, appAction: { point, from, previous in
+            }, appAction: { point, from, previous, _ in
                 if from == a {
                     XCTAssertNil(previous)
                     return DesktopInput.AppAction(destination: b, kind: .offscreenDock) { valid in
@@ -1559,8 +1559,9 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(id, CGMainDisplayID())
             XCTAssertEqual(b, focus)
             return after
-        }, appAction: { point, from, _ in
-            guard point == dockPoint, from == a else { return nil }
+        }, appAction: { point, from, _, miss in
+            guard point == dockPoint, from == a else { miss(.inventory); return nil }
+            if !visible { miss(.application) } // Dock activation still succeeds.
             return DesktopInput.AppAction(destination: b) { valid in
                 guard valid() else { return false }
                 XCTAssertTrue(before.stopped)
@@ -1631,6 +1632,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(activations, 1)
         #if DEBUG
         XCTAssertTrue(host.history.report.contains("ignoredOutside#1 window=inventory"))
+        XCTAssertFalse(host.history.report.contains("window=application"))
         XCTAssertFalse(client.history.report.contains("window=inventory"))
         #endif
         let firstClick = RemoteAction.click(CGPoint(x: 0.5, y: 0.5))

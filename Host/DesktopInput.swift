@@ -452,24 +452,29 @@ final class DesktopInput: InputSink {
         // For a tap on a visible document, the point identifies the window.
         // Require that exact document to be the only one on screen. This
         // cannot by itself authorize a selection from the Dock.
-        func visibleDocument(at point: CGPoint? = nil) -> Bool {
+        func visibleDocument(at point: CGPoint? = nil, miss: (WindowMiss) -> Void = { _ in }) -> Bool {
             let ax = AXUIElementCreateApplication(owner)
             guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success,
-                  sameField(element, focused(ax)),
-                  sameField(element, attribute(ax, kAXMainWindowAttribute as CFString)),
-                  let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
-                  sameField(element, soleStandardWindow(windows)), windowFrame(element) == frame,
-                  attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false,
-                  let children = attribute(element, kAXChildrenAttribute as CFString) as? [AXUIElement],
-                  children.allSatisfy({ permitsWindowChild(role: attribute($0, kAXRoleAttribute as CFString) as? String) }),
-                  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                        kCGNullWindowID) as? [[String: Any]] else { return false }
-            guard visibleInventory(list) else { return false }
+                  sameField(element, focused(ax)) else { miss(.focus); return false }
+            guard sameField(element, attribute(ax, kAXMainWindowAttribute as CFString))
+            else { miss(.main); return false }
+            guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
+                  sameField(element, soleStandardWindow(windows)) else { miss(.windows); return false }
+            guard windowFrame(element) == frame, attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false
+            else { miss(.changed); return false }
+            guard let children = attribute(element, kAXChildrenAttribute as CFString) as? [AXUIElement],
+                  children.allSatisfy({ permitsWindowChild(role: attribute($0, kAXRoleAttribute as CFString) as? String) })
+            else { miss(.children); return false }
+            guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                        kCGNullWindowID) as? [[String: Any]],
+                  visibleInventory(list) else { miss(.inventory); return false }
             guard let point else { return true }
             let docks = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
             let dock = docks.count == 1 && docks[0].bundleURL?.path == "/System/Library/CoreServices/Dock.app"
                 ? docks[0].processIdentifier : nil
-            return exposed(in: list, at: point, display: CGDisplayBounds(CGMainDisplayID()), systemDock: dock)
+            guard exposed(in: list, at: point, display: CGDisplayBounds(CGMainDisplayID()), systemDock: dock)
+            else { miss(.occlusion); return false }
+            return true
         }
 
         func visibleInventory(_ list: [[String: Any]]) -> Bool {
@@ -845,41 +850,49 @@ final class DesktopInput: InputSink {
     }
 
     #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
-    private static func exposedWindow(at point: CGPoint, from: Foreground) -> Foreground? {
+    private static func exposedWindow(at point: CGPoint, from: Foreground,
+                                      miss: (WindowMiss) -> Void = { _ in }) -> Foreground? {
         let display = CGDisplayBounds(CGMainDisplayID())
         let number = NSWindow.windowNumber(at: appKitPoint(point, primaryHeight: display.height),
                                            belowWindowWithWindowNumber: 0)
         guard let id = CGWindowID(exactly: number), id != 0, display.contains(point), !from.frame.contains(point),
               let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
-              list.count == 1, let row = list.first, let pid = row[kCGWindowOwnerPID as String] as? pid_t,
-              let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
+              list.count == 1, let row = list.first, let pid = row[kCGWindowOwnerPID as String] as? pid_t
+        else { miss(.lookup); return nil }
+        guard let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
               !app.isHidden, !app.isActive, !app.isTerminated, let name = app.localizedName,
               let bundle = app.bundleIdentifier, permitsOtherApp(bundle, owner: pid, from: from.owner)
-        else { return nil }
+        else { miss(.application); return nil }
         let ax = AXUIElementCreateApplication(pid)
         var local: AXUIElement?, global: AXUIElement?
         var hitOwner: pid_t = 0
         let x = Float(point.x), y = Float(point.y)
-        guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success, let window = focused(ax),
-              let frame = windowFrame(window), display.contains(frame), !frame.isEmpty,
-              acceptsHit(row, number: number, point: point, owner: pid, window: id, bounds: frame),
-              AXUIElementCopyElementAtPosition(ax, x, y, &local) == .success, let local,
-              AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success,
-              let global, CFEqual(global, local), AXUIElementGetPid(global, &hitOwner) == .success,
-              hitOwner == pid, sameField(window, attribute(local, kAXWindowAttribute as CFString))
-        else { return nil }
+        guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success, let window = focused(ax)
+        else { miss(.focus); return nil }
+        guard let frame = windowFrame(window), display.contains(frame), !frame.isEmpty,
+              acceptsHit(row, number: number, point: point, owner: pid, window: id, bounds: frame)
+        else { miss(.geometry); return nil }
+        guard AXUIElementCopyElementAtPosition(ax, x, y, &local) == .success, let local
+        else { miss(.localHit); return nil }
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success, let global
+        else { miss(.systemHit); return nil }
+        guard CFEqual(global, local), AXUIElementGetPid(global, &hitOwner) == .success, hitOwner == pid
+        else { miss(.hitMismatch); return nil }
+        guard sameField(window, attribute(local, kAXWindowAttribute as CFString))
+        else { miss(.document); return nil }
         var target = Foreground(name: name, owner: pid, window: id, frame: frame, element: window)
         target.visibleSelection = true
-        return target.visibleDocument(at: point) ? target : nil
+        return target.visibleDocument(at: point, miss: miss) ? target : nil
     }
     #endif
 
-    static func appAction(_ unit: CGPoint, from: Foreground, returning: Foreground?) -> AppAction? {
+    static func appAction(_ unit: CGPoint, from: Foreground, returning: Foreground?,
+                          miss: (WindowMiss) -> Void) -> AppAction? {
         let display = CGDisplayBounds(CGMainDisplayID())
         let point = CGPoint(x: display.minX + unit.x * display.width, y: display.minY + unit.y * display.height)
         guard display.contains(point), !from.frame.contains(point) else { return nil }
         #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
-        if let target = exposedWindow(at: point, from: from) {
+        if let target = exposedWindow(at: point, from: from, miss: miss) {
             return AppAction(destination: target, kind: .window) { stillValid in
                 guard let app = NSRunningApplication(processIdentifier: target.owner),
                       exposedWindow(at: point, from: from) == target,

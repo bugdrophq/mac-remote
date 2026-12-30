@@ -476,8 +476,11 @@ final class ViewingTests: XCTestCase {
             }
             verifySession()
             XCTAssertEqual(live.value as? String, prior)
+            let outside = app.staticTexts["outsideTap"]
+            XCTAssertFalse(outside.exists, "Previous tap was ignored before app selection")
             app.coordinate(withNormalizedOffset: CGVector(dx: point.x / app.frame.width,
                                                           dy: point.y / app.frame.height)).tap()
+            if outside.exists { return XCTFail("App selection was ignored. Check the Mac control report.") }
             try changedDesktop(from: prior)
             if handoff || exposed {
                 // A counter reset alone is insufficient proof of a new grant.
