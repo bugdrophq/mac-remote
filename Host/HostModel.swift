@@ -1105,14 +1105,17 @@ extension HostModel {
     private func redeem(_ token: OneUseOffer) {
         guard let arm = oneUse, arm.offer == token, restriction == nil, checkApproval(arm),
               arm.offer == token else { return }
-        arm.offer = nil
         switch token {
         case .view(let id):
             guard sharing == nil else { stopSharing(); return }
             let capture = navigation.desktopCapture(arm.target.focus, arm.target.display)
-            guard capture.target == .display, checkApproval(arm) else { stopSharing(); return }
+            // Keep the cancellation response available until the last
+            // synchronous check. Consume the decision before capture starts.
+            guard capture.target == .display, checkApproval(arm), arm.offer == token else { stopSharing(); return }
+            arm.offer = nil
             startCapture(capture, on: arm.target.display, stream: id)
         case .control(_, let stream):
+            arm.offer = nil
             guard stream == streamID, arm.allowsControl, let request = offer,
                   request.offersDesktop, request.foreground == arm.target.focus else { stopSharing(); return }
             grant(request, desktop: true)

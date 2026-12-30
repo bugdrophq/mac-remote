@@ -200,7 +200,7 @@ final class SessionTests: XCTestCase {
     @MainActor
     func testOneUseApproval() async throws {
         enum Route: CaseIterable {
-            case cancel, expired, changed, scoped, beforeFrame, viewing, expiredControl, expiryDuringGrant
+            case cancel, expired, changed, scoped, startup, beforeFrame, viewing, expiredControl, expiryDuringGrant
             case takeover, revoke, suspend, control, afterGrant, switched, interruptedSwitch
         }
         let frame = try await VideoTests.frame()
@@ -213,12 +213,17 @@ final class SessionTests: XCTestCase {
             let next = SyntheticSource(.display)
             next.selectedFrame = screen.selectedFrame
             next.entireDisplayID = screen.entireDisplayID
-            next.focus = SyntheticSource.makeFocus(2)
+            let destination = HostModel.Focus(name: "Reader", owner: getpid() + 1, window: 22,
+                frame: try XCTUnwrap(screen.focus).frame, element: AXUIElementCreateApplication(getpid() + 1))
+            next.focus = destination
             var changed: (() -> Void)?
             let nav = HostModel.Navigation(current: { current }, valid: { _ in true },
-                desktopCapture: { focus, _ in focus == screen.focus ? screen : next },
+                desktopCapture: { focus, _ in
+                    if route == .startup { monitor.interrupted = true }
+                    return focus == screen.focus ? screen : next
+                },
                 appAction: { _, _, _, _ in
-                    DesktopInput.AppAction(destination: next.focus!) { valid in
+                    DesktopInput.AppAction(destination: destination) { valid in
                         guard valid() else { return false }
                         current = next.focus
                         return true
@@ -254,8 +259,9 @@ final class SessionTests: XCTestCase {
             if route == .expired { now = now.advanced(by: .seconds(300)) }
             if route == .changed { current = SyntheticSource.makeFocus(2) }
             phone.redeem(view)
-            if [.cancel, .expired, .changed].contains(route) {
-                try await until { host.oneUse == nil }
+            if [.cancel, .expired, .changed, .startup].contains(route) {
+                try await until { host.oneUse == nil && !phone.startingView }
+                XCTAssertEqual(phone.state, .connected)
                 XCTAssertNil(screen.deliver)
                 XCTAssertNil(host.sharing)
                 continue

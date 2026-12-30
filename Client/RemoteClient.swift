@@ -75,6 +75,8 @@ struct RemoteClient: App {
                 Text("Mac connected").accessibilityIdentifier("authenticated")
                 if client.switching {
                     Text("Switching windows…")
+                } else if client.startingView {
+                    ProgressView("Starting the approved view…")
                 } else {
                     Text("Sharing is off").accessibilityIdentifier("viewOff")
                     if let offer = client.oneUseOffer, case .view = offer {

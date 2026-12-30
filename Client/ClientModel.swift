@@ -27,6 +27,10 @@ final class ClientModel: ObservableObject {
         return nil
     }
     var oneUseViewing: Bool { approval != nil && video != nil }
+    var startingView: Bool {
+        if case .starting = approval { return true }
+        return false
+    }
     @Published private(set) var inputMode = InputMode.tap
     @Published private(set) var grant: UUID?
     @Published private(set) var alternate: String?
@@ -228,7 +232,8 @@ final class ClientModel: ObservableObject {
                         self.approval = .controlling
                     } else {
                         guard approval == .controlling else { channel.close(); return }
-                        self.approval = notice?.reason == .switching ? .switching : .viewing
+                        let matched = notice?.matched(to: self.label, sent: self.sent)
+                        self.approval = matched?.reason == .switching ? .switching : .viewing
                     }
                 }
                 if desktop == true && (grant == nil || self.target != .display || only != nil || alternate != nil) {
