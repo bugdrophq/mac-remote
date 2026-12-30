@@ -57,6 +57,9 @@ final class ControlSession {
 
     private(set) var rejection: InputFailure?
     private(set) var releasedDrag = false
+    #if DEBUG
+    private(set) var dropBudget: PointerTiming.DropBudget?
+    #endif
 
     func ineligible(at now: ContinuousClock.Instant = .now) -> InputFailure? {
         guard active else { return .inactive }
@@ -76,9 +79,13 @@ final class ControlSession {
     func receive(_ packet: ControlPacket, now: Date = Date(), videoDeadline: ContinuousClock.Instant? = nil) -> Bool {
         delivery = nil
         outsideDeadline = nil
+        #if DEBUG
+        dropBudget = nil
+        #endif
         let age = now.timeIntervalSince(packet.sent)
         guard (-0.5...1.0).contains(age) else { return reject(age < -0.5 ? .clockAhead : .late) }
-        let actionDeadline = ContinuousClock.now.advanced(by: .seconds(min(0.5, 1 - age)))
+        let received = ContinuousClock.now
+        let actionDeadline = received.advanced(by: .seconds(min(0.5, 1 - age)))
         let deadline = min(actionDeadline, videoDeadline ?? actionDeadline)
         if let reason = ineligible() { return reject(reason) }
         guard packet.stream == stream, packet.grant == id else { return reject(.wrongGrant) }
@@ -94,7 +101,16 @@ final class ControlSession {
             sequence = packet.sequence
             return true
         }
+        #if DEBUG
+        let eligibleAt = ContinuousClock.now
+        #endif
         let handled = sink.perform(packet.action, before: deadline)
+        #if DEBUG
+        if case .drop = packet.action {
+            dropBudget = .init(videoLimited: deadline < actionDeadline, received: received.duration(to: deadline),
+                               eligible: eligibleAt.duration(to: deadline), finished: ContinuousClock.now.duration(to: deadline))
+        }
+        #endif
         // A multi-click can stop after the first pair of native events.
         delivery = sink.delivery
         guard handled else { return reject(sink.failure ?? .delivery) }

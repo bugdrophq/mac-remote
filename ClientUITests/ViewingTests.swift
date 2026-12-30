@@ -278,7 +278,8 @@ final class ViewingTests: XCTestCase {
         let dock = env["CHECK_DOCK"]
         let spaceReturn = ordinary && dock == "spaceReturn"
         let spaceDeparture = spaceReturn || (ordinary && dock == "spaceDeparture")
-        let readingReturn = dock == "readingReturn"
+        let twoSpaces = dock == "everyday"
+        let readingReturn = dock == "readingReturn" || twoSpaces
         let continuity = dock == "continuity" || readingReturn
         let exposed = env["CHECK_VISIBLE_WINDOW"] == "1"
         let dockReturn = ordinary && dock == "roundtrip"
@@ -373,8 +374,8 @@ final class ViewingTests: XCTestCase {
         XCTAssertFalse(app.buttons["Keyboard"].exists || app.buttons["Trackpad"].exists)
         app.buttons["Done"].tap()
         if dock != nil {
-            _ = try dockCenters(app, controlled: false, editor: handoff)
-            print(handoff ? "Three Dock icons located in view only." : "Both Dock icons located in view only.")
+            _ = try dockCenters(app, controlled: false, editor: handoff || twoSpaces)
+            print(handoff || twoSpaces ? "Three Dock icons located in view only." : "Both Dock icons located in view only.")
             if dock == "inspect" {
                 app.openControls()
                 app.buttons["Disconnect"].tap()
@@ -432,10 +433,17 @@ final class ViewingTests: XCTestCase {
             verifySession()
             XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
         }
-        func changedDesktop(from prior: String) throws {
-            let changed = NSPredicate(format: "value BEGINSWITH %@ AND value != %@", "Sent 0 · ", prior)
-            let ready = XCTNSPredicateExpectation(predicate: changed, object: live)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+        func changedDesktop(from prior: String, selection: Bool = false) throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+            while true {
+                if selection, app.staticTexts["outsideTap"].exists {
+                    return XCTFail("App selection was ignored. Check the Mac control report.")
+                }
+                if live.exists, let value = live.value as? String,
+                   value.hasPrefix("Sent 0 · "), value != prior { break }
+                guard ContinuousClock.now < deadline else { return XCTFail("No fresh desktop grant after transition") }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
             if continuity || dockReturn || spaceDeparture { try pinFreshDesktop() }
         }
         enum DockItem: Int { case safari, calculator, editor, blankEditor }
@@ -447,7 +455,7 @@ final class ViewingTests: XCTestCase {
                 XCTAssertTrue(readingReturn)
                 point = try exposedPatch(app, editor: item == .blankEditor,
                                          rotation: XCTUnwrap(dockRotation), check: verifySession)
-            } else if let scratchLine, item == .editor {
+            } else if let scratchLine, item == .editor, !twoSpaces {
                 let before = try XCTUnwrap(pinnedDesktopLabel)
                 XCTAssertEqual(prior, "Sent 5 · " + before)
                 XCTAssertEqual(enabled.value as? String, "Acknowledged 5")
@@ -466,18 +474,20 @@ final class ViewingTests: XCTestCase {
                 XCTAssertTrue(CGRect(x: 760, y: 191, width: 160, height: 80).contains(location))
                 print("Exposed heading verified. Check the unchanged article after activation.")
             } else {
-                let first = try dockCenters(app, controlled: true, editor: handoff)
-                let fresh = try dockCenters(app, controlled: true, editor: handoff)
-                for i in first.indices {
-                    XCTAssertLessThan(hypot(first[i].x - fresh[i].x, first[i].y - fresh[i].y), 3)
+                let includeEditor = handoff || twoSpaces
+                let stable = try ReadingPixels.settledDock(count: includeEditor ? 3 : 2) {
+                    verifySession()
+                    XCTAssertEqual(live.value as? String, prior)
+                    return try dockCenters(app, controlled: true, editor: includeEditor)
                 }
-                point = fresh[item.rawValue]
+                point = try XCTUnwrap(stable, "Dock moved between fresh readings")[item.rawValue]
             }
             verifySession()
             XCTAssertEqual(live.value as? String, prior)
+            XCTAssertFalse(app.staticTexts["outsideTap"].exists, "Previous tap was ignored before app selection")
             app.coordinate(withNormalizedOffset: CGVector(dx: point.x / app.frame.width,
                                                           dy: point.y / app.frame.height)).tap()
-            try changedDesktop(from: prior)
+            try changedDesktop(from: prior, selection: true)
             if handoff || exposed {
                 // A counter reset alone is insufficient proof of a new grant.
                 let old = prior.components(separatedBy: " · ")
@@ -488,8 +498,38 @@ final class ViewingTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["desktopControl"].exists)
             verifySession()
         }
+        func verifyArrival() throws {
+            guard twoSpaces else {
+                try verifyText("Juniper Harbor", app: app, surface: surface, check: verifySession)
+                return
+            }
+            let rotation = try XCTUnwrap(dockRotation), context = CIContext()
+            var prior = [String: [CGPoint]]()
+            for _ in 0..<6 {
+                verifySession()
+                XCTAssertFalse(app.textFields["remoteDraft"].exists || app.keyboards.firstMatch.exists)
+                let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
+                verifySession()
+                let (page, punctuatedLink, _) = try readArticle(CIImage(cgImage: image).oriented(rotation),
+                                                                context: context, screen: app.frame,
+                                                                frame: surface.frame, shortStrokes: true)
+                if punctuatedLink {
+                    prior = [:]
+                    continue
+                }
+                if ReadingPixels.stableArrival([prior, page]) { return }
+                prior = page
+            }
+            XCTFail("No stable arrival heading on the fresh article frames")
+        }
         if switchToCalculator {
-            if readingReturn || spaceDeparture {
+            if twoSpaces {
+                XCTAssertEqual(try confirmWindow(app, rect: editorRect(initialSurface), desktop: true), dockRotation)
+                try verifyText("Ferry guide", app: app, surface: surface) {
+                    XCTAssertTrue(!enabled.exists && app.state == .runningForeground && !app.alerts.firstMatch.exists)
+                }
+                print("Guide and editor view only. Check blank editor in front and Calculator offscreen.")
+            } else if readingReturn || spaceDeparture {
                 try verifyText("The morning ferry", app: app, surface: surface) {
                     XCTAssertTrue(!enabled.exists && app.state == .runningForeground && !app.alerts.firstMatch.exists)
                 }
@@ -505,13 +545,31 @@ final class ViewingTests: XCTestCase {
             verifySession()
             XCTAssertTrue(app.staticTexts["desktopControl"].exists)
             if continuity || spaceDeparture { try pinFreshDesktop() }
+            if twoSpaces {
+                try selectApp(.safari)
+                print("Guide selected. Check local file and single tab.")
+                Thread.sleep(forTimeInterval: 10)
+                try verifyText("Ferry guide", app: app, surface: surface, check: verifySession)
+                let link = try verifyText("Start reading", app: app, surface: surface, check: verifySession)
+                let scale = initialSurface.height / 1080
+                let desktop = CGPoint(x: 960 + (link.x - initialSurface.midX) / scale, y: link.y / scale)
+                XCTAssertTrue(CGRect(x: 1100, y: 315, width: 235, height: 180).contains(desktop))
+                let label = try XCTUnwrap(pinnedDesktopLabel)
+                verifySession()
+                XCTAssertTrue(live.value as? String == "Sent 0 · " + label && enabled.value as? String == "Acknowledged 0")
+                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: link.x, dy: link.y)).tap()
+                try verifyText("The morning ferry", app: app, surface: surface, check: verifySession)
+                XCTAssertTrue(live.value as? String == "Sent 1 · " + label && enabled.value as? String == "Acknowledged 1")
+                print("Guide link verified. Check distinct article at zero.")
+                Thread.sleep(forTimeInterval: 10)
+            }
             if readingReturn || spaceDeparture {
                 try scrollAndLink(display: true, connected: app, dockRotation: XCTUnwrap(dockRotation),
-                                  pinned: XCTUnwrap(pinnedDesktopLabel))
+                                  pinned: XCTUnwrap(pinnedDesktopLabel), preceding: twoSpaces ? 1 : 0)
                 print(spaceDeparture ? "Arrival verified. Check before changing Spaces." :
                       "Arrival verified. Confirm article and exposed blank editor.")
                 Thread.sleep(forTimeInterval: 12)
-                try verifyText("Juniper Harbor", app: app, surface: surface, check: verifySession)
+                try verifyArrival()
                 if readingReturn {
                     try selectApp(.blankEditor)
                     print("Editor selected. Check blank scratch, geometry and caret.")
@@ -903,6 +961,25 @@ final class ViewingTests: XCTestCase {
             XCTAssertEqual(after.y, before.y, accuracy: 3)
             print("Window moved left. Verify position, release and exposed arrival page.")
             Thread.sleep(forTimeInterval: 12)
+            if twoSpaces {
+                try selectApp(.calculator)
+                print("Calculator revisited. Check original result and third Space change.")
+                Thread.sleep(forTimeInterval: 10)
+                verifySession()
+                enlargeDesktop()
+                try verifyAnswer(expected)
+                verifySession()
+                XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
+                app.openControls()
+                app.buttons["Fit"].tap()
+                try selectApp(.editor)
+                print("Moved editor restored. Check fourth Space change and both lines.")
+                Thread.sleep(forTimeInterval: 12)
+                verifySession()
+                XCTAssertEqual(try confirmWindow(app, rect: rect.offsetBy(dx: dx, dy: 0), desktop: true), dockRotation)
+                try verifyText(scratchLine, app: app, surface: surface, enlarge: true, check: verifySession)
+                try verifyText("total " + expected, app: app, surface: surface, enlarge: true, check: verifySession)
+            }
         }
         if spaceReturn {
             verifySession()
@@ -918,7 +995,7 @@ final class ViewingTests: XCTestCase {
             try selectApp(.safari)
             print("Article selected. Check arrival unchanged.")
             Thread.sleep(forTimeInterval: 10)
-            try verifyText("Juniper Harbor", app: app, surface: surface, check: verifySession)
+            try verifyArrival()
             let point = try verifyText("Return to Cedar Island", app: app, surface: surface,
                                        enlarge: true, check: verifySession)
             let fit = editorRect(initialSurface).width / 610
@@ -1174,7 +1251,11 @@ final class ViewingTests: XCTestCase {
             try verifyAnswer(expected)
         }
         if integrated || disconnectLive || readingReturn || spaceDeparture {
-            if spaceReturn {
+            if twoSpaces {
+                verifySession()
+                XCTAssertEqual(seen.count, 9)
+                XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
+            } else if spaceReturn {
                 verifySession()
                 XCTAssertEqual(seen.count, 3)
                 XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
@@ -1197,7 +1278,7 @@ final class ViewingTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["viewOff"].exists)
             XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.buttons["Keyboard"].exists)
             XCTAssertFalse(app.staticTexts["desktopControl"].exists)
-            if disconnectLive || spaceDeparture {
+            if disconnectLive || spaceDeparture || twoSpaces {
                 let cleared = try pixels(app)
                 XCTAssertFalse(cleared.keypad || cleared.answers.contains("798") || cleared.answers.contains(expected))
             }
@@ -1214,9 +1295,8 @@ final class ViewingTests: XCTestCase {
                 app.buttons["Control report"].tap()
                 let labels = try archivePhoneReport(app)
                 XCTAssertTrue(labels.first == last)
-                if spaceDeparture {
-                    // Reports retain the disconnect and the last normal
-                    // transition. The first of three grants has rolled off.
+                if spaceDeparture || twoSpaces {
+                    // Only the last two intervals survive the disconnect.
                     XCTAssertTrue(labels.elementsEqual(seen.suffix(2).reversed()))
                 } else {
                     XCTAssertTrue(labels.allSatisfy { seen.contains($0) })
@@ -1947,6 +2027,40 @@ private extension XCTestCase {
         }
     }
 
+    // Keep the same article crop and scale before and after a switch.
+    func readArticle(_ upright: CIImage, context: CIContext, screen: CGRect, frame: CGRect,
+                     shortStrokes: Bool) throws -> ([String: [CGPoint]], Bool, CGImage) {
+        let request = VNRecognizeTextRequest()
+        request.usesLanguageCorrection = false
+        request.minimumTextHeight = 0.006
+        // The landscape article occupies the middle of the live
+        // surface. Enlarge its small link text before recognition.
+        let margin = shortStrokes ? 0.235 : 0.30
+        let crop = frame.intersection(screen.insetBy(dx: screen.width * margin, dy: 0))
+        let sx = upright.extent.width / screen.width, sy = upright.extent.height / screen.height
+        let rect = CGRect(x: crop.minX * sx, y: (screen.height - crop.maxY) * sy,
+                          width: crop.width * sx, height: crop.height * sy)
+        // The desktop recording and the live screenshot can have
+        // different backing scales. Read at four pixels per point.
+        let scale: CGFloat = shortStrokes ? 4 / sx : 2
+        let patch = upright.cropped(to: rect).transformed(by: .init(scaleX: scale, y: scale))
+        let pixels = try XCTUnwrap(context.createCGImage(patch, from: patch.extent))
+        try VNImageRequestHandler(cgImage: pixels, orientation: .up).perform([request])
+        let results = request.results ?? []
+        var matches = [String: [CGPoint]]()
+        for match in results {
+            guard let label = match.topCandidates(1).first?.string,
+                  ["The morning ferry", "Boarding pier", "Cross the bay", "Juniper Harbor"].contains(label)
+            else { continue }
+            let point = CGPoint(x: crop.minX + match.boundingBox.midX * crop.width,
+                                y: crop.minY + (1 - match.boundingBox.midY) * crop.height)
+            XCTAssertTrue(frame.contains(point))
+            matches[label, default: []].append(point)
+        }
+
+        return (matches, results.contains { $0.topCandidates(1).first?.string == "Cross the bay." }, pixels)
+    }
+
     @discardableResult
     func verifyText(_ expected: String, app: XCUIApplication, surface: XCUIElement,
                     enlarge: Bool = false, onMatch: ((CGImagePropertyOrientation) -> Void)? = nil,
@@ -2020,7 +2134,7 @@ private extension XCTestCase {
             evidence.lifetime = .keepAlways
             add(evidence)
         }
-        XCTFail("Could not verify two matching scratch lines in the returned video")
+        XCTFail("Could not verify matching text on two fresh frames")
         throw CocoaError(.fileReadUnknown)
     }
 }
@@ -2406,7 +2520,8 @@ final class ReadingTests: XCTestCase {
 
 private extension XCTestCase {
     func scrollAndLink(display: Bool, connected: XCUIApplication? = nil,
-                       dockRotation: CGImagePropertyOrientation? = nil, pinned: String? = nil) throws {
+                       dockRotation: CGImagePropertyOrientation? = nil, pinned: String? = nil,
+                       preceding: Int = 0) throws {
         continueAfterFailure = false
         let app = connected ?? XCUIApplication()
         if connected == nil { launchForMeasurement(app) }
@@ -2473,37 +2588,13 @@ private extension XCTestCase {
             let aligned = (screen.width > screen.height) == (image.width > image.height)
             let rotations: [CGImagePropertyOrientation] = rotation.map { [$0] } ?? (aligned ? [.up, .down] : [.right, .left])
             for direction in rotations {
-                let request = VNRecognizeTextRequest()
-                request.usesLanguageCorrection = false
-                request.minimumTextHeight = 0.006
-                // The landscape article occupies the middle of the live
-                // surface. Enlarge its small link text before recognition.
-                let margin = shortStrokes ? 0.235 : 0.30
-                let crop = frame.intersection(screen.insetBy(dx: screen.width * margin, dy: 0))
                 let upright = CIImage(cgImage: image).oriented(direction)
-                let sx = upright.extent.width / screen.width, sy = upright.extent.height / screen.height
-                let rect = CGRect(x: crop.minX * sx, y: (screen.height - crop.maxY) * sy,
-                                  width: crop.width * sx, height: crop.height * sy)
-                // The desktop recording and the live screenshot can have
-                // different backing scales. Read at four pixels per point.
-                let scale: CGFloat = shortStrokes ? 4 / sx : 2
-                let patch = upright.cropped(to: rect).transformed(by: .init(scaleX: scale, y: scale))
-                let pixels = try XCTUnwrap(context.createCGImage(patch, from: patch.extent))
-                try VNImageRequestHandler(cgImage: pixels, orientation: .up).perform([request])
-                var matches = [String: [CGPoint]]()
-                for match in request.results ?? [] {
-                    guard let label = match.topCandidates(1).first?.string, [first, pier, link, last].contains(label)
-                    else { continue }
-                    let point = CGPoint(x: crop.minX + match.boundingBox.midX * crop.width,
-                                        y: crop.minY + (1 - match.boundingBox.midY) * crop.height)
-                    XCTAssertTrue(frame.contains(point))
-                    matches[label, default: []].append(point)
-                }
+                let (matches, dot, pixels) = try readArticle(upright, context: context, screen: screen, frame: frame,
+                                                            shortStrokes: shortStrokes)
                 XCTAssertTrue(matches.values.allSatisfy { $0.count == 1 })
                 var points = matches.compactMapValues(\.first)
                 if dockRotation != nil, points[pier] != nil {
-                    let dot = request.results?.contains { $0.topCandidates(1).first?.string == link + "." }
-                    print("Reading pier", points[link] != nil ? "exact" : dot == true ? "punctuation" : "no link")
+                    print("Reading pier", points[link] != nil ? "exact" : dot ? "punctuation" : "no link")
                 }
                 if let prior = recheck {
                     let target = try ReadingPixels.freshLink(piers: matches[pier] ?? [],
@@ -2661,8 +2752,9 @@ private extension XCTestCase {
             XCTAssertTrue(stopped)
         }
 
-        var scrollCount = 0
+        var scrollCount = preceding
         for step in 1...(roundTrip ? 16 : 14) {
+            let command = step + preceding
             check(granted: true)
             if let grant { XCTAssertTrue(live.value as? String == "Sent \(scrollCount) · " + grant) }
             let prior = control.value as? String
@@ -2674,19 +2766,19 @@ private extension XCTestCase {
             at(reverse ? end : bottom).press(forDuration: 0.05, thenDragTo: at(reverse ? bottom : end))
             #if DEBUG
             if shortStrokes {
-                let ack = NSPredicate(format: "value == %@", "Acknowledged \(step)")
+                let ack = NSPredicate(format: "value == %@", "Acknowledged \(command)")
                 let received = XCTNSPredicateExpectation(predicate: ack, object: control)
                 XCTAssertEqual(XCTWaiter.wait(for: [received], timeout: 3), .completed)
             }
             #endif
             Thread.sleep(forTimeInterval: 0.35)
             check(granted: true)
-            scrollCount = step
-            if let grant { XCTAssertTrue(live.value as? String == "Sent \(step) · " + grant) }
+            scrollCount = command
+            if let grant { XCTAssertTrue(live.value as? String == "Sent \(command) · " + grant) }
             #if DEBUG
             let receipt = try XCTUnwrap(control.value as? String)
             XCTAssertTrue(receipt.hasPrefix("Acknowledged ") && receipt != prior)
-            if shortStrokes { XCTAssertEqual(receipt, "Acknowledged \(step)") }
+            if shortStrokes { XCTAssertEqual(receipt, "Acknowledged \(command)") }
             print("Reading scroll " + receipt)
             #endif
             page = try read()

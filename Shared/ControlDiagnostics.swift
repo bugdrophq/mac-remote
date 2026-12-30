@@ -1,7 +1,7 @@
 import Foundation
 
 // Local detail only. Never encode the underlying system error or element.
-enum InputFailure: String {
+enum InputFailure: String, Error {
     case late, clockAhead, inactive, unavailable, dragTimeout, wrongGrant, outOfOrder, invalidAction, delivery
     case articleChanged, editorChanged, takeover, monitor, permission, locked, secureInput, inactiveApp
     case modifier, foreground, focus, windowRole, windowChildren, windowGeometry
@@ -11,6 +11,23 @@ enum InputFailure: String {
     case deadline, outsideEditor, outsideArticle, unsupported, notButton, buttonSetup, buttonPress, buttonUnconfirmed
     case listTarget, listChanged, listWrite, listUnconfirmed
 }
+
+// Mac-local classification of a failed window check during selection or
+// capture. A successful Dock fallback discards the preliminary miss.
+enum WindowMiss: String {
+    case currentUnavailable, currentMismatch
+    case lookup, application, focus, geometry, localHit, systemHit, hitMismatch, document
+    case main, windows, changed, children, inventory, occlusion
+}
+
+// A Dock tap can first miss the exposed-window check. Keep both stages.
+struct SelectionMiss {
+    enum Dock: String { case hit, launch, application, window, geometry, inventory, occlusion }
+    var window: WindowMiss?
+    var dock: Dock?
+}
+
+enum CapturePhase: String { case session, beforeEncode, afterEncode }
 
 enum ControlReason: String, Codable {
     case outside, target, focus, takeover, timeout, unavailable, unsupported, unknown
@@ -91,6 +108,11 @@ struct GestureSummary {
 // Reading and switched desktop grants. Sample the queue independently of input, without
 // recording event times, coordinates, page data or keyboard cadence.
 final class PointerTiming {
+    struct DropBudget {
+        let videoLimited: Bool
+        let received, eligible, finished: Duration
+    }
+    var drop: DropBudget?
     private var due: ContinuousClock.Instant?
     private var queueDelay = Duration.zero
     private var longestCheck = Duration.zero
@@ -132,7 +154,7 @@ final class PointerTiming {
     }
 
     var summary: String? {
-        guard oldestScroll != nil || oldestClick != nil else { return nil }
+        guard oldestScroll != nil || oldestClick != nil || drop != nil else { return nil }
         func band(_ d: Duration) -> String {
             if d < .zero { return "ahead" }
             for ms in [50, 100, 250, 500, 1000] where d < .milliseconds(ms) { return "<\(ms)ms" }
@@ -141,7 +163,12 @@ final class PointerTiming {
         let click = oldestClick.map { "peakClickAge=\(band($0)) " } ?? ""
         let body = longestClickBody.map { "peakClickBody=\(band($0)) " } ?? ""
         let scroll = oldestScroll.map { "peakScrollAge=\(band($0)) " } ?? ""
-        return click + body + scroll + "peakQueueDelay=\(band(queueDelay)) " +
+        func remaining(_ duration: Duration) -> String { duration <= .zero ? "expired" : band(duration) }
+        let budget = drop.map {
+            "dropLimit=\($0.videoLimited ? "video" : "input") remainingAtReceipt=\(remaining($0.received)) " +
+            "afterEligibility=\(remaining($0.eligible)) afterDeliveryCheck=\(remaining($0.finished)) "
+        } ?? ""
+        return click + body + scroll + budget + "peakQueueDelay=\(band(queueDelay)) " +
             "peakCaptureCheck=\(band(longestCheck)) complete=\(samples) encodeStarts=\(encoded)"
     }
 }
@@ -232,9 +259,14 @@ final class ControlHistory {
         if motion { lastMotion = (kind, start ?? sequence) }
     }
 
-    func ignoreOutside(_ sequence: UInt64) {
+    func ignoreOutside(_ sequence: UInt64, miss: SelectionMiss = SelectionMiss()) {
         ignored += 1
-        append("ignoredOutside#\(sequence)")
+        append("ignoredOutside#\(sequence)" + (miss.window.map { " window=\($0.rawValue)" } ?? "") +
+               (miss.dock.map { " dock=\($0.rawValue)" } ?? ""))
+    }
+
+    func captureMiss(_ phase: CapturePhase, _ window: WindowMiss) {
+        append("capture=\(phase.rawValue) window=\(window.rawValue)")
     }
 
     func gesture(_ g: GestureSummary, before: UInt64, after: UInt64) {

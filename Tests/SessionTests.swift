@@ -160,6 +160,7 @@ final class SessionTests: XCTestCase {
         var canRequestControl = true
         var missingInput = false
         var selectedFrame: CGRect?
+        var captureMiss: (CapturePhase, WindowMiss)?
         var entireDisplayID: CGDirectDisplayID?
         var focus: DesktopInput.Foreground? = SyntheticSource.makeFocus(1)
         var foreground: DesktopInput.Foreground? { target == .display ? focus : nil }
@@ -450,11 +451,14 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(next.sink.actions.isEmpty)
         host.enableControl(for: try XCTUnwrap(host.controlRequest))
         try await until { client.grant != nil }
+        next.captureMiss = (.beforeEncode, .windows)
         next.failed?()
         try await until { client.video == nil }
         #if DEBUG
         XCTAssertTrue(host.history.incidents.last?.contains("captureFailed") == true)
         XCTAssertTrue(client.history.incidents.last?.contains("captureFailed") == true)
+        XCTAssertTrue(host.history.incidents.last?.contains("capture=beforeEncode window=windows") == true)
+        XCTAssertFalse(client.history.report.contains("window=windows"))
         #endif
     }
 
@@ -1274,7 +1278,7 @@ final class SessionTests: XCTestCase {
                     wrong.deliver?(frame) { XCTFail("Wrong display sent") }
                 }
                 return wrong
-            }, appAction: { _, _, _ in
+            }, appAction: { _, _, _, _ in
                 DesktopInput.AppAction(destination: b) { valid in
                     switch change {
                     case .slowLookup: Thread.sleep(forTimeInterval: 0.55)
@@ -1343,7 +1347,7 @@ final class SessionTests: XCTestCase {
         let nav = HostModel.Navigation(current: { source.focus }, desktopCapture: { _, _ in
             XCTFail("No matching activation or window")
             return source
-        }, appAction: { _, _, _ in
+        }, appAction: { _, _, _, _ in
             DesktopInput.AppAction(launch: launch) { valid in
                 guard valid(), source.stopped else { return false }
                 presses += 1
@@ -1404,7 +1408,7 @@ final class SessionTests: XCTestCase {
             let dock = RemoteAction.click(CGPoint(x: 0.4, y: 0.95))
             let nav = HostModel.Navigation(current: { current }, valid: { _ in true }, desktopCapture: { focus, _ in
                 focus == b ? second : back
-            }, appAction: { point, from, previous in
+            }, appAction: { point, from, previous, _ in
                 if from == a {
                     XCTAssertNil(previous)
                     return DesktopInput.AppAction(destination: b, kind: .offscreenDock) { valid in
@@ -1559,8 +1563,13 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(id, CGMainDisplayID())
             XCTAssertEqual(b, focus)
             return after
-        }, appAction: { point, from, _ in
-            guard point == dockPoint, from == a else { return nil }
+        }, appAction: { point, from, _, miss in
+            guard point == dockPoint, from == a else {
+                miss.window = .inventory
+                miss.dock = .window
+                return nil
+            }
+            if !visible { miss.window = .application } // Dock activation still succeeds.
             return DesktopInput.AppAction(destination: b) { valid in
                 guard valid() else { return false }
                 XCTAssertTrue(before.stopped)
@@ -1610,6 +1619,8 @@ final class SessionTests: XCTestCase {
         let grant = try XCTUnwrap(client.grant)
         XCTAssertTrue(client.send(.click(.zero))) // No app or verified Dock item.
         try await until { client.outsideTap == 1 }
+        XCTAssertEqual(client.grant, grant)
+        XCTAssertTrue(before.sink.actions.isEmpty)
         XCTAssertEqual(activations, 0)
         XCTAssertTrue(client.send(.click(dockPoint)))
         XCTAssertTrue(client.send(.click(CGPoint(x: 0.4, y: 0.4))))
@@ -1627,6 +1638,12 @@ final class SessionTests: XCTestCase {
         XCTAssertNotEqual(client.grant, grant)
         XCTAssertTrue(before.sink.actions.isEmpty && after.sink.actions.isEmpty)
         XCTAssertEqual(activations, 1)
+        #if DEBUG
+        XCTAssertTrue(host.history.report.contains("ignoredOutside#1 window=inventory dock=window"))
+        XCTAssertFalse(host.history.report.contains("window=application"))
+        XCTAssertFalse(client.history.report.contains("window=inventory"))
+        XCTAssertFalse(client.history.report.contains("dock=window"))
+        #endif
         let firstClick = RemoteAction.click(CGPoint(x: 0.5, y: 0.5))
         XCTAssertTrue(client.send(firstClick))
         try await until { client.applied == 1 }

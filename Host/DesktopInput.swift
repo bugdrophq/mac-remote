@@ -284,28 +284,29 @@ final class DesktopInput: InputSink {
         guard app.isActive else { return .inactiveApp }
         guard DisplayStream.unlocked else { return .locked }
         guard !IsSecureEventInputEnabled() else { return .secureInput }
-        guard ContinuousClock.now < deadline else { return .deadline }
-        guard AXUIElementSetAttributeValue(front, key, value) == .success else { return .windowWrite }
         // macOS animates the position change. No frame or subsequent
         // command is accepted while settling. End on any unexpected
         // geometry. Require exact AX and CG agreement before returning.
-        let limit = min(deadline, ContinuousClock.now.advanced(by: .milliseconds(300)))
         var prior = bounds
-        repeat {
+        return WindowDrag.commit(before: deadline, write: {
+            AXUIElementSetAttributeValue(front, key, value) == .success
+        }) {
             guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[String: Any]],
                   list.count == 1, let item = list.first,
                   let data = item[kCGWindowBounds as String] as? [String: Any],
                   let observed = CGRect(dictionaryRepresentation: data as CFDictionary),
                   matchesWindow(item, id: window, owner: app.processIdentifier, bounds: observed),
-                  WindowDrag.approaches(destination, from: prior, observed: observed) else { return .windowGeometry }
-            guard app.isActive else { return .inactiveApp }
-            guard !IsSecureEventInputEnabled() else { return .secureInput }
-            guard DisplayStream.unlocked else { return .locked }
-            if observed == destination { return windowFrame(front) == destination ? nil : .windowGeometry }
+                  WindowDrag.approaches(destination, from: prior, observed: observed)
+            else { return .failed(.windowGeometry) }
+            guard app.isActive else { return .failed(.inactiveApp) }
+            guard !IsSecureEventInputEnabled() else { return .failed(.secureInput) }
+            guard DisplayStream.unlocked else { return .failed(.locked) }
+            if observed == destination {
+                return windowFrame(front) == destination ? .confirmed : .failed(.windowGeometry)
+            }
             prior = observed
-            Thread.sleep(forTimeInterval: 0.004)
-        } while ContinuousClock.now < limit
-        return .windowSettle
+            return .pending
+        }
     }
 
     private(set) var movedWindow: Foreground?
@@ -367,6 +368,11 @@ final class DesktopInput: InputSink {
         var scratch: ScratchDocument?
         private(set) var continuingWindow = false
         var visibleSelection = false
+
+        func currentMiss(_ observed: Self?) -> WindowMiss? {
+            guard let observed else { return .currentUnavailable }
+            return observed == self ? nil : .currentMismatch
+        }
 
         func matchesCapture(original: Self?, bound: Self?) -> Bool {
             // Original focus records window identity. The input binding must
@@ -452,24 +458,29 @@ final class DesktopInput: InputSink {
         // For a tap on a visible document, the point identifies the window.
         // Require that exact document to be the only one on screen. This
         // cannot by itself authorize a selection from the Dock.
-        func visibleDocument(at point: CGPoint? = nil) -> Bool {
+        func visibleDocument(at point: CGPoint? = nil, miss: (WindowMiss) -> Void = { _ in }) -> Bool {
             let ax = AXUIElementCreateApplication(owner)
             guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success,
-                  sameField(element, focused(ax)),
-                  sameField(element, attribute(ax, kAXMainWindowAttribute as CFString)),
-                  let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
-                  sameField(element, soleStandardWindow(windows)), windowFrame(element) == frame,
-                  attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false,
-                  let children = attribute(element, kAXChildrenAttribute as CFString) as? [AXUIElement],
-                  children.allSatisfy({ permitsWindowChild(role: attribute($0, kAXRoleAttribute as CFString) as? String) }),
-                  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                        kCGNullWindowID) as? [[String: Any]] else { return false }
-            guard visibleInventory(list) else { return false }
+                  sameField(element, focused(ax)) else { miss(.focus); return false }
+            guard sameField(element, attribute(ax, kAXMainWindowAttribute as CFString))
+            else { miss(.main); return false }
+            guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
+                  sameField(element, soleStandardWindow(windows)) else { miss(.windows); return false }
+            guard windowFrame(element) == frame, attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false
+            else { miss(.changed); return false }
+            guard let children = attribute(element, kAXChildrenAttribute as CFString) as? [AXUIElement],
+                  children.allSatisfy({ permitsWindowChild(role: attribute($0, kAXRoleAttribute as CFString) as? String) })
+            else { miss(.children); return false }
+            guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                        kCGNullWindowID) as? [[String: Any]],
+                  visibleInventory(list) else { miss(.inventory); return false }
             guard let point else { return true }
             let docks = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
             let dock = docks.count == 1 && docks[0].bundleURL?.path == "/System/Library/CoreServices/Dock.app"
                 ? docks[0].processIdentifier : nil
-            return exposed(in: list, at: point, display: CGDisplayBounds(CGMainDisplayID()), systemDock: dock)
+            guard exposed(in: list, at: point, display: CGDisplayBounds(CGMainDisplayID()), systemDock: dock)
+            else { miss(.occlusion); return false }
+            return true
         }
 
         func visibleInventory(_ list: [[String: Any]]) -> Bool {
@@ -845,41 +856,49 @@ final class DesktopInput: InputSink {
     }
 
     #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
-    private static func exposedWindow(at point: CGPoint, from: Foreground) -> Foreground? {
+    private static func exposedWindow(at point: CGPoint, from: Foreground,
+                                      miss: (WindowMiss) -> Void = { _ in }) -> Foreground? {
         let display = CGDisplayBounds(CGMainDisplayID())
         let number = NSWindow.windowNumber(at: appKitPoint(point, primaryHeight: display.height),
                                            belowWindowWithWindowNumber: 0)
         guard let id = CGWindowID(exactly: number), id != 0, display.contains(point), !from.frame.contains(point),
               let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
-              list.count == 1, let row = list.first, let pid = row[kCGWindowOwnerPID as String] as? pid_t,
-              let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
+              list.count == 1, let row = list.first, let pid = row[kCGWindowOwnerPID as String] as? pid_t
+        else { miss(.lookup); return nil }
+        guard let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
               !app.isHidden, !app.isActive, !app.isTerminated, let name = app.localizedName,
               let bundle = app.bundleIdentifier, permitsOtherApp(bundle, owner: pid, from: from.owner)
-        else { return nil }
+        else { miss(.application); return nil }
         let ax = AXUIElementCreateApplication(pid)
         var local: AXUIElement?, global: AXUIElement?
         var hitOwner: pid_t = 0
         let x = Float(point.x), y = Float(point.y)
-        guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success, let window = focused(ax),
-              let frame = windowFrame(window), display.contains(frame), !frame.isEmpty,
-              acceptsHit(row, number: number, point: point, owner: pid, window: id, bounds: frame),
-              AXUIElementCopyElementAtPosition(ax, x, y, &local) == .success, let local,
-              AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success,
-              let global, CFEqual(global, local), AXUIElementGetPid(global, &hitOwner) == .success,
-              hitOwner == pid, sameField(window, attribute(local, kAXWindowAttribute as CFString))
-        else { return nil }
+        guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success, let window = focused(ax)
+        else { miss(.focus); return nil }
+        guard let frame = windowFrame(window), display.contains(frame), !frame.isEmpty,
+              acceptsHit(row, number: number, point: point, owner: pid, window: id, bounds: frame)
+        else { miss(.geometry); return nil }
+        guard AXUIElementCopyElementAtPosition(ax, x, y, &local) == .success, let local
+        else { miss(.localHit); return nil }
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success, let global
+        else { miss(.systemHit); return nil }
+        guard CFEqual(global, local), AXUIElementGetPid(global, &hitOwner) == .success, hitOwner == pid
+        else { miss(.hitMismatch); return nil }
+        guard sameField(window, attribute(local, kAXWindowAttribute as CFString))
+        else { miss(.document); return nil }
         var target = Foreground(name: name, owner: pid, window: id, frame: frame, element: window)
         target.visibleSelection = true
-        return target.visibleDocument(at: point) ? target : nil
+        return target.visibleDocument(at: point, miss: miss) ? target : nil
     }
     #endif
 
-    static func appAction(_ unit: CGPoint, from: Foreground, returning: Foreground?) -> AppAction? {
+    static func appAction(_ unit: CGPoint, from: Foreground, returning: Foreground?,
+                          miss: inout SelectionMiss) -> AppAction? {
         let display = CGDisplayBounds(CGMainDisplayID())
         let point = CGPoint(x: display.minX + unit.x * display.width, y: display.minY + unit.y * display.height)
         guard display.contains(point), !from.frame.contains(point) else { return nil }
         #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
-        if let target = exposedWindow(at: point, from: from) {
+        if let target = exposedWindow(at: point, from: from, miss: { miss.window = $0 }) {
             return AppAction(destination: target, kind: .window) { stillValid in
                 guard let app = NSRunningApplication(processIdentifier: target.owner),
                       exposedWindow(at: point, from: from) == target,
@@ -888,7 +907,7 @@ final class DesktopInput: InputSink {
             }
         }
         #endif
-        guard let (item, url) = dockItem(at: point) else { return nil }
+        guard let (item, url) = dockItem(at: point) else { miss.dock = .hit; return nil }
         func instances() -> [NSRunningApplication] {
             NSWorkspace.shared.runningApplications.filter {
                 $0.bundleURL?.standardizedFileURL == url && $0.activationPolicy == .regular
@@ -909,7 +928,7 @@ final class DesktopInput: InputSink {
         }
         #endif
         if matches.isEmpty {
-            guard let launch = DockLaunch(url), launch.canStart else { return nil }
+            guard let launch = DockLaunch(url), launch.canStart else { miss.dock = .launch; return nil }
             return AppAction(launch: launch) { stillValid in
                 guard let (hit, current) = dockItem(at: point), CFEqual(hit, item), current == url,
                       DockLaunch(current)?.bundle == launch.bundle, launch.canStart, stillValid() else { return false }
@@ -919,17 +938,18 @@ final class DesktopInput: InputSink {
         guard let app = matches.first, !app.isHidden, !app.isTerminated,
               let bundle = app.bundleIdentifier, let name = app.localizedName,
               permitsDockTarget(bundle, owner: app.processIdentifier, from: from.owner, matches: matches.count)
-        else { return nil }
+        else { miss.dock = .application; return nil }
         let ax = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(ax, 0.1)
         guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
-              let only = activationWindow(ax, listed: windows), let frame = windowFrame(only),
-              display.contains(frame), !frame.isEmpty,
-              attribute(only, kAXMinimizedAttribute as CFString) as? Bool == false else { return nil }
+              let only = activationWindow(ax, listed: windows) else { miss.dock = .window; return nil }
+        guard let frame = windowFrame(only), display.contains(frame), !frame.isEmpty,
+              attribute(only, kAXMinimizedAttribute as CFString) as? Bool == false
+        else { miss.dock = .geometry; return nil }
         func inventory() -> [[String: Any]]? {
             CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         }
-        guard let list = inventory() else { return nil }
+        guard let list = inventory() else { miss.dock = .inventory; return nil }
         #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
         let owner = app.processIdentifier
         if let candidate = VisibleDockCandidate(in: list, owner: owner, frame: frame) {
@@ -938,7 +958,7 @@ final class DesktopInput: InputSink {
             let probe = CGPoint(x: frame.minX + frame.width / 4, y: frame.minY + frame.height / 4)
             guard let target = exposedWindow(at: probe, from: from), target.owner == owner,
                   target.window == candidate.window, target.frame == frame, CFEqual(target.element, only)
-            else { return nil }
+            else { miss.dock = .occlusion; return nil }
             return AppAction(destination: target) { stillValid in
                 guard !app.isTerminated, instances() == [app],
                       let (hit, current) = dockItem(at: point), CFEqual(hit, item), current == url,
@@ -950,7 +970,8 @@ final class DesktopInput: InputSink {
             }
         }
         #endif
-        guard let id = dockWindow(in: list, owner: app.processIdentifier, frame: frame) else { return nil }
+        guard let id = dockWindow(in: list, owner: app.processIdentifier, frame: frame)
+        else { miss.dock = .inventory; return nil }
         let next = Foreground(name: name, owner: app.processIdentifier, window: id, frame: frame, element: only)
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         func disposableTarget() -> Bool {
@@ -1072,6 +1093,9 @@ final class DesktopInput: InputSink {
 
     private(set) var delivery: Delivery?
     private(set) var failure: InputFailure?
+    #if DEBUG
+    private(set) var captureMiss: WindowMiss?
+    #endif
 
     private func refuse(_ reason: InputFailure) -> Bool {
         failure = reason
@@ -1093,6 +1117,14 @@ final class DesktopInput: InputSink {
 
     var captureValid: Bool {
         failure = nil
+        #if DEBUG
+        captureMiss = nil
+        #endif
+        func record(_ miss: WindowMiss) {
+            #if DEBUG
+            captureMiss = miss
+            #endif
+        }
         guard trial?.current != false else { return refuse(.articleChanged) }
         guard document?.current != false else { return refuse(.editorChanged) }
         guard !interrupted else { return refuse(.takeover) }
@@ -1104,7 +1136,13 @@ final class DesktopInput: InputSink {
         guard CGEventSource.flagsState(.hidSystemState)
                 .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
         else { return refuse(.modifier) }
-        guard window != nil || Foreground.current(on: originalBounds) == foreground else { return refuse(.foreground) }
+        if window == nil {
+            guard let foreground else { return refuse(.foreground) }
+            if let miss = foreground.currentMiss(Foreground.current(on: originalBounds)) {
+                record(miss)
+                return refuse(.foreground)
+            }
+        }
         // The visible-document check already verifies the focused standard
         // window, its children and its on-screen siblings. Do this once per
         // validation, including both sides of video encoding.
@@ -1119,10 +1157,10 @@ final class DesktopInput: InputSink {
                   let candidate = VisibleDockCandidate(in: rows, owner: foreground.owner, frame: foreground.frame),
                   candidate.window == foreground.window, candidate.hidden == foreground.accessories
             else { return refuse(.windowGeometry) }
-            return foreground.visibleDocument() || refuse(.windowMismatch)
+            return foreground.visibleDocument(miss: record) || refuse(.windowMismatch)
         }
         if let foreground, foreground.visibleSelection {
-            return foreground.visibleDocument() || refuse(.foreground)
+            return foreground.visibleDocument(miss: record) || refuse(.foreground)
         }
         guard let current = Self.focused(ax), CFEqual(current, front) else { return refuse(.focus) }
         guard Self.attribute(front, kAXSubroleAttribute as CFString) as? String == kAXStandardWindowSubrole
@@ -1299,7 +1337,9 @@ final class DesktopInput: InputSink {
         }
         if let point = action.point, trial == nil,
            document != nil || (foreground != nil && (windowDrag != nil || action.startsDrag)) {
-            guard let screen = NSScreen.screens.first, available else { return false }
+            // Staged moves validate after computing each destination below.
+            // Other paths still need the initial check before hit testing.
+            guard let screen = NSScreen.screens.first, windowDrag != nil || available else { return false }
             let frame = foreground?.frame ?? bounds
             let unit = WindowDrag.local(point, in: frame, display: foreground == nil ? frame : originalBounds)
             let visible = screen.visibleFrame
@@ -1328,13 +1368,18 @@ final class DesktopInput: InputSink {
                 dragging = true
                 return true
             case .move, .drop:
-                guard let move = windowDrag, let next = move.destination(unit, workArea: workArea)
-                else { return refuse(.dragDestination) }
-                guard available else { return false }
-                guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+                guard let move = windowDrag else { return refuse(.dragDestination) }
+                let next: CGRect
+                switch move.step(unit, workArea: workArea, before: deadline, validate: {
+                    available ? nil : failure ?? .unavailable
+                }) {
+                case .failure(let reason): return refuse(reason)
+                case .success(let destination): next = destination
+                }
                 guard case .drop = action else { return true }
                 defer { releaseDrag() }
                 guard acceptsAnchor(move), available else { return false }
+                guard ContinuousClock.now < deadline else { return refuse(.deadline) }
                 if next == frame { return true }
                 committedWindowChange = true
                 delivery = .reposition
@@ -2080,6 +2125,28 @@ private extension RemoteAction {
 }
 
 struct WindowDrag {
+    enum Observation { case pending, confirmed, failed(InputFailure) }
+
+    static func commit(before deadline: ContinuousClock.Instant,
+                       now: () -> ContinuousClock.Instant = { .now },
+                       pause: () -> Void = { Thread.sleep(forTimeInterval: 0.004) },
+                       write: () -> Bool, observe: () -> Observation) -> InputFailure? {
+        guard now() < deadline else { return .deadline }
+        guard write() else { return .windowWrite }
+        // The original packet and video budget also bounds readback. A
+        // successful write never starts a new timer or permits another write.
+        while now() < deadline {
+            switch observe() {
+            case .confirmed: return now() < deadline ? nil : .windowSettle
+            case .failed(let reason): return reason
+            case .pending:
+                guard now() < deadline else { return .windowSettle }
+                pause()
+            }
+        }
+        return .windowSettle
+    }
+
     static func local(_ point: CGPoint, in frame: CGRect, display: CGRect) -> CGPoint {
         CGPoint(x: (display.minX + point.x * display.width - frame.minX) / frame.width,
                 y: (display.minY + point.y * display.height - frame.minY) / frame.height)
@@ -2118,6 +2185,15 @@ struct WindowDrag {
         let x = min(prior.minX, destination.minX)...max(prior.minX, destination.minX)
         let y = min(prior.minY, destination.minY)...max(prior.minY, destination.minY)
         return x.contains(observed.minX) && y.contains(observed.minY)
+    }
+
+    func step(_ unit: CGPoint, workArea: CGRect, before deadline: ContinuousClock.Instant,
+              now: () -> ContinuousClock.Instant = { .now },
+              validate: () -> InputFailure?) -> Result<CGRect, InputFailure> {
+        guard let next = destination(unit, workArea: workArea) else { return .failure(.dragDestination) }
+        if let reason = validate() { return .failure(reason) }
+        guard now() < deadline else { return .failure(.deadline) }
+        return .success(next)
     }
 
     func destination(_ unit: CGPoint, workArea: CGRect) -> CGRect? {

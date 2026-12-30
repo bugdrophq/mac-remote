@@ -6,6 +6,45 @@ import XCTest
 // Independent evidence from the physical runner's recording. Does not replace
 // the live XCTest. Use only a private export of a Calculator-only run.
 final class RecordedViewTests: XCTestCase {
+    func testDockMovementRequiresNewConsecutiveStableObservations() throws {
+        let icons = [120, 344, 320].map { CGPoint(x: $0, y: 395) }
+        func shifted(_ x: CGFloat) -> [CGPoint] { icons.map { CGPoint(x: $0.x + x, y: $0.y) } }
+        let moved = shifted(19.56)
+        func sample(_ frames: [[CGPoint]]) -> [CGPoint]? {
+            var remaining = frames[...]
+            return ReadingPixels.settledDock(count: 3) {
+                guard let frame = remaining.popFirst() else { XCTFail("Extra read"); return [] }
+                return frame
+            }
+        }
+        XCTAssertEqual(sample([icons, shifted(1)]), shifted(1))
+        XCTAssertEqual(sample([icons, moved, moved, shifted(20)]), shifted(20))
+        XCTAssertNil(sample([icons, moved, icons, moved]))
+        XCTAssertNil(sample([icons, moved, moved, shifted(22.56)]))
+        XCTAssertNil(sample([icons, moved, shifted(17.5), shifted(21.5)]))
+        XCTAssertNil(sample([icons, Array(moved.dropLast())]))
+        var reads = 0
+        XCTAssertThrowsError(try ReadingPixels.settledDock(count: 3) {
+            reads += 1
+            if reads == 1 { return icons }
+            throw CocoaError(.userCancelled)
+        })
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testArrivalNeedsTwoFreshUniqueStationaryHeadings() {
+        let point = CGPoint(x: 400, y: 90)
+        let arrival = ["Juniper Harbor": [point]]
+        XCTAssertTrue(ReadingPixels.stableArrival([arrival, arrival]))
+        XCTAssertFalse(ReadingPixels.stableArrival([arrival]))
+        XCTAssertFalse(ReadingPixels.stableArrival([arrival, [:]]))
+        XCTAssertFalse(ReadingPixels.stableArrival([arrival, ["Juniper Harbor": [point, point]]]))
+        XCTAssertFalse(ReadingPixels.stableArrival([arrival, ["Juniper Harbor": [CGPoint(x: 403, y: 90)]]]))
+        for other in ["The morning ferry", "Cross the bay", "Boarding pier"] {
+            XCTAssertFalse(ReadingPixels.stableArrival([arrival, ["Juniper Harbor": [point], other: [point]]]))
+        }
+    }
+
     func testInvertedDepartureCannotSetReadingOrientation() {
         let screen = CGRect(x: 0, y: 0, width: 896, height: 414)
         XCTAssertTrue(ReadingPixels.departure(CGPoint(x: 400, y: 91), on: screen))

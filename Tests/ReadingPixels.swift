@@ -4,6 +4,35 @@ import Vision
 // Work from a new upright screenshot. The previous link is only a search
 // region. Return the newly recognized label position or no target at all.
 enum ReadingPixels {
+    // The caller verifies every icon, its neighbors and the current grant
+    // on each read. Only the newest observation can supply a tap point.
+    static func settledDock(count: Int, read: () throws -> [CGPoint]) rethrows -> [CGPoint]? {
+        func agrees(_ a: [CGPoint], _ b: [CGPoint]) -> Bool {
+            a.count == count && b.count == count &&
+                zip(a, b).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 3 }
+        }
+        let first = try read(), next = try read()
+        guard count > 0, first.count == count, next.count == count else { return nil }
+        if agrees(first, next) { return next }
+        // A Dock shift can occur between screenshots. Require two more
+        // complete reads matching each other and the new layout. Never retap.
+        let third = try read()
+        guard agrees(next, third) else { return nil }
+        let last = try read()
+        return agrees(next, last) && agrees(third, last) ? last : nil
+    }
+
+    static func stableArrival(_ observations: [[String: [CGPoint]]]) -> Bool {
+        guard observations.count == 2 else { return false }
+        let headings = observations.compactMap { labels -> CGPoint? in
+            guard let heading = labels["Juniper Harbor"], heading.count == 1,
+                  labels["Boarding pier"] == nil, labels["Cross the bay"] == nil,
+                  labels["The morning ferry"] == nil else { return nil }
+            return heading[0]
+        }
+        return headings.count == 2 && hypot(headings[0].x - headings[1].x, headings[0].y - headings[1].y) < 3
+    }
+
     // Vision can read an upside-down heading. On the cleared desktop the
     // departure heading must be in the upper part of the screen.
     static func departure(_ point: CGPoint, on screen: CGRect) -> Bool {

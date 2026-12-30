@@ -35,7 +35,7 @@ final class HostModel: ObservableObject {
         var desktopCapture: (Focus, CGDirectDisplayID) -> VideoSource = {
             DisplayStream(.display, desktopDestination: $0, expectedDisplayID: $1)
         }
-        var appAction: (CGPoint, Focus, Focus?) -> DesktopInput.AppAction? = DesktopInput.appAction
+        var appAction: (CGPoint, Focus, Focus?, inout SelectionMiss) -> DesktopInput.AppAction? = DesktopInput.appAction
         var dockOrigin: (Focus) -> Focus? = { $0.dockOrigin() }
         var watchSelection: (Focus, @escaping () -> Void) -> AnyCancellable? = DisplayStream.watchSelection
         var displayID: () -> CGDirectDisplayID = CGMainDisplayID
@@ -302,6 +302,7 @@ final class HostModel: ObservableObject {
                 #if DEBUG
                 if let timing = (self.source as? DisplayStream)?.pointerTiming {
                     let age = now.timeIntervalSince(packet.sent)
+                    timing.drop = control.dropBudget
                     switch packet.action {
                     case .scroll: timing.scroll(age: age, received: received)
                     case .click: timing.click(age: age, received: received, bodyDelay: channel.clickBodyDelay)
@@ -327,9 +328,10 @@ final class HostModel: ObservableObject {
                             return
                         }
                     }
+                    var miss = SelectionMiss()
                     if self.desktopControl, case .click(let point) = packet.action,
                        let from = self.approvedFocus,
-                       let selection = self.navigation.appAction(point, from, previous?.origin) {
+                       let selection = self.navigation.appAction(point, from, previous?.origin, &miss) {
                         if selection.kind == .refusedReturn {
                             self.stopSharing(.switchFailed)
                             return
@@ -354,7 +356,7 @@ final class HostModel: ObservableObject {
                         return
                     }
                     #if DEBUG
-                    self.history.ignoreOutside(packet.sequence)
+                    self.history.ignoreOutside(packet.sequence, miss: miss)
                     #endif
                     channel.send(.ignoredOutside(control.id, packet.sequence))
                     return
@@ -506,6 +508,11 @@ final class HostModel: ObservableObject {
             #endif
         }, failed: { [weak self, weak capture] in
             guard let self, let capture, self.source === capture else { return }
+            #if DEBUG
+            if self.control != nil, let (phase, miss) = capture.captureMiss {
+                self.history.captureMiss(phase, miss)
+            }
+            #endif
             self.stopSharing(.captureFailed)
             self.captureError = capture.failureReason
         })
