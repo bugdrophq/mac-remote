@@ -2102,14 +2102,17 @@ struct WindowDrag {
                        write: () -> Bool, observe: () -> Observation) -> InputFailure? {
         guard now() < deadline else { return .deadline }
         guard write() else { return .windowWrite }
-        let limit = min(deadline, now().advanced(by: .milliseconds(300)))
-        repeat {
+        // The original packet and video budget also bounds readback. A
+        // successful write never starts a new timer or permits another write.
+        while now() < deadline {
             switch observe() {
-            case .confirmed: return nil
+            case .confirmed: return now() < deadline ? nil : .windowSettle
             case .failed(let reason): return reason
-            case .pending: pause()
+            case .pending:
+                guard now() < deadline else { return .windowSettle }
+                pause()
             }
-        } while now() < limit
+        }
         return .windowSettle
     }
 
