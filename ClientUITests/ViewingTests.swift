@@ -433,10 +433,17 @@ final class ViewingTests: XCTestCase {
             verifySession()
             XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
         }
-        func changedDesktop(from prior: String) throws {
-            let changed = NSPredicate(format: "value BEGINSWITH %@ AND value != %@", "Sent 0 · ", prior)
-            let ready = XCTNSPredicateExpectation(predicate: changed, object: live)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+        func changedDesktop(from prior: String, selection: Bool = false) throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+            while true {
+                if selection, app.staticTexts["outsideTap"].exists {
+                    return XCTFail("App selection was ignored. Check the Mac control report.")
+                }
+                if live.exists, let value = live.value as? String,
+                   value.hasPrefix("Sent 0 · "), value != prior { break }
+                guard ContinuousClock.now < deadline else { return XCTFail("No fresh desktop grant after transition") }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
             if continuity || dockReturn || spaceDeparture { try pinFreshDesktop() }
         }
         enum DockItem: Int { case safari, calculator, editor, blankEditor }
@@ -476,12 +483,10 @@ final class ViewingTests: XCTestCase {
             }
             verifySession()
             XCTAssertEqual(live.value as? String, prior)
-            let outside = app.staticTexts["outsideTap"]
-            XCTAssertFalse(outside.exists, "Previous tap was ignored before app selection")
+            XCTAssertFalse(app.staticTexts["outsideTap"].exists, "Previous tap was ignored before app selection")
             app.coordinate(withNormalizedOffset: CGVector(dx: point.x / app.frame.width,
                                                           dy: point.y / app.frame.height)).tap()
-            if outside.exists { return XCTFail("App selection was ignored. Check the Mac control report.") }
-            try changedDesktop(from: prior)
+            try changedDesktop(from: prior, selection: true)
             if handoff || exposed {
                 // A counter reset alone is insufficient proof of a new grant.
                 let old = prior.components(separatedBy: " · ")
