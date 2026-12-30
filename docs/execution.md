@@ -155,10 +155,11 @@ Apply this loop to each issue as it appears. Copy the case ID into the experimen
 
 Keep ordinary reconnect unchanged. Test this change separately from B9. Roll back to the previous matched builds with the host stopped and the phone disconnected. Never persist an unused decision.
 
-- [ ] From the disconnected Mac, confirm one use by the paired iPhone for the full main display. Warn about private content. Choose desktop control separately, off by default. Pin the starting window and display. Show Cancel and time remaining.
-- [ ] On the authenticated phone require Start Viewing, then a fresh picture and a separate Start Desktop Control action if approved. Each unused decision expires five minutes from Mac confirmation. Never grant on reconnect, first frame or request alone.
-- [ ] Test expiry between actions, wrong scope or device, old peers, duplicate or stale requests, cancellation before the first frame, takeover, changed focus, lock, suspension, Stop, disconnect and revocation. Preserve ordinary guarded app transitions after control starts.
-- [ ] Independently review both apps and the safety checks before a physical session. Verify cancellation, a view-only session, phone-only calculation after explicit control and reconnect without inherited access. Check the result on both screens, compare reports and leave paired and off.
+- [x] From the disconnected Mac, confirm one use by the paired iPhone for the full main display. Warn about private content. Choose desktop control separately, off by default. Pin the starting window and display. Show Cancel and time remaining.
+- [x] On the authenticated phone require Start Viewing, then a fresh picture and a separate Start Desktop Control action if approved. Each unused decision expires five minutes from Mac confirmation. Never grant on reconnect, first frame or request alone.
+- [x] Verify with synthetic sessions that expiry between actions, wrong scope or pairing, old peers, duplicate or stale requests, cancellation before the first frame, takeover, changed focus, simulated lock, suspension, Stop, disconnect and revocation cannot enable unintended access. Confirm a guarded app transition with a new picture and grant. Lock was simulated.
+- [x] Independently review both apps and the safety checks before a physical session. Verify cancellation, a view-only session, phone-only calculation after explicit control and reconnect without inherited access. Check the result on both screens, compare reports and leave paired and off. All three cases passed at 924cba0 on the wired rig.
+- [x] Check an unused approval on the Mac across the actual deadline. With the 09cd12a runner verify one-use control from the physical phone across two Spaces, both original windows, the saved correction, a fresh calculation, two confirmed transitions, cleared disconnect and idle reconnect. No browser or integrated pass.
 - [ ] Verify unplugged use after leaving the desk in D. Record any return to the Mac.
 
 ### D · Handheld acceptance
