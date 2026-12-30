@@ -501,8 +501,13 @@ final class ViewingTests: XCTestCase {
                 XCTAssertFalse(app.textFields["remoteDraft"].exists || app.keyboards.firstMatch.exists)
                 let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
                 verifySession()
-                let page = try readArticle(CIImage(cgImage: image).oriented(rotation), context: context,
-                                           screen: app.frame, frame: surface.frame, shortStrokes: true).0
+                let (page, punctuatedLink, _) = try readArticle(CIImage(cgImage: image).oriented(rotation),
+                                                                context: context, screen: app.frame,
+                                                                frame: surface.frame, shortStrokes: true)
+                if punctuatedLink {
+                    prior = [:]
+                    continue
+                }
                 if ReadingPixels.stableArrival([prior, page]) { return }
                 prior = page
             }
