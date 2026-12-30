@@ -12,7 +12,14 @@ enum ReadingPixels {
                 zip(a, b).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 3 }
         }
         let first = try read(), next = try read()
-        return agrees(first, next) ? next : nil
+        guard count > 0, first.count == count, next.count == count else { return nil }
+        if agrees(first, next) { return next }
+        // A Dock shift can occur between screenshots. Require two more
+        // complete reads matching each other and the new layout. Never retap.
+        let third = try read()
+        guard agrees(next, third) else { return nil }
+        let last = try read()
+        return agrees(next, last) && agrees(third, last) ? last : nil
     }
 
     static func stableArrival(_ observations: [[String: [CGPoint]]]) -> Bool {

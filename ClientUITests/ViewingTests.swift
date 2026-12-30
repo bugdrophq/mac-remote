@@ -474,12 +474,13 @@ final class ViewingTests: XCTestCase {
                 XCTAssertTrue(CGRect(x: 760, y: 191, width: 160, height: 80).contains(location))
                 print("Exposed heading verified. Check the unchanged article after activation.")
             } else {
-                let first = try dockCenters(app, controlled: true, editor: handoff || twoSpaces)
-                let fresh = try dockCenters(app, controlled: true, editor: handoff || twoSpaces)
-                for i in first.indices {
-                    XCTAssertLessThan(hypot(first[i].x - fresh[i].x, first[i].y - fresh[i].y), 3)
+                let includeEditor = handoff || twoSpaces
+                let stable = try ReadingPixels.settledDock(count: includeEditor ? 3 : 2) {
+                    verifySession()
+                    XCTAssertEqual(live.value as? String, prior)
+                    return try dockCenters(app, controlled: true, editor: includeEditor)
                 }
-                point = fresh[item.rawValue]
+                point = try XCTUnwrap(stable, "Dock moved between fresh readings")[item.rawValue]
             }
             verifySession()
             XCTAssertEqual(live.value as? String, prior)
