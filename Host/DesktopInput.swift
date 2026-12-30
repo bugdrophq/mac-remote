@@ -75,17 +75,24 @@ final class DesktopInput: InputSink {
     #endif
     #endif
 
-    private static func soleStandardWindow(_ windows: [AXUIElement]) -> AXUIElement? {
+    static func soleStandardWindow(_ windows: [AXUIElement]?, matching expected: AXUIElement? = nil,
+                                   read: (AXUIElement, CFString) -> CFTypeRef? = attribute,
+                                   miss: (WindowMiss) -> Void = { _ in }) -> AXUIElement? {
+        func refused(_ reason: WindowMiss) -> AXUIElement? { miss(reason); return nil }
+        guard let windows else { return refused(.windowList) }
         var result: AXUIElement?
         for item in windows {
-            guard let role = attribute(item, kAXSubroleAttribute as CFString) as? String else { return nil }
+            guard let role = read(item, kAXSubroleAttribute as CFString) as? String else { return refused(.windowRole) }
             if role == kAXDialogSubrole,
-               attribute(item, kAXFocusedAttribute as CFString) as? Bool == false,
-               attribute(item, kAXModalAttribute as CFString) as? Bool == false,
-               attribute(item, kAXMainAttribute as CFString) as? Bool == false { continue }
-            guard role == kAXStandardWindowSubrole, result == nil else { return nil }
+               read(item, kAXFocusedAttribute as CFString) as? Bool == false,
+               read(item, kAXModalAttribute as CFString) as? Bool == false,
+               read(item, kAXMainAttribute as CFString) as? Bool == false { continue }
+            guard role == kAXStandardWindowSubrole else { return refused(.windowRole) }
+            guard result == nil else { return refused(.multipleDocuments) }
             result = item
         }
+        guard let result else { return refused(.noDocument) }
+        if let expected, !sameField(expected, result) { return refused(.differentDocument) }
         return result
     }
 
@@ -464,8 +471,8 @@ final class DesktopInput: InputSink {
                   sameField(element, focused(ax)) else { miss(.focus); return false }
             guard sameField(element, attribute(ax, kAXMainWindowAttribute as CFString))
             else { miss(.main); return false }
-            guard let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement],
-                  sameField(element, soleStandardWindow(windows)) else { miss(.windows); return false }
+            let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement]
+            guard soleStandardWindow(windows, matching: element, miss: miss) != nil else { return false }
             guard windowFrame(element) == frame, attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false
             else { miss(.changed); return false }
             guard let children = attribute(element, kAXChildrenAttribute as CFString) as? [AXUIElement],

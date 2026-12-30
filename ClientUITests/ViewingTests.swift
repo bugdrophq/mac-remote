@@ -279,7 +279,9 @@ final class ViewingTests: XCTestCase {
         let spaceReturn = ordinary && dock == "spaceReturn"
         let spaceDeparture = spaceReturn || (ordinary && dock == "spaceDeparture")
         let twoSpaces = dock == "everyday"
-        let readingReturn = dock == "readingReturn" || twoSpaces
+        let editorCapture = dock == "editorCapture"
+        let guide = twoSpaces || editorCapture
+        let readingReturn = dock == "readingReturn" || guide
         let continuity = dock == "continuity" || readingReturn
         let exposed = env["CHECK_VISIBLE_WINDOW"] == "1"
         let dockReturn = ordinary && dock == "roundtrip"
@@ -374,8 +376,8 @@ final class ViewingTests: XCTestCase {
         XCTAssertFalse(app.buttons["Keyboard"].exists || app.buttons["Trackpad"].exists)
         app.buttons["Done"].tap()
         if dock != nil {
-            _ = try dockCenters(app, controlled: false, editor: handoff || twoSpaces)
-            print(handoff || twoSpaces ? "Three Dock icons located in view only." : "Both Dock icons located in view only.")
+            _ = try dockCenters(app, controlled: false, editor: handoff || guide)
+            print(handoff || guide ? "Three Dock icons located in view only." : "Both Dock icons located in view only.")
             if dock == "inspect" {
                 app.openControls()
                 app.buttons["Disconnect"].tap()
@@ -523,7 +525,7 @@ final class ViewingTests: XCTestCase {
             XCTFail("No stable arrival heading on the fresh article frames")
         }
         if switchToCalculator {
-            if twoSpaces {
+            if guide {
                 XCTAssertEqual(try confirmWindow(app, rect: editorRect(initialSurface), desktop: true), dockRotation)
                 try verifyText("Ferry guide", app: app, surface: surface) {
                     XCTAssertTrue(!enabled.exists && app.state == .runningForeground && !app.alerts.firstMatch.exists)
@@ -545,11 +547,13 @@ final class ViewingTests: XCTestCase {
             verifySession()
             XCTAssertTrue(app.staticTexts["desktopControl"].exists)
             if continuity || spaceDeparture { try pinFreshDesktop() }
-            if twoSpaces {
+            if guide {
                 try selectApp(.safari)
                 print("Guide selected. Check local file and single tab.")
                 Thread.sleep(forTimeInterval: 10)
                 try verifyText("Ferry guide", app: app, surface: surface, check: verifySession)
+            }
+            if twoSpaces {
                 let link = try verifyText("Start reading", app: app, surface: surface, check: verifySession)
                 let scale = initialSurface.height / 1080
                 let desktop = CGPoint(x: 960 + (link.x - initialSurface.midX) / scale, y: link.y / scale)
@@ -563,18 +567,18 @@ final class ViewingTests: XCTestCase {
                 print("Guide link verified. Check distinct article at zero.")
                 Thread.sleep(forTimeInterval: 10)
             }
-            if readingReturn || spaceDeparture {
+            if (readingReturn && !editorCapture) || spaceDeparture {
                 try scrollAndLink(display: true, connected: app, dockRotation: XCTUnwrap(dockRotation),
                                   pinned: XCTUnwrap(pinnedDesktopLabel), preceding: twoSpaces ? 1 : 0)
                 print(spaceDeparture ? "Arrival verified. Check before changing Spaces." :
                       "Arrival verified. Confirm article and exposed blank editor.")
                 Thread.sleep(forTimeInterval: 12)
                 try verifyArrival()
-                if readingReturn {
-                    try selectApp(.blankEditor)
-                    print("Editor selected. Check blank scratch, geometry and caret.")
-                    Thread.sleep(forTimeInterval: 12)
-                }
+            }
+            if readingReturn {
+                try selectApp(.blankEditor)
+                print("Editor selected. Check blank scratch, geometry and caret.")
+                Thread.sleep(forTimeInterval: 12)
             }
             if continuity {
                 XCTAssertEqual(try confirmWindow(app, rect: editorRect(initialSurface), desktop: true), dockRotation)
@@ -583,12 +587,27 @@ final class ViewingTests: XCTestCase {
                 let number = continuity ? try XCTUnwrap(Int(env["SCRATCH_NUMBER"] ?? "")) : a * b
                 if continuity { XCTAssertNotEqual(number, a * b) }
                 try exerciseEditor(app, number: number, desktop: true, desktopGrant: pinnedDesktopLabel)
-                print("Corrected editor text verified. Check Mac before the Dock switch.")
+                print("Corrected editor text verified. Check the Mac.")
                 Thread.sleep(forTimeInterval: continuity ? 45 : 8)
                 if let scratchLine {
                     try verifyText(scratchLine, app: app, surface: surface, enlarge: true,
                                    editorBacking: try XCTUnwrap(dockRotation), check: verifySession)
                     XCTAssertEqual(enabled.value as? String, "Acknowledged 3")
+                    if editorCapture {
+                        verifySession()
+                        XCTAssertEqual(seen.count, 3)
+                        XCTAssertEqual(live.value as? String, "Sent 3 · " + (try XCTUnwrap(pinnedDesktopLabel)))
+                        app.openControls()
+                        app.buttons["Disconnect"].tap()
+                        XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+                        XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
+                        XCTAssertEqual(app.state, .runningForeground)
+                        XCTAssertFalse(app.alerts.firstMatch.exists)
+                        app.buttons["Control report"].tap()
+                        XCTAssertTrue(try archivePhoneReport(app).elementsEqual(seen.suffix(2).reversed()))
+                        app.buttons["Done"].tap()
+                        return
+                    }
                 }
             }
             try selectApp(.calculator)
