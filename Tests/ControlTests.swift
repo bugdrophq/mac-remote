@@ -505,6 +505,18 @@ final class ControlTests: XCTestCase {
         XCTAssertEqual(run(until: 0, ready: 0), .deadline)
     }
 
+    func testRejectedWindowWriteIsNeverRepeatedOrConfirmed() {
+        let start = ContinuousClock.now
+        var writes = 0
+        let failure = WindowDrag.commit(before: start.advanced(by: .milliseconds(500)), now: { start },
+            write: { writes += 1; return false }) {
+                XCTFail("No readback after a rejected window write")
+                return .confirmed
+            }
+        XCTAssertEqual(failure, .windowWrite)
+        XCTAssertEqual(writes, 1)
+    }
+
     func testRefusedDropRetainsFirstCheckAndReleasesOnce() {
         for failure: InputFailure in [.dragAnchor, .dragDestination, .windowWrite, .windowSettle, .deadline] {
             let stream = UUID(), sink = RecordingInput()
