@@ -334,9 +334,10 @@ final class ViewingTests: XCTestCase {
         if diagnostics != nil && display { return XCTFail("Use only the isolated Calculator window") }
         let oneUse = env["CHECK_ONE_USE"]
         if let oneUse {
-            guard ordinary && display && dock == nil && !miss && !regrant && !refusal && !desktopAim && !viewport,
+            guard ordinary && display && (dock == nil || (editorDock && oneUse == "control")),
+                  !miss && !regrant && !refusal && !desktopAim && !viewport,
                   env["CHECK_INTERRUPTED_REPORT"] == nil, ["cancel", "view", "control"].contains(oneUse)
-            else { return XCTFail("Use a standalone one-use Calculator case") }
+            else { return XCTFail("Use one-use Calculator or editorDock with control") }
         }
         let target = display ? "Main display" : "Calculator"
         let a = try XCTUnwrap(Int(env["FACTOR"] ?? ""))
@@ -449,6 +450,24 @@ final class ViewingTests: XCTestCase {
             add(evidence)
         }
         var seen = [String]()
+        func checkOneUseDrawer() -> XCUIElement {
+            app.openControls()
+            let start = app.buttons["Start Desktop Control"]
+            XCTAssertFalse(enabled.exists || app.buttons["Request Control"].exists)
+            Thread.sleep(forTimeInterval: 12)
+            XCTAssertTrue(live.exists && app.state == .runningForeground && !app.alerts.firstMatch.exists)
+            XCTAssertFalse(enabled.exists || app.buttons["Request Control"].exists)
+            return start
+        }
+        func checkCleanReconnect() {
+            XCTAssertTrue(reconnect.isHittable)
+            reconnect.tap()
+            XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 10))
+            XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
+            if oneUse != nil { XCTAssertFalse(app.buttons["Start Viewing"].waitForExistence(timeout: 2)) }
+            XCTAssertEqual(app.state, .runningForeground)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+        }
         func disconnectAfterEditorCheck() throws {
             app.openControls()
             app.buttons["Disconnect"].tap()
@@ -459,6 +478,12 @@ final class ViewingTests: XCTestCase {
             app.buttons["Control report"].tap()
             XCTAssertTrue(try archivePhoneReport(app).elementsEqual(seen.suffix(2).reversed()))
             app.buttons["Done"].tap()
+            if oneUse != nil {
+                checkCleanReconnect()
+                app.buttons["Disconnect"].tap()
+                XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
+                XCTAssertTrue(app.buttons["Control report"].exists)
+            }
         }
         func pinFreshDesktop() throws {
             let start = try XCTUnwrap(live.value as? String)
@@ -575,7 +600,13 @@ final class ViewingTests: XCTestCase {
                 if continuity {
                     XCTAssertEqual(try confirmWindow(app, rect: editorRect(initialSurface), desktop: true), dockRotation)
                 }
-                print("Editor view only. Verify empty scratch and grant desktop control.")
+                if oneUse == nil { print("Editor view only. Verify empty scratch and grant desktop control.") }
+            }
+            if oneUse != nil {
+                print("Editor view only. Check the blank scratch before the phone starts control.")
+                let start = checkOneUseDrawer()
+                XCTAssertTrue(start.isHittable)
+                start.tap()
             }
             XCTAssertTrue(enabled.waitForExistence(timeout: 90))
             verifySession()
@@ -662,12 +693,7 @@ final class ViewingTests: XCTestCase {
             }
             print("View-only keypad verified. Waiting for the session grant.")
             if let oneUse {
-                app.openControls()
-                let start = app.buttons["Start Desktop Control"]
-                XCTAssertFalse(enabled.exists || app.buttons["Request Control"].exists)
-                Thread.sleep(forTimeInterval: 12)
-                XCTAssertTrue(live.exists && app.state == .runningForeground && !app.alerts.firstMatch.exists)
-                XCTAssertFalse(enabled.exists)
+                let start = checkOneUseDrawer()
                 if oneUse == "view" {
                     XCTAssertFalse(start.exists)
                     XCTAssertTrue(app.staticTexts["One-use session · Viewing only"].exists)
@@ -1423,13 +1449,7 @@ final class ViewingTests: XCTestCase {
             // Keep the incident available for independent comparison with
             // the Mac. Only a later, matching clear operation may erase it.
             XCTAssertTrue(app.buttons["Control report"].exists)
-            XCTAssertTrue(reconnect.isHittable)
-            reconnect.tap()
-            XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 10))
-            XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
-            if oneUse != nil { XCTAssertFalse(app.buttons["Start Viewing"].waitForExistence(timeout: 2)) }
-            XCTAssertEqual(app.state, .runningForeground)
-            XCTAssertFalse(app.alerts.firstMatch.exists)
+            checkCleanReconnect()
             if env["CHECK_INTERRUPTED_REPORT"] == "1" {
                 print("Report retained. Restart only the idle Mac host.")
                 XCTAssertTrue(app.buttons["Back"].waitForExistence(timeout: 60))
