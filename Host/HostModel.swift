@@ -39,6 +39,12 @@ final class HostModel: ObservableObject {
         var dockOrigin: (Focus) -> Focus? = { $0.dockOrigin() }
         var watchSelection: (Focus, @escaping () -> Void) -> AnyCancellable? = DisplayStream.watchSelection
         var displayID: () -> CGDirectDisplayID = CGMainDisplayID
+        var approvalMonitor: (Focus) -> InputSink? = { focus in
+            guard CGPreflightScreenCaptureAccess() else { return nil }
+            return DesktopInput(window: nil, owner: nil, bounds: CGDisplayBounds(CGMainDisplayID()),
+                                document: nil, trial: nil, foreground: focus)
+        }
+        var now: () -> ContinuousClock.Instant = { .now }
     }
     private let navigation: Navigation
     @Published private(set) var destinations: [Focus] = []
@@ -87,6 +93,7 @@ final class HostModel: ObservableObject {
         fileprivate let decision: UUID
     }
     private var decision = UUID()
+    @Published private(set) var oneUse: OneUse?
     // One passive prompt per view-only interval. This identifier is unrelated
     // to the stream, grant, operator decision and diagnostic label.
     private var requestID: UUID?
@@ -235,6 +242,7 @@ final class HostModel: ObservableObject {
     }
 
     private func accept(_ connection: NWConnection) {
+        decision = UUID()
         let channel = Channel(connection)
         peer = channel
         channel.onMessage = { [weak self, weak channel] message in
@@ -264,7 +272,8 @@ final class HostModel: ObservableObject {
                     self.cancel()
                     self.state = .error("Couldn’t save pairing on this Mac. Start again.")
                 }
-            case (.paired, .reconnectScoped(let only)):
+            case (.paired, .reconnectScoped(let only, let compatible)):
+                if only != nil || compatible != true { self.oneUse = nil }
                 self.waitingReconnect?.cancel()
                 self.waitingReconnect = nil
                 if only != nil { self.destinations = [] }
@@ -275,12 +284,25 @@ final class HostModel: ObservableObject {
             case (.confirming, .ping), (.connected, .ping):
                 self.expectHeartbeat(channel)
                 channel.send(.pong)
-                if self.state == .confirming { self.state = .connected }
+                if self.state == .confirming {
+                    self.state = .connected
+                    if let arm = self.oneUse, self.checkApproval(arm) {
+                        arm.offer = .view(UUID())
+                        channel.send(.oneUse(arm.offer))
+                    }
+                }
+            case (.connected, .redeem(let offer)):
+                self.redeem(offer)
             case (.connected, .displayed(let id, let version, let editKeys)):
                 if self.delivered, self.source != nil, self.streamID == id, !self.displayed {
                     self.inputVersion = InputVersion(peer: version)
                     self.peerEditKeys = editKeys == true
                     self.displayed = true
+                    if let arm = self.oneUse, arm.monitor != nil, self.checkApproval(arm),
+                       arm.allowsControl, self.offer?.offersDesktop == true {
+                        arm.offer = .control(UUID(), stream: id)
+                        channel.send(.oneUse(arm.offer))
+                    }
                 }
             case (.connected, .askForControl(let id)):
                 self.receiveControlRequest(id)
@@ -449,7 +471,7 @@ final class HostModel: ObservableObject {
     }
 
     func selectAlternate() {
-        guard state == .paired, trust != nil, sharing == nil else { return }
+        guard state == .paired, trust != nil, sharing == nil, oneUse == nil else { return }
         guard destinations.count < 2 else { return }
         guard let focus = navigation.current(),
               destinations.allSatisfy({ $0.owner != focus.owner && $0.name != focus.name }),
@@ -467,27 +489,41 @@ final class HostModel: ObservableObject {
     }
 
     func startSharing(_ capture: VideoSource) {
-        guard switchingTo == nil else { return }
+        guard switchingTo == nil, oneUse == nil else { return }
         if capture.target != .display { destinations = [] }
         startCapture(capture)
     }
 
-    private func startCapture(_ capture: VideoSource, on expectedDisplay: CGDirectDisplayID? = nil) {
+    private func startCapture(_ capture: VideoSource, on expectedDisplay: CGDirectDisplayID? = nil,
+                              stream: UUID = UUID()) {
         guard state == .connected, trust != nil, let channel = peer, source == nil else { return }
         guard restriction == nil || capture.target == restriction else { return }
         captureError = nil
-        streamID = UUID()
+        streamID = stream
         source = capture
         sharing = capture.target
         controlExplanation = nil
         #if DEBUG
         history.note(.viewing)
         #endif
-        requestID = switchingTo == nil ? UUID() : nil
+        requestID = switchingTo == nil && oneUse == nil ? UUID() : nil
         channel.send(.viewing(capture.target, streamID, requestID: requestID))
         capture.start(frame: { [weak self, weak channel, weak capture] data, sent in
             guard let self, let channel, let capture, self.source === capture, self.peer === channel,
                   self.state == .connected else { return }
+            if let arm = self.oneUse {
+                if arm.monitor != nil {
+                    guard self.checkApproval(arm), capture.foreground == arm.target.focus else {
+                        self.stopSharing(.captureFailed)
+                        return
+                    }
+                } else if arm.activeControl?.interrupted != false {
+                    // During a switch the old sink still observes local input
+                    // until the replacement has received its first picture.
+                    self.stopSharing(.timer, failure: .takeover)
+                    return
+                }
+            }
             if let expectedDisplay, capture.entireDisplayID != expectedDisplay || self.navigation.displayID() != expectedDisplay {
                 self.stopSharing(.switchFailed)
                 return
@@ -558,7 +594,7 @@ final class HostModel: ObservableObject {
     }
 
     var controlRequest: ControlRequest? {
-        switchingTo == nil ? offer : nil
+        switchingTo == nil && oneUse == nil ? offer : nil
     }
 
     private var offer: ControlRequest? {
@@ -595,6 +631,16 @@ final class HostModel: ObservableObject {
         (sink as? DesktopInput)?.entireDesktop = desktop
         let editKeys = desktop && peerEditKeys && sink.inputMode == .full
         let session = ControlSession(stream: streamID, sink: sink, selectedFrame: frame, desktopEditing: editKeys)
+        if let arm = oneUse {
+            // Install the new sink before releasing the pre-grant monitors.
+            guard desktop, sink.available, !sink.interrupted else { return }
+            if arm.monitor != nil {
+                guard request.foreground == arm.target.focus, checkApproval(arm), arm.allowsControl else { return }
+            } else {
+                guard arm.activeControl?.interrupted == false, transferToken != nil else { return }
+            }
+            arm.beginControl(session)
+        }
         #if DEBUG
         mouseUpOnStop = false
         #endif
@@ -813,6 +859,10 @@ final class HostModel: ObservableObject {
 
     private func endControl(_ cause: End, failure: InputFailure? = nil, trigger: UInt64? = nil) {
         if switchingTo != nil { stopSharing(); return }
+        if oneUse != nil, cause != .switching {
+            stopSharing(cause, failure: failure, trigger: trigger)
+            return
+        }
         if transferToken == nil { destinations = [] }
         returnWindow = nil
         approvedFocus = nil
@@ -869,7 +919,10 @@ final class HostModel: ObservableObject {
 
     func stopSharing() { stopSharing(.stopped) }
 
-    private func stopSharing(_ cause: End) {
+    private func stopSharing(_ cause: End, failure: InputFailure? = nil, trigger: UInt64? = nil) {
+        if oneUse?.offer != nil, state == .connected { peer?.send(.oneUse(nil)) }
+        oneUse = nil
+        decision = UUID()
         cancelTransfer()
         guard sharing != nil else {
             #if DEBUG
@@ -879,16 +932,16 @@ final class HostModel: ObservableObject {
             return
         }
         sharing = nil
-        endCapture(cause)
+        endCapture(cause, failure: failure, trigger: trigger)
     }
 
-    private func endCapture(_ cause: End) {
+    private func endCapture(_ cause: End, failure: InputFailure? = nil, trigger: UInt64? = nil) {
         let switching = cause == .switching
         #if DEBUG
         let stopping = moving ? control : nil
         #endif
         clearRequest()
-        endControl(cause)
+        endControl(cause, failure: failure, trigger: trigger)
         #if DEBUG
         if cause == .switchFailed { history.note(.switchFailed) }
         if cause == .captureFailed { history.note(.captureFailed) }
@@ -943,5 +996,130 @@ final class HostModel: ObservableObject {
         peer = nil
         if let final { old?.send(final, thenClose: true) }
         else { old?.close() }
+    }
+}
+
+// A one-use decision stays in memory on the Mac. The phone can only redeem
+// the current step, once, on the already authenticated connection.
+extension HostModel {
+    struct ApprovalTarget: Equatable {
+        let focus: Focus
+        let display: CGDirectDisplayID
+        let bounds: CGRect
+        fileprivate let decision: UUID
+    }
+
+    final class OneUse {
+        let target: ApprovalTarget
+        let deadline: ContinuousClock.Instant
+        let expires = Date().addingTimeInterval(300)
+        fileprivate(set) var allowsControl: Bool
+        fileprivate var monitor: InputSink?
+        fileprivate weak var activeControl: ControlSession?
+        fileprivate var offer: OneUseOffer?
+        fileprivate var timer: Timer?
+        fileprivate var guards = Set<AnyCancellable>()
+        fileprivate var session = Set<AnyCancellable>()
+
+        fileprivate init(_ target: ApprovalTarget, control: Bool, monitor: InputSink,
+                         now: ContinuousClock.Instant) {
+            self.target = target
+            self.allowsControl = control
+            self.monitor = monitor
+            self.deadline = now.advanced(by: .seconds(300))
+        }
+
+        fileprivate func beginControl(_ control: ControlSession) {
+            activeControl = control
+            timer?.invalidate()
+            guards.removeAll()
+            monitor = nil
+        }
+
+        deinit { timer?.invalidate() }
+    }
+
+    func approvalTarget() -> ApprovalTarget? {
+        guard state == .paired, trust != nil, peer == nil, waitingReconnect == nil,
+              destinations.isEmpty, oneUse == nil, sharing == nil,
+              var focus = navigation.current() else { return nil }
+        focus.visibleSelection = true
+        guard navigation.valid(focus) else { return nil }
+        let display = navigation.displayID()
+        return ApprovalTarget(focus: focus, display: display, bounds: CGDisplayBounds(display), decision: decision)
+    }
+
+    @discardableResult
+    func approveOnce(_ target: ApprovalTarget, control: Bool) -> Bool {
+        guard approvalTarget() == target, let monitor = navigation.approvalMonitor(target.focus),
+              monitor.available else { return false }
+        let arm = OneUse(target, control: control, monitor: monitor, now: navigation.now())
+        let cancel = { [weak self, weak arm] in
+            guard let self, let arm, self.oneUse === arm else { return }
+            self.stopSharing()
+        }
+        guard let watch = navigation.watchSelection(target.focus, cancel) else { return false }
+        watch.store(in: &arm.guards)
+        let center = NSWorkspace.shared.notificationCenter
+        center.publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .sink { _ in cancel() }.store(in: &arm.guards)
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
+            center.publisher(for: name).sink { _ in cancel() }.store(in: &arm.session)
+        }
+        guard approvalTarget() == target, monitor.available, !monitor.interrupted else { return false }
+        decision = UUID()
+        oneUse = arm
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self, weak arm] timer in
+            guard let self, let arm, self.oneUse === arm else { timer.invalidate(); return }
+            self.checkApproval(arm)
+        }
+        arm.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        return true
+    }
+
+    @discardableResult
+    private func checkApproval(_ arm: OneUse) -> Bool {
+        guard oneUse === arm, let monitor = arm.monitor else { return false }
+        guard navigation.displayID() == arm.target.display,
+              CGDisplayBounds(arm.target.display) == arm.target.bounds,
+              navigation.current() == arm.target.focus, monitor.available, !monitor.interrupted else {
+            stopSharing()
+            return false
+        }
+        if navigation.now() >= arm.deadline {
+            guard sharing != nil else { stopSharing(); return false }
+            // The viewer already started. Expiry can only remove the unused
+            // option to control this same stream.
+            if arm.allowsControl {
+                arm.allowsControl = false
+                arm.offer = nil
+                peer?.send(.oneUse(nil))
+                objectWillChange.send()
+            }
+        }
+        return oneUse === arm
+    }
+
+    private func redeem(_ token: OneUseOffer) {
+        guard let arm = oneUse, arm.offer == token, restriction == nil, checkApproval(arm),
+              arm.offer == token else { return }
+        switch token {
+        case .view(let id):
+            guard sharing == nil else { stopSharing(); return }
+            let capture = navigation.desktopCapture(arm.target.focus, arm.target.display)
+            // Keep the cancellation response available until the last
+            // synchronous check. Consume the decision before capture starts.
+            guard capture.target == .display, checkApproval(arm), arm.offer == token else { stopSharing(); return }
+            arm.offer = nil
+            startCapture(capture, on: arm.target.display, stream: id)
+        case .control(_, let stream):
+            arm.offer = nil
+            guard stream == streamID, arm.allowsControl, let request = offer,
+                  request.offersDesktop, request.foreground == arm.target.focus else { stopSharing(); return }
+            grant(request, desktop: true)
+            if !desktopControl && arm.allowsControl { stopSharing() }
+        }
     }
 }

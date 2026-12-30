@@ -36,7 +36,7 @@ struct RemoteClient: App {
 
     private var connection: some View {
         VStack(spacing: 22) {
-            if client.state != .scanning && client.video == nil {
+            if client.state != .scanning && client.video == nil && client.oneUseOffer == nil {
                 Image(systemName: "desktopcomputer").font(.system(size: 64)).foregroundStyle(.tint)
                 Text("Mac Remote").font(.largeTitle.bold())
             }
@@ -75,8 +75,15 @@ struct RemoteClient: App {
                 Text("Mac connected").accessibilityIdentifier("authenticated")
                 if client.switching {
                     Text("Switching windows…")
+                } else if client.startingView {
+                    ProgressView("Starting the approved view…")
                 } else {
                     Text("Sharing is off").accessibilityIdentifier("viewOff")
+                    if let offer = client.oneUseOffer, case .view = offer {
+                        Button("Start Viewing") { client.redeem(offer) }
+                            .buttonStyle(.borderedProminent)
+                        Text("One use of the entire main display.").font(.footnote)
+                    }
                 }
                 Button("Disconnect", action: client.restore)
             case .error(let message):
@@ -204,6 +211,7 @@ private struct DesktopView: View {
                 }
             } else {
                 Text("View only")
+                if case .control? = client.oneUseOffer { Text("Open Controls to start desktop control.") }
                 if let loss = client.controlLoss {
                     Text(loss.explanation).font(.footnote).accessibilityIdentifier("controlLoss")
                     if case .available = client.controlAsk { Text("Tap here to request control.") }
@@ -263,7 +271,17 @@ private struct DesktopView: View {
                 case .closed:
                     Text("Request closed. Control must be allowed on the Mac.")
                 case .unavailable:
-                    Text("Allow control on the Mac to use Direct touch or Trackpad.").font(.footnote)
+                    if let offer = client.oneUseOffer, case .control = offer {
+                        Button("Start Desktop Control") {
+                            client.redeem(offer)
+                            closePanel()
+                        }.buttonStyle(.borderedProminent)
+                        Text("Control apps and switch Spaces until this session ends.").font(.footnote)
+                    } else if client.oneUseViewing {
+                        Text("One-use session · Viewing only").font(.footnote)
+                    } else {
+                        Text("Allow control on the Mac to use Direct touch or Trackpad.").font(.footnote)
+                    }
                 }
             }
             if let grant {

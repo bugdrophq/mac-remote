@@ -54,6 +54,7 @@ final class HostDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if host.oneUse != nil { host.stopSharing() }
         if host.trust == nil { host.cancel() }
     }
 }
@@ -66,7 +67,7 @@ private struct HostMenu: Scene {
         MenuBarExtra(host.sharing == nil ? "Mac Remote" : "Sharing", systemImage: host.sharing == nil ? "display" : "record.circle.fill") {
             if let sharing = host.sharing {
                 Text("Sharing " + sharing.rawValue)
-                if host.controlEnabled {
+                if host.controlEnabled && host.oneUse == nil {
                     Button("Disable Control", action: host.disableControl)
                 } else if let request = host.controlRequest, AXIsProcessTrusted() {
                     GrantButton(host: host, request: request)
@@ -76,6 +77,8 @@ private struct HostMenu: Scene {
                     Text("The paired iPhone requested control.")
                     Button("Dismiss Request") { host.dismissRequest(id) }
                 }
+            } else if host.oneUse != nil {
+                Button("Cancel One Use", action: host.stopSharing)
             }
             Button("Mac Remote…", action: show)
             Button("Quit Mac Remote") { host.shutdown(); NSApp.terminate(nil) }
@@ -102,6 +105,9 @@ struct PairingView: View {
     @State private var setupStatus = ""
     #endif
     @State private var confirmDisplay = false
+    @State private var reviewing: HostModel.ApprovalTarget?
+    @State private var includeControl = false
+    @State private var unavailable = false
     @State private var captureAccess = false
     @State private var showReport = false
     @State private var inputAccess = false
@@ -109,6 +115,35 @@ struct PairingView: View {
         if #available(macOS 27.3, *) { return "System & App Protection Override" }
         if #available(macOS 27, *) { return "Device Control and Data Access" }
         return "Accessibility"
+    }
+
+    @ViewBuilder private var approval: some View {
+        if let target = reviewing {
+            Text("Allow the paired iPhone to start viewing the entire main display once?")
+                .font(.headline)
+            Text("Everything visible, including notifications and private content, will be shared. Keep " +
+                 target.focus.name + " in front.")
+            Toggle("Also allow desktop control", isOn: $includeControl)
+                .accessibilityIdentifier("includeDesktopControl")
+            Text("Control lets the iPhone operate apps and switch Spaces. Start each approved action on the phone within five minutes. Using the Mac cancels access.")
+            HStack {
+                Button("Cancel") { reviewing = nil }
+                Button(includeControl ? "Approve View and Control Once" : "Approve One View") {
+                    unavailable = !host.approveOnce(target, control: includeControl)
+                    reviewing = nil
+                }
+                .accessibilityIdentifier("approveOnce")
+            }
+        } else {
+            Button("Prepare One Use…") {
+                includeControl = false
+                reviewing = host.approvalTarget()
+                unavailable = reviewing == nil
+            }
+            if unavailable {
+                Text("Keep one eligible window in front and the iPhone disconnected. Then try again.")
+            }
+        }
     }
 
     var body: some View {
@@ -157,6 +192,20 @@ struct PairingView: View {
             case .paired, .connected:
                 Image(systemName: "iphone").font(.system(size: 52))
                 Text(host.state == .connected ? "iPhone connected" : "iPhone paired").font(.title.bold())
+                if let arm = host.oneUse, !host.controlEnabled, host.switchingTo == nil {
+                    if host.sharing == nil || arm.allowsControl {
+                        Text(arm.allowsControl ? "One use · Viewing and desktop control" : "One use · Viewing only")
+                            .font(.headline)
+                        HStack {
+                            Text("Start on iPhone within")
+                            Text(arm.expires, style: .timer).monospacedDigit()
+                        }
+                    }
+                    if host.sharing == nil {
+                        Text("Sharing is off. Keep " + arm.target.focus.name + " in front.")
+                        Button("Cancel One Use", action: host.stopSharing).buttonStyle(.borderedProminent)
+                    }
+                }
                 if let target = host.sharing {
                     Label("Sharing " + target.rawValue, systemImage: "record.circle.fill").foregroundStyle(.red)
                     if let destination = host.switchingTo {
@@ -171,7 +220,9 @@ struct PairingView: View {
                         #if DEBUG
                         if host.moving { Text("Drag in progress") }
                         #endif
-                        Button("Disable Control", action: host.disableControl)
+                        if host.oneUse == nil {
+                            Button("Disable Control", action: host.disableControl)
+                        }
                     } else {
                         Text("View only. Control is off.")
                         if let detail = host.controlExplanation { Text(detail).font(.callout) }
@@ -189,7 +240,7 @@ struct PairingView: View {
                                 Button("Control Entire Desktop") { host.enableControl(for: request, desktop: true) }
                                     .accessibilityIdentifier("grantDesktop")
                             }
-                        } else if target == .display && host.displayed {
+                        } else if host.oneUse == nil && target == .display && host.displayed {
                             Text("To request control, stop sharing and share again with the intended window in front.")
                         }
                     }
@@ -204,9 +255,12 @@ struct PairingView: View {
                         }
                         .opacity(id == nil ? 0 : 1).disabled(id == nil).accessibilityHidden(id == nil)
                     }
-                } else {
+                } else if host.oneUse == nil {
                     Text("Screen sharing and control are off.")
-                    if host.state == .paired && AXIsProcessTrusted() {
+                    if host.state == .paired && inputAccess && captureAccess && host.destinations.isEmpty {
+                        approval
+                    }
+                    if host.state == .paired && reviewing == nil && AXIsProcessTrusted() {
                         HStack {
                             if host.destinations.count < 2 {
                                 Button("Add Front Window for Switching", action: host.selectAlternate)
@@ -355,6 +409,9 @@ struct PairingView: View {
             inputAccess = AXIsProcessTrusted()
         }
         .onChange(of: host.state) { _, _ in
+            reviewing = nil
+            includeControl = false
+            unavailable = false
             inputAccess = AXIsProcessTrusted()
             confirmDisplay = false
             captureAccess = CGPreflightScreenCaptureAccess()

@@ -151,6 +151,17 @@ Apply this loop to each issue as it appears. Copy the case ID into the experimen
 - [ ] Verify B9 three consecutive times on one candidate with fresh inputs. Reset after a failure or relevant change. Log each attempt separately.
 - [ ] Independently review the candidate, open gaps and rollback. Identify anything that still prevents the handheld trial. Keep optimization deferred.
 
+#### C · One-use approval for starting from another room
+
+Keep ordinary reconnect unchanged. Test this change separately from B9. Roll back to the previous matched builds with the host stopped and the phone disconnected. Never persist an unused decision.
+
+- [x] From the disconnected Mac, confirm one use by the paired iPhone for the full main display. Warn about private content. Choose desktop control separately, off by default. Pin the starting window and display. Show Cancel and time remaining.
+- [x] On the authenticated phone require Start Viewing, then a fresh picture and a separate Start Desktop Control action if approved. Each unused decision expires five minutes from Mac confirmation. Never grant on reconnect, first frame or request alone.
+- [x] Verify with synthetic sessions that expiry between actions, wrong scope or pairing, old peers, duplicate or stale requests, cancellation before the first frame, takeover, changed focus, simulated lock, suspension, Stop, disconnect and revocation cannot enable unintended access. Confirm a guarded app transition with a new picture and grant. Lock was simulated.
+- [x] Independently review both apps and the safety checks before a physical session. Verify cancellation, a view-only session, phone-only calculation after explicit control and reconnect without inherited access. Check the result on both screens, compare reports and leave paired and off. All three cases passed at 924cba0 on the wired rig.
+- [x] Check an unused approval on the Mac across the actual deadline. With the 09cd12a runner verify one-use control from the physical phone across two Spaces, both original windows, the saved correction, a fresh calculation, two confirmed transitions, cleared disconnect and idle reconnect. No browser or integrated pass.
+- [ ] Verify unplugged use after leaving the desk in D. Record any return to the Mac.
+
 ### D · Handheld acceptance
 
 - [ ] Prepare fresh disposable content for the trial. Stage the paired session, end automation and confirm the connection survives runner exit and USB removal. Keep independent room-away connection and authorization as separate proof.
