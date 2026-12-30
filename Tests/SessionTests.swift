@@ -186,6 +186,132 @@ final class SessionTests: XCTestCase {
         func stop() { stopped = true }
     }
 
+    func testOneUseWireCompatibility() throws {
+        enum Legacy: Codable, Equatable { case reconnectScoped(only: CaptureTarget?) }
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        let old = Legacy.reconnectScoped(only: nil)
+        XCTAssertEqual(try decoder.decode(Message.self, from: encoder.encode(old)), .reconnectScoped(only: nil))
+        let fresh = Message.reconnectScoped(only: nil, oneUse: true)
+        XCTAssertEqual(try decoder.decode(Legacy.self, from: encoder.encode(fresh)), old)
+    }
+
+    @MainActor
+    func testOneUseApproval() async throws {
+        enum Route: CaseIterable {
+            case cancel, expired, changed, scoped, beforeFrame, viewing, expiredControl, takeover, revoke, suspend, control
+        }
+        let frame = try await VideoTests.frame()
+        for route in Route.allCases {
+            let screen = SyntheticSource(.display), monitor = RecordingInput()
+            var now = ContinuousClock.now
+            var current = screen.focus
+            screen.entireDisplayID = CGMainDisplayID()
+            screen.selectedFrame = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+            var changed: (() -> Void)?
+            let nav = HostModel.Navigation(current: { current }, valid: { _ in true },
+                desktopCapture: { _, _ in screen }, watchSelection: { _, callback in
+                    changed = callback
+                    return AnyCancellable {}
+                }, approvalMonitor: { _ in monitor }, now: { now })
+            let (host, phone, mac, saved, _) = fixture(navigation: nav)
+            defer { phone.restore(); host.shutdown() }
+            mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+            saved.record = mac.record
+            host.restore()
+            phone.restore()
+            try await until { host.state == .paired }
+            let target = try XCTUnwrap(host.approvalTarget())
+            host.approveOnce(target, control: route != .viewing)
+            XCTAssertNotNil(host.oneUse)
+            XCTAssertNil(screen.deliver)
+            phone.reconnect(only: route == .scoped ? .calculator : nil)
+            try await until { phone.state == .connected && host.state == .connected }
+            XCTAssertNil(host.approvalTarget())
+            if route == .scoped {
+                XCTAssertNil(host.oneUse)
+                XCTAssertNil(phone.oneUseOffer)
+                continue
+            }
+            try await until { phone.oneUseOffer != nil }
+            let view = try XCTUnwrap(phone.oneUseOffer)
+            XCTAssertNil(host.sharing)
+            XCTAssertFalse(phone.hasPicture)
+            if route == .cancel { host.stopSharing() }
+            if route == .expired { now = now.advanced(by: .seconds(300)) }
+            if route == .changed { current = SyntheticSource.makeFocus(2) }
+            phone.redeem(view)
+            if [.cancel, .expired, .changed].contains(route) {
+                try await until { host.oneUse == nil }
+                XCTAssertNil(screen.deliver)
+                XCTAssertNil(host.sharing)
+                continue
+            }
+            try await until { screen.deliver != nil }
+            XCTAssertFalse(host.controlEnabled)
+            XCTAssertNil(host.controlRequest)
+            if route == .beforeFrame {
+                changed?()
+                screen.deliver?(frame) {}
+                try await until { host.sharing == nil && phone.video == nil }
+                XCTAssertFalse(phone.hasPicture)
+                XCTAssertTrue(screen.stopped)
+                continue
+            }
+            screen.deliver?(frame) {}
+            try await until { host.displayed && phone.hasPicture }
+            XCTAssertNil(host.controlRequest)
+            XCTAssertEqual(phone.controlAsk, .unavailable)
+            XCTAssertFalse(phone.send(.click(CGPoint(x: 0.5, y: 0.5))))
+            XCTAssertFalse(host.controlEnabled)
+            if route == .viewing {
+                XCTAssertNil(phone.oneUseOffer)
+                host.stopSharing()
+                try await until { phone.video == nil }
+                continue
+            }
+            try await until { phone.oneUseOffer != nil }
+            let allow = try XCTUnwrap(phone.oneUseOffer)
+            XCTAssertNotEqual(view, allow)
+            phone.redeem(view)
+            XCTAssertEqual(phone.oneUseOffer, allow)
+            if route == .expiredControl {
+                now = now.advanced(by: .seconds(300))
+                phone.redeem(allow)
+                try await until { host.oneUse?.allowsControl == false }
+                XCTAssertNil(host.controlRequest)
+                XCTAssertFalse(host.controlEnabled)
+                XCTAssertTrue(phone.hasPicture)
+                continue
+            }
+            if route == .takeover { monitor.interrupted = true }
+            if route == .suspend { phone.suspend(background: true) }
+            if route == .revoke { host.revoke() }
+            phone.redeem(allow)
+            if route != .control {
+                try await until { host.oneUse == nil && host.sharing == nil && phone.video == nil }
+                XCTAssertFalse(host.controlEnabled)
+                XCTAssertTrue(screen.sink.actions.isEmpty)
+                continue
+            }
+            try await until { host.desktopControl && phone.desktopControl }
+            phone.redeem(allow)
+            XCTAssertTrue(phone.send(.click(CGPoint(x: 0.5, y: 0.5))))
+            try await until { phone.applied == 1 }
+            XCTAssertEqual(screen.sink.actions.count, 1)
+            host.disableControl()
+            try await until { phone.video == nil }
+            XCTAssertNil(host.oneUse)
+            phone.restore()
+            try await until { host.state == .paired }
+            phone.reconnect()
+            try await until { phone.state == .connected }
+            phone.redeem(allow)
+            XCTAssertNil(phone.oneUseOffer)
+            XCTAssertNil(host.sharing)
+            XCTAssertFalse(host.controlEnabled)
+        }
+    }
+
     @MainActor
     func testLegacyDesktopPeerKeepsControlWithoutEditKeys() async throws {
         let (host, _, mac, phone, _) = fixture()

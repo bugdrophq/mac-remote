@@ -15,13 +15,20 @@ enum InputVersion: Int {
     init(peer: Int?) { self = peer.flatMap(Self.init(rawValue:)) ?? .strict }
 }
 
+enum OneUseOffer: Codable, Equatable {
+    case view(UUID)
+    case control(UUID, stream: UUID)
+}
+
 enum Message: Codable, Equatable {
     case request
     case compare(String)
     case denied
     case approved(Data)
     case saved
-    case reconnectScoped(only: CaptureTarget?)
+    case reconnectScoped(only: CaptureTarget?, oneUse: Bool? = nil)
+    case oneUse(OneUseOffer?)
+    case redeem(OneUseOffer)
     case authenticated
     case ping
     case pong
