@@ -479,13 +479,13 @@ final class ControlTests: XCTestCase {
 
     func testWindowCommitObservesOnceWrittenWithinOriginalDeadline() {
         let start = ContinuousClock.now
-        func run(until deadline: Int, ready: Int, read: Int = 0,
+        func run(until deadline: Int, ready: Int, write: Int = 0, read: Int = 0,
                  outcome: WindowDrag.Observation = .confirmed) -> InputFailure? {
             var elapsed = 0, writes = 0
             let failure = WindowDrag.commit(before: start.advanced(by: .milliseconds(deadline)),
                 now: { start.advanced(by: .milliseconds(elapsed)) },
                 pause: { elapsed += 50 },
-                write: { writes += 1; return true }) {
+                write: { writes += 1; elapsed += write; return true }) {
                     XCTAssertLessThan(elapsed, deadline)
                     guard elapsed >= ready else { return .pending }
                     elapsed += read
@@ -495,6 +495,7 @@ final class ControlTests: XCTestCase {
             return failure
         }
         XCTAssertNil(run(until: 500, ready: 350))
+        XCTAssertEqual(run(until: 500, ready: 0, write: 500), .windowSettle)
         XCTAssertEqual(run(until: 500, ready: 500), .windowSettle)
         XCTAssertEqual(run(until: 500, ready: 250, read: 250), .windowSettle)
         XCTAssertEqual(run(until: 275, ready: 250, read: 30), .windowSettle)
