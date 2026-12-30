@@ -6,6 +6,24 @@ import XCTest
 // Independent evidence from the physical runner's recording. Does not replace
 // the live XCTest. Use only a private export of a Calculator-only run.
 final class RecordedViewTests: XCTestCase {
+    func testSpanRequiresBothEdgesAndContinuousHighlight() throws {
+        let base = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 311, height: 48))
+        func band(_ spans: Range<Int>...) throws -> CGImage {
+            let line = spans.reduce(base) { image, span in
+                let box = CGRect(x: span.lowerBound, y: 10, width: span.count, height: 28)
+                return CIImage(color: .blue).cropped(to: box).composited(over: image)
+            }
+            return try XCTUnwrap(CIContext().createCGImage(line, from: base.extent))
+        }
+        let first = try band(63..<211), next = try band(137..<256)
+        XCTAssertTrue(ReadingPixels.highlights(4..<14, in: first))
+        XCTAssertTrue(ReadingPixels.highlights(9..<17, in: next))
+        XCTAssertFalse(ReadingPixels.highlights(9..<17, in: first))
+        XCTAssertFalse(ReadingPixels.highlights(4..<14, in: try band(63..<66)))
+        XCTAssertFalse(ReadingPixels.highlights(4..<14, in: try band(63..<82, 193..<211)))
+        XCTAssertFalse(ReadingPixels.highlights(4..<14, in: try band(78..<211)))
+    }
+
     func testDockMovementRequiresNewConsecutiveStableObservations() throws {
         let icons = [120, 344, 320].map { CGPoint(x: $0, y: 395) }
         func shifted(_ x: CGFloat) -> [CGPoint] { icons.map { CGPoint(x: $0.x + x, y: $0.y) } }

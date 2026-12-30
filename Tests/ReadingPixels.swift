@@ -4,6 +4,29 @@ import Vision
 // Work from a new upright screenshot. The previous link is only a search
 // region. Return the newly recognized label position or no target at all.
 enum ReadingPixels {
+    // Single 19-character Menlo line on the dark test desktop. A caret alone
+    // is blue too. Require both edges and coverage of the selected range.
+    static func highlights(_ range: Range<Int>, in image: CGImage) -> Bool {
+        let w = image.width, h = image.height
+        guard (308...314).contains(w), (47...50).contains(h),
+              !range.isEmpty, range.lowerBound >= 0, range.upperBound <= 19 else { return false }
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        CIContext().render(CIImage(cgImage: image), toBitmap: &rgba, rowBytes: w * 4,
+                           bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                           format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        let marked = (0..<w).filter { x in
+            (0..<h).filter { y in
+                let i = (y * w + x) * 4
+                return Int(rgba[i + 2]) - Int(rgba[i]) > 40
+            }.count > h / 5
+        }
+        guard let left = marked.first, let right = marked.last else { return false }
+        let pitch = Double(w) / 21
+        return abs(Double(left) - 4 - Double(range.lowerBound) * pitch) <= 5 &&
+               abs(Double(right + 1) - 4 - Double(range.upperBound) * pitch) <= 5 &&
+               marked.count * 10 >= 9 * (right - left + 1)
+    }
+
     // The caller verifies every icon, its neighbors and the current grant
     // on each read. Only the newest observation can supply a tap point.
     static func settledDock(count: Int, read: () throws -> [CGPoint]) rethrows -> [CGPoint]? {

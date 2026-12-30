@@ -1488,6 +1488,7 @@ final class ScratchTests: XCTestCase {
         try XCTSkipUnless(env["CLEARED_DISPLAY_EDITOR"] == "1" && env["SCRATCH_ONLY"] == nil)
         let editing = env["CHECK_EDIT_KEYS"] == "1"
         let selection = env["CHECK_SELECTION"] == "1"
+        if env["INTERRUPT_SPAN"] == "1" && env["SELECT_SPAN"] != "1" { return XCTFail("Use the span fixture") }
         if env["SELECT_SPAN"] == "1" && !selection { return XCTFail("Span needs selection") }
         if selection && !editing { return XCTFail("Selection needs desktop editing") }
         if editing && env["ORDINARY_DESKTOP"] != "1" { return XCTFail("Use the ordinary desktop") }
@@ -1687,7 +1688,16 @@ final class ScratchTests: XCTestCase {
             let detail = app.staticTexts["controlReport"].label
             app.buttons["Done"].tap()
             XCTAssertTrue(grants == [grant])
-            if selection && ProcessInfo.processInfo.environment["SELECT_SPAN"] == "1" {
+            if selection && ProcessInfo.processInfo.environment["INTERRUPT_SPAN"] == "1" {
+                XCTAssertTrue(detail.hasPrefix("v1 " + grant + " peer stopped trigger=none"))
+                XCTAssertTrue(detail.contains(" keyboard=0 ") && detail.contains(" eventsDropped=0"))
+                let phases = detail.split(separator: "\n").compactMap { line -> String? in
+                    guard let event = line.split(separator: " ").dropFirst().first,
+                          let hash = event.firstIndex(of: "#") else { return nil }
+                    return String(event[..<hash])
+                }
+                XCTAssertEqual(phases, ["begin", "move", "drop", "begin", "move", "drop", "begin", "move"])
+            } else if selection && ProcessInfo.processInfo.environment["SELECT_SPAN"] == "1" {
                 XCTAssertTrue(detail.contains("peer stopped trigger=none") && detail.contains(" keyboard=3 "))
                 XCTAssertTrue(detail.contains("begin#1") && detail.contains(" move#") && detail.contains(" drop#"))
             } else if selection {
@@ -1843,12 +1853,9 @@ private extension XCTestCase {
                 // 32-point Menlo in the prepared file. Sweep between
                 // interior character boundaries, never from the margin.
                 let pitch = 19.265625 * rect.width / 610
-                let a = CGPoint(x: line.x - 5.5 * pitch, y: line.y)
-                let b = CGPoint(x: line.x + 4.5 * pitch, y: line.y)
                 XCTAssertTrue(abs(line.x - rect.minX - 9.5 * pitch) < 6)
                 XCTAssertTrue(line.y > rect.minY + 0.1 * rect.height && line.y < rect.minY + 0.2 * rect.height)
-                XCTAssertTrue(rect.insetBy(dx: 15, dy: 15).contains(a) && rect.insetBy(dx: 15, dy: 15).contains(b))
-                func recordLine(_ phase: String) throws {
+                @discardableResult func recordLine(_ phase: String) throws -> CGImage {
                     check()
                     XCTAssertEqual(screen, surface.frame)
                     let image = try XCTUnwrap(UIImage(data: XCUIScreen.main.screenshot().pngRepresentation)?.cgImage)
@@ -1863,21 +1870,53 @@ private extension XCTestCase {
                     sample.name = "Selection " + phase
                     sample.lifetime = .keepAlways
                     add(sample)
+                    return crop
                 }
                 try recordLine("before")
-                check()
-                XCTAssertEqual(screen, surface.frame)
                 let origin = app.coordinate(withNormalizedOffset: .zero)
+                func sweep(_ from: Int, _ to: Int, speed: CGFloat) {
+                    func target(_ index: Int) -> XCUICoordinate {
+                        let x = line.x + (CGFloat(index) - 9.5) * pitch
+                        XCTAssertTrue(rect.insetBy(dx: 15, dy: 15).contains(CGPoint(x: x, y: line.y)))
+                        return origin.withOffset(CGVector(dx: x, dy: line.y))
+                    }
+                    check()
+                    XCTAssertEqual(screen, surface.frame)
+                    target(from).press(forDuration: 0.6, thenDragTo: target(to),
+                        withVelocity: XCUIGestureVelocity(rawValue: speed), thenHoldForDuration: 0.05)
+                }
                 print("Span gesture starting. Observe selection on the Mac.")
-                origin.withOffset(CGVector(dx: a.x, dy: a.y)).press(forDuration: 0.6,
-                    thenDragTo: origin.withOffset(CGVector(dx: b.x, dy: b.y)),
-                    withVelocity: XCUIGestureVelocity(rawValue: 7), thenHoldForDuration: 0.05)
+                sweep(4, 14, speed: 7)
                 let count = try XCTUnwrap((live.value as? String)?.split(separator: " ").dropFirst().first.flatMap { Int($0) })
                 XCTAssertGreaterThanOrEqual(count, 3)
                 receipt(count)
                 try recordLine("after")
                 print("Span gesture complete. Check the two highlighted words on the Mac.")
                 Thread.sleep(forTimeInterval: 10)
+                if ProcessInfo.processInfo.environment["INTERRUPT_SPAN"] == "1" {
+                    // Keep both starts outside the preceding selection. An
+                    // existing-selection drag exercises a different path.
+                    func verify(_ expected: Range<Int>) throws {
+                        for _ in 0..<2 {
+                            let crop = try recordLine("range " + String(expected.lowerBound))
+                            XCTAssertTrue(ReadingPixels.highlights(expected, in: crop))
+                        }
+                        check()
+                    }
+                    try verify(4..<14)
+                    print("Reverse sweep starting.")
+                    sweep(17, 9, speed: 7)
+                    let next = try XCTUnwrap((live.value as? String)?.split(separator: " ").dropFirst().first.flatMap { Int($0) })
+                    XCTAssertGreaterThanOrEqual(next, count + 3)
+                    receipt(next)
+                    print("Reverse sweep complete. Verify the new selection on the Mac.")
+                    Thread.sleep(forTimeInterval: 10)
+                    try verify(9..<17)
+                    print("Third sweep starting. Stop sharing during movement.")
+                    sweep(3, 17, speed: 3)
+                    XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 2))
+                    return
+                }
                 let replacement = "bay " + String(number)
                 let revised = "red " + replacement + " gold"
                 send(replacement, deleting: false, index: count + 1)
