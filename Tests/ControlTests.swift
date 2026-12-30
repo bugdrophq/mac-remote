@@ -477,6 +477,33 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testWindowCommitObservesOnceWrittenWithinOriginalDeadline() {
+        let start = ContinuousClock.now
+        func run(until deadline: Int, ready: Int, read: Int = 0,
+                 outcome: WindowDrag.Observation = .confirmed) -> InputFailure? {
+            var elapsed = 0, writes = 0
+            let failure = WindowDrag.commit(before: start.advanced(by: .milliseconds(deadline)),
+                now: { start.advanced(by: .milliseconds(elapsed)) },
+                pause: { elapsed += 50 },
+                write: { writes += 1; return true }) {
+                    XCTAssertLessThan(elapsed, deadline)
+                    guard elapsed >= ready else { return .pending }
+                    elapsed += read
+                    return outcome
+                }
+            XCTAssertEqual(writes, deadline > 0 ? 1 : 0)
+            return failure
+        }
+        XCTAssertNil(run(until: 500, ready: 350))
+        XCTAssertEqual(run(until: 500, ready: 500), .windowSettle)
+        XCTAssertEqual(run(until: 500, ready: 250, read: 250), .windowSettle)
+        XCTAssertEqual(run(until: 275, ready: 250, read: 30), .windowSettle)
+        XCTAssertEqual(run(until: 275, ready: 350), .windowSettle)
+        XCTAssertEqual(run(until: 500, ready: .max), .windowSettle)
+        XCTAssertEqual(run(until: 500, ready: 50, outcome: .failed(.windowGeometry)), .windowGeometry)
+        XCTAssertEqual(run(until: 0, ready: 0), .deadline)
+    }
+
     func testRefusedDropRetainsFirstCheckAndReleasesOnce() {
         for failure: InputFailure in [.dragAnchor, .dragDestination, .windowWrite, .windowSettle, .deadline] {
             let stream = UUID(), sink = RecordingInput()

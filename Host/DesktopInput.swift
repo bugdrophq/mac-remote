@@ -284,28 +284,29 @@ final class DesktopInput: InputSink {
         guard app.isActive else { return .inactiveApp }
         guard DisplayStream.unlocked else { return .locked }
         guard !IsSecureEventInputEnabled() else { return .secureInput }
-        guard ContinuousClock.now < deadline else { return .deadline }
-        guard AXUIElementSetAttributeValue(front, key, value) == .success else { return .windowWrite }
         // macOS animates the position change. No frame or subsequent
         // command is accepted while settling. End on any unexpected
         // geometry. Require exact AX and CG agreement before returning.
-        let limit = min(deadline, ContinuousClock.now.advanced(by: .milliseconds(300)))
         var prior = bounds
-        repeat {
+        return WindowDrag.commit(before: deadline, write: {
+            AXUIElementSetAttributeValue(front, key, value) == .success
+        }) {
             guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[String: Any]],
                   list.count == 1, let item = list.first,
                   let data = item[kCGWindowBounds as String] as? [String: Any],
                   let observed = CGRect(dictionaryRepresentation: data as CFDictionary),
                   matchesWindow(item, id: window, owner: app.processIdentifier, bounds: observed),
-                  WindowDrag.approaches(destination, from: prior, observed: observed) else { return .windowGeometry }
-            guard app.isActive else { return .inactiveApp }
-            guard !IsSecureEventInputEnabled() else { return .secureInput }
-            guard DisplayStream.unlocked else { return .locked }
-            if observed == destination { return windowFrame(front) == destination ? nil : .windowGeometry }
+                  WindowDrag.approaches(destination, from: prior, observed: observed)
+            else { return .failed(.windowGeometry) }
+            guard app.isActive else { return .failed(.inactiveApp) }
+            guard !IsSecureEventInputEnabled() else { return .failed(.secureInput) }
+            guard DisplayStream.unlocked else { return .failed(.locked) }
+            if observed == destination {
+                return windowFrame(front) == destination ? .confirmed : .failed(.windowGeometry)
+            }
             prior = observed
-            Thread.sleep(forTimeInterval: 0.004)
-        } while ContinuousClock.now < limit
-        return .windowSettle
+            return .pending
+        }
     }
 
     private(set) var movedWindow: Foreground?
@@ -2093,6 +2094,25 @@ private extension RemoteAction {
 }
 
 struct WindowDrag {
+    enum Observation { case pending, confirmed, failed(InputFailure) }
+
+    static func commit(before deadline: ContinuousClock.Instant,
+                       now: () -> ContinuousClock.Instant = { .now },
+                       pause: () -> Void = { Thread.sleep(forTimeInterval: 0.004) },
+                       write: () -> Bool, observe: () -> Observation) -> InputFailure? {
+        guard now() < deadline else { return .deadline }
+        guard write() else { return .windowWrite }
+        let limit = min(deadline, now().advanced(by: .milliseconds(300)))
+        repeat {
+            switch observe() {
+            case .confirmed: return nil
+            case .failed(let reason): return reason
+            case .pending: pause()
+            }
+        } while now() < limit
+        return .windowSettle
+    }
+
     static func local(_ point: CGPoint, in frame: CGRect, display: CGRect) -> CGPoint {
         CGPoint(x: (display.minX + point.x * display.width - frame.minX) / frame.width,
                 y: (display.minY + point.y * display.height - frame.minY) / frame.height)
