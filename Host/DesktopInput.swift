@@ -1335,7 +1335,7 @@ final class DesktopInput: InputSink {
         }
         if let point = action.point, trial == nil,
            document != nil || (foreground != nil && (windowDrag != nil || action.startsDrag)) {
-            guard let screen = NSScreen.screens.first, available else { return false }
+            guard let screen = NSScreen.screens.first, windowDrag != nil || available else { return false }
             let frame = foreground?.frame ?? bounds
             let unit = WindowDrag.local(point, in: frame, display: foreground == nil ? frame : originalBounds)
             let visible = screen.visibleFrame
@@ -1364,10 +1364,14 @@ final class DesktopInput: InputSink {
                 dragging = true
                 return true
             case .move, .drop:
-                guard let move = windowDrag, let next = move.destination(unit, workArea: workArea)
-                else { return refuse(.dragDestination) }
-                guard available else { return false }
-                guard ContinuousClock.now < deadline else { return refuse(.deadline) }
+                guard let move = windowDrag else { return refuse(.dragDestination) }
+                let next: CGRect
+                switch move.step(unit, workArea: workArea, before: deadline, validate: {
+                    available ? nil : failure ?? .unavailable
+                }) {
+                case .failure(let reason): return refuse(reason)
+                case .success(let destination): next = destination
+                }
                 guard case .drop = action else { return true }
                 defer { releaseDrag() }
                 guard acceptsAnchor(move), available else { return false }
@@ -2176,6 +2180,16 @@ struct WindowDrag {
         let x = min(prior.minX, destination.minX)...max(prior.minX, destination.minX)
         let y = min(prior.minY, destination.minY)...max(prior.minY, destination.minY)
         return x.contains(observed.minX) && y.contains(observed.minY)
+    }
+
+    func step(_ unit: CGPoint, workArea: CGRect, before deadline: ContinuousClock.Instant,
+              now: () -> ContinuousClock.Instant = { .now },
+              validate: () -> InputFailure?) -> Result<CGRect, InputFailure> {
+        if let reason = validate() { return .failure(reason) }
+        guard let next = destination(unit, workArea: workArea) else { return .failure(.dragDestination) }
+        if let reason = validate() { return .failure(reason) }
+        guard now() < deadline else { return .failure(.deadline) }
+        return .success(next)
     }
 
     func destination(_ unit: CGPoint, workArea: CGRect) -> CGRect? {

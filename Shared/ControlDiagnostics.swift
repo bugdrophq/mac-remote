@@ -1,7 +1,7 @@
 import Foundation
 
 // Local detail only. Never encode the underlying system error or element.
-enum InputFailure: String {
+enum InputFailure: String, Error {
     case late, clockAhead, inactive, unavailable, dragTimeout, wrongGrant, outOfOrder, invalidAction, delivery
     case articleChanged, editorChanged, takeover, monitor, permission, locked, secureInput, inactiveApp
     case modifier, foreground, focus, windowRole, windowChildren, windowGeometry

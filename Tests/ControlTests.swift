@@ -477,6 +477,54 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testStagedWindowChecksFitNineMovesAndDropWithinOriginalBudget() throws {
+        let frame = CGRect(x: 242, y: 106, width: 610, height: 860)
+        let area = CGRect(x: 0, y: 32, width: 1920, height: 960)
+        let start = CGPoint(x: 0.64, y: 0.02)
+        let move = try XCTUnwrap(WindowDrag(frame: frame, unit: start, workArea: area))
+        let origin = ContinuousClock.now
+        var clock = origin
+        var checks = 0
+        func validate() -> InputFailure? {
+            checks += 1
+            clock += .milliseconds(45)
+            return nil
+        }
+        // Synthetic costs, not device measurements. Each packet waits behind
+        // previous checks and retains both its age limit and its own 500 ms cap.
+        for i in 0..<10 {
+            let sent = origin.advanced(by: .milliseconds(i * 30))
+            let deadline = min(sent.advanced(by: .seconds(1)), clock.advanced(by: .milliseconds(500)))
+            XCTAssertNil(validate()) // ControlSession.ineligible
+            let point = CGPoint(x: start.x - CGFloat(i + 1) * 10 / frame.width, y: start.y)
+            let next = try move.step(point, workArea: area, before: deadline,
+                                     now: { clock }, validate: validate).get()
+            XCTAssertEqual(next, frame.offsetBy(dx: -10 * CGFloat(i + 1), dy: 0))
+            if i == 9 {
+                XCTAssertNil(validate()) // final availability after the anchor check
+                XCTAssertLessThan(clock, deadline)
+            }
+        }
+        XCTAssertEqual(checks, 21)
+    }
+
+    func testStagedDestinationRejectsInvalidMotionChangedTargetAndExpiredVideo() throws {
+        let frame = CGRect(x: 242, y: 106, width: 610, height: 860)
+        let area = CGRect(x: 0, y: 32, width: 1920, height: 960)
+        let start = CGPoint(x: 0.64, y: 0.02)
+        let move = try XCTUnwrap(WindowDrag(frame: frame, unit: start, workArea: area))
+        let end = ContinuousClock.now.advanced(by: .milliseconds(20))
+        let live = end.advanced(by: .milliseconds(-1))
+        XCTAssertEqual(move.step(.zero, workArea: area, before: end, now: { live }) { nil },
+                       .failure(.dragDestination))
+        XCTAssertEqual(move.step(start, workArea: area.offsetBy(dx: 1, dy: 0), before: end,
+                                 now: { live }) { nil }, .failure(.dragDestination))
+        XCTAssertEqual(move.step(start, workArea: area, before: end, now: { live }) { .foreground },
+                       .failure(.foreground))
+        XCTAssertEqual(move.step(start, workArea: area, before: end, now: { end }) { nil },
+                       .failure(.deadline))
+    }
+
     func testWindowCommitObservesOnceWrittenWithinOriginalDeadline() {
         let start = ContinuousClock.now
         func run(until deadline: Int, ready: Int, write: Int = 0, read: Int = 0,
