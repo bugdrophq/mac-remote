@@ -276,7 +276,8 @@ final class ViewingTests: XCTestCase {
         let swipe = env["CHECK_SWIPE"] == "1"
         let ordinary = env["ORDINARY_DESKTOP"] == "1"
         let dock = env["CHECK_DOCK"]
-        let spaceDeparture = ordinary && dock == "spaceDeparture"
+        let spaceReturn = ordinary && dock == "spaceReturn"
+        let spaceDeparture = spaceReturn || (ordinary && dock == "spaceDeparture")
         let readingReturn = dock == "readingReturn"
         let continuity = dock == "continuity" || readingReturn
         let exposed = env["CHECK_VISIBLE_WINDOW"] == "1"
@@ -421,11 +422,12 @@ final class ViewingTests: XCTestCase {
             evidence.lifetime = .keepAlways
             add(evidence)
         }
-        var seen = Set<String>()
+        var seen = [String]()
         func pinFreshDesktop() throws {
             let start = try XCTUnwrap(live.value as? String)
             let label = String(start.dropFirst("Sent 0 · ".count))
-            XCTAssertTrue(!label.isEmpty && start == "Sent 0 · " + label && seen.insert(label).inserted)
+            XCTAssertTrue(!label.isEmpty && start == "Sent 0 · " + label && !seen.contains(label))
+            seen.append(label)
             pinnedDesktopLabel = label
             verifySession()
             XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
@@ -901,12 +903,25 @@ final class ViewingTests: XCTestCase {
             XCTAssertEqual(after.y, before.y, accuracy: 3)
             print("Window moved left. Verify position, release and exposed arrival page.")
             Thread.sleep(forTimeInterval: 12)
+        }
+        if spaceReturn {
+            verifySession()
+            XCTAssertEqual(seen.count, 2)
+            XCTAssertEqual(enabled.value as? String, "Acknowledged 5")
+            print("Calculation verified. Check the new Space before returning.")
+            Thread.sleep(forTimeInterval: 10)
+            verifySession()
+            app.openControls()
+            app.buttons["Fit"].tap()
+        }
+        if readingReturn || spaceReturn {
             try selectApp(.safari)
             print("Article selected. Check arrival unchanged.")
             Thread.sleep(forTimeInterval: 10)
             try verifyText("Juniper Harbor", app: app, surface: surface, check: verifySession)
             let point = try verifyText("Return to Cedar Island", app: app, surface: surface,
                                        enlarge: true, check: verifySession)
+            let fit = editorRect(initialSurface).width / 610
             let location = CGPoint(x: 960 + (point.x - initialSurface.midX) / fit, y: point.y / fit)
             XCTAssertTrue(CGRect(x: 510, y: 305, width: 390, height: 265).contains(location))
             verifySession()
@@ -1159,7 +1174,11 @@ final class ViewingTests: XCTestCase {
             try verifyAnswer(expected)
         }
         if integrated || disconnectLive || readingReturn || spaceDeparture {
-            if spaceDeparture {
+            if spaceReturn {
+                verifySession()
+                XCTAssertEqual(seen.count, 3)
+                XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
+            } else if spaceDeparture {
                 verifySession()
                 XCTAssertEqual(seen.count, 2)
                 XCTAssertEqual(enabled.value as? String, "Acknowledged 5")
@@ -1190,13 +1209,15 @@ final class ViewingTests: XCTestCase {
             app.buttons["Disconnect"].tap()
             XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
             if readingReturn || spaceDeparture {
-                let count = spaceDeparture ? 5 : 1
+                let count = spaceDeparture && !spaceReturn ? 5 : 1
                 let last = try XCTUnwrap(pinnedDesktopLabel)
                 app.buttons["Control report"].tap()
                 let labels = try archivePhoneReport(app)
                 XCTAssertTrue(labels.first == last)
                 if spaceDeparture {
-                    XCTAssertTrue(labels.count == 2 && Set(labels) == seen)
+                    // Reports retain the disconnect and the last normal
+                    // transition. The first of three grants has rolled off.
+                    XCTAssertTrue(labels.elementsEqual(seen.suffix(2).reversed()))
                 } else {
                     XCTAssertTrue(labels.allSatisfy { seen.contains($0) })
                 }
