@@ -1431,51 +1431,67 @@ final class SessionTests: XCTestCase {
             }, dockOrigin: { $0 })
             let (host, client, mac, phone, _) = fixture(navigation: nav)
             defer { host.shutdown() }
+            @MainActor
+            func waitForRoute(line: UInt = #line, _ check: () -> Bool) async throws {
+                do {
+                    try await until(check)
+                } catch {
+                    let activated = host.captureError == "Unexpected application activation during switching."
+                    XCTFail("Dock return \(route) timed out. Unexpected activation: \(activated)", line: line)
+                    throw error
+                }
+            }
             mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
             phone.record = mac.record
             host.restore()
             client.restore()
-            try await until { host.state == .paired }
+            try await waitForRoute { host.state == .paired }
             client.reconnect()
-            try await until { host.state == .connected && client.state == .connected }
+            try await waitForRoute { host.state == .connected && client.state == .connected }
             let frame = try await VideoTests.frame()
             host.startSharing(first)
             first.deliver?(frame) {}
-            try await until { host.displayed }
+            try await waitForRoute { host.displayed }
             host.enableControl(for: try XCTUnwrap(host.controlRequest), desktop: true)
-            try await until { client.desktopControl }
+            try await waitForRoute { client.desktopControl }
+            let outgoing = try XCTUnwrap(client.grant)
             XCTAssertTrue(client.send(dock))
-            try await until { second.deliver != nil }
+            try await waitForRoute { second.deliver != nil }
             if route == .changedOnDeparture { first.focusChanged?() }
             second.deliver?(frame) {}
-            try await until { client.desktopControl && client.hasPicture }
+            try await waitForRoute {
+                client.desktopControl && client.hasPicture && client.grant != nil && client.grant != outgoing
+            }
+            let destination = try XCTUnwrap(client.grant)
             XCTAssertEqual(first.focusChanged != nil, route != .noObserver)
             if route == .changedBefore { first.focusChanged?() }
             if route == .disconnect {
                 client.restore()
-                try await until { host.sharing == nil && first.focusChanged == nil }
+                try await waitForRoute { host.sharing == nil && first.focusChanged == nil }
                 continue
             }
             if route == .disable {
                 host.disableControl()
-                try await until { !client.desktopControl && first.focusChanged == nil }
+                try await waitForRoute { !client.desktopControl && first.focusChanged == nil }
                 host.enableControl(for: try XCTUnwrap(host.controlRequest), desktop: true)
-                try await until { client.desktopControl }
+                try await waitForRoute {
+                    client.desktopControl && client.grant != nil && client.grant != destination
+                }
             }
             if route == .miss {
                 XCTAssertTrue(client.send(.click(.zero)))
-                try await until { client.outsideTap == 1 && first.focusChanged == nil }
+                try await waitForRoute { client.outsideTap == 1 && first.focusChanged == nil }
             }
             if route == .lostForeground { second.focus = nil }
             XCTAssertTrue(client.send(dock))
             if route == .miss || route == .disable {
-                try await until { client.outsideTap == (route == .miss ? 2 : 1) }
+                try await waitForRoute { client.outsideTap == (route == .miss ? 2 : 1) }
                 XCTAssertEqual(presses, 0)
                 continue
             }
             XCTAssertTrue(client.send(.text("stale")))
             if [.invalidInventory, .changedOnDeparture, .noObserver, .lostForeground].contains(route) {
-                try await until { host.sharing == nil && !client.hasPicture || !second.sink.actions.isEmpty }
+                try await waitForRoute { host.sharing == nil && !client.hasPicture || !second.sink.actions.isEmpty }
                 XCTAssertNil(host.sharing)
                 XCTAssertNil(first.focusChanged)
                 XCTAssertNil(client.outsideTap)
@@ -1485,28 +1501,31 @@ final class SessionTests: XCTestCase {
                 continue
             }
             if route == .changedBeforeFrame {
-                try await until { back.deliver != nil }
+                try await waitForRoute { back.deliver != nil }
                 first.focusChanged?()
                 XCTAssertNil(host.sharing)
                 back.deliver?(frame) { XCTFail("Frame after focus loss acknowledged") }
-                try await until { host.sharing == nil && !client.hasPicture && !client.switching }
+                try await waitForRoute { host.sharing == nil && !client.hasPicture && !client.switching }
                 XCTAssertFalse(host.displayed || host.controlEnabled || client.desktopControl)
                 XCTAssertTrue(back.sink.actions.isEmpty && second.sink.actions.isEmpty)
                 continue
             }
             if route == .success {
-                try await until { back.deliver != nil }
+                try await waitForRoute { back.deliver != nil }
                 XCTAssertFalse(client.hasPicture || client.desktopControl || host.controlEnabled)
                 second.deliver?(frame) { XCTFail("Old frame acknowledged") }
                 XCTAssertFalse(host.displayed)
                 back.deliver?(frame) {}
-                try await until { client.hasPicture && client.desktopControl && first.focusChanged == nil }
+                try await waitForRoute {
+                    client.hasPicture && client.desktopControl && first.focusChanged == nil &&
+                        client.grant != nil && client.grant != outgoing && client.grant != destination
+                }
                 XCTAssertTrue(back.sink.actions.isEmpty)
                 XCTAssertTrue(client.send(.text("fresh")))
-                try await until { client.applied == 1 }
+                try await waitForRoute { client.applied == 1 }
                 XCTAssertEqual(back.sink.actions, [.text("fresh")])
             } else {
-                try await until { host.sharing == nil && !client.hasPicture && first.focusChanged == nil }
+                try await waitForRoute { host.sharing == nil && !client.hasPicture && first.focusChanged == nil }
                 XCTAssertNil(back.deliver)
                 XCTAssertFalse(client.desktopControl || host.controlEnabled)
             }
