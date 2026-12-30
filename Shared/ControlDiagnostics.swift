@@ -20,6 +20,13 @@ enum WindowMiss: String {
     case main, windows, changed, children, inventory, occlusion
 }
 
+// A Dock tap can first miss the exposed-window check. Keep both stages.
+struct SelectionMiss {
+    enum Dock: String { case hit, launch, application, window, geometry, inventory, occlusion }
+    var window: WindowMiss?
+    var dock: Dock?
+}
+
 enum CapturePhase: String { case session, beforeEncode, afterEncode }
 
 enum ControlReason: String, Codable {
@@ -252,9 +259,10 @@ final class ControlHistory {
         if motion { lastMotion = (kind, start ?? sequence) }
     }
 
-    func ignoreOutside(_ sequence: UInt64, window: WindowMiss? = nil) {
+    func ignoreOutside(_ sequence: UInt64, miss: SelectionMiss = SelectionMiss()) {
         ignored += 1
-        append("ignoredOutside#\(sequence)" + (window.map { " window=\($0.rawValue)" } ?? ""))
+        append("ignoredOutside#\(sequence)" + (miss.window.map { " window=\($0.rawValue)" } ?? "") +
+               (miss.dock.map { " dock=\($0.rawValue)" } ?? ""))
     }
 
     func captureMiss(_ phase: CapturePhase, _ window: WindowMiss) {

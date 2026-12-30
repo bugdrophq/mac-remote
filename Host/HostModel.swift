@@ -35,7 +35,7 @@ final class HostModel: ObservableObject {
         var desktopCapture: (Focus, CGDirectDisplayID) -> VideoSource = {
             DisplayStream(.display, desktopDestination: $0, expectedDisplayID: $1)
         }
-        var appAction: (CGPoint, Focus, Focus?, (WindowMiss) -> Void) -> DesktopInput.AppAction? = DesktopInput.appAction
+        var appAction: (CGPoint, Focus, Focus?, inout SelectionMiss) -> DesktopInput.AppAction? = DesktopInput.appAction
         var dockOrigin: (Focus) -> Focus? = { $0.dockOrigin() }
         var watchSelection: (Focus, @escaping () -> Void) -> AnyCancellable? = DisplayStream.watchSelection
         var displayID: () -> CGDirectDisplayID = CGMainDisplayID
@@ -328,10 +328,10 @@ final class HostModel: ObservableObject {
                             return
                         }
                     }
-                    var miss: WindowMiss?
+                    var miss = SelectionMiss()
                     if self.desktopControl, case .click(let point) = packet.action,
                        let from = self.approvedFocus,
-                       let selection = self.navigation.appAction(point, from, previous?.origin, { miss = $0 }) {
+                       let selection = self.navigation.appAction(point, from, previous?.origin, &miss) {
                         if selection.kind == .refusedReturn {
                             self.stopSharing(.switchFailed)
                             return
@@ -356,7 +356,7 @@ final class HostModel: ObservableObject {
                         return
                     }
                     #if DEBUG
-                    self.history.ignoreOutside(packet.sequence, window: miss)
+                    self.history.ignoreOutside(packet.sequence, miss: miss)
                     #endif
                     channel.send(.ignoredOutside(control.id, packet.sequence))
                     return

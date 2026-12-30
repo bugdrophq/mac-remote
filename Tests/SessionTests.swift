@@ -1564,8 +1564,12 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(b, focus)
             return after
         }, appAction: { point, from, _, miss in
-            guard point == dockPoint, from == a else { miss(.inventory); return nil }
-            if !visible { miss(.application) } // Dock activation still succeeds.
+            guard point == dockPoint, from == a else {
+                miss.window = .inventory
+                miss.dock = .window
+                return nil
+            }
+            if !visible { miss.window = .application } // Dock activation still succeeds.
             return DesktopInput.AppAction(destination: b) { valid in
                 guard valid() else { return false }
                 XCTAssertTrue(before.stopped)
