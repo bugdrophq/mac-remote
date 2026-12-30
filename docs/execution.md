@@ -126,7 +126,7 @@ Before B1 or B9, isolate the two unexplained Safari interruptions from the restr
 
 #### B9 · Integrated everyday use
 
-Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes. The one-Space rehearsal at 735b518 used the same ordinary host and client as the saved-edit pass. It started at the open local article, scrolled, followed a link, moved the editor 100 points left and returned to a working browser link. Opening the page and changing Spaces during this route remain unverified. That run also passed correction, calculation, insertion and reconnect. Reset for the Finder keyboard change at 17aad21 and the Safari and Dock changes through 0c2a3c8. Full runs are at 0/3.
+Use fresh inputs and one desktop approval per attempt. Check the Mac and returned phone image at each step. Reset these boxes when the candidate changes. The one-Space rehearsal at 735b518 used the same ordinary host and client as the saved-edit pass. It started at the open local article, scrolled, followed a link, moved the editor 100 points left and returned to a working browser link. Opening the page and changing Spaces during this route remain unverified. That run also passed correction, calculation, insertion and reconnect. Reset for the Finder keyboard change at 17aad21 and the Safari and Dock changes through 0c2a3c8. Full runs are at 1/3 with the ordinary cfa9e6d host and d7a8efe runner. The first passed with four actual Space changes. Require two further consecutive passes with fresh inputs before closing the boxes.
 
 - [ ] Open the browser, navigate to a local page, scroll and follow a link.
 - [ ] Switch to TextEdit, enter a fresh sentence and correct it.
