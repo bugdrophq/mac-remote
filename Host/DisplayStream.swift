@@ -68,6 +68,9 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     }
     private func invalidContent(_ reason: String) {
         failureReason = reason
+        #if DEBUG
+        if let check = captureBinding?.failure { failureReason += " (\(check.rawValue))" }
+        #endif
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         if let issue = captureBinding?.trialIssue { failureReason = issue }
         #endif

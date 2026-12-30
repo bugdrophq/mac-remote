@@ -172,7 +172,16 @@ final class VideoTests: XCTestCase {
         let siblings = [row(18), row(19), row(20)]
         let origin = try XCTUnwrap(DesktopInput.VisibleDockCandidate(
             in: [row(17, shown: true)] + siblings, owner: 9, frame: frame))
+        func returned(_ rows: [[String: Any]]) -> Bool {
+            DesktopInput.VisibleDockCandidate(in: rows, owner: 9, frame: frame) == origin
+        }
+        let document = row(17, shown: true)
+        XCTAssertTrue(returned([document] + siblings.reversed()))
+        XCTAssertFalse(returned([document, row(18), row(19), row(20, width: 131)]))
+        XCTAssertFalse(returned([document, row(18), row(19), row(20, shown: true)]))
+        XCTAssertFalse(returned([document, row(18), row(19), row(21)]))
         let away = [row(17)] + siblings
+        XCTAssertFalse(returned(away))
         XCTAssertNil(DesktopInput.dockWindow(in: away, owner: 9, frame: frame))
         func accepts(_ rows: [[String: Any]]) -> Bool {
             DesktopInput.uniqueOffscreenWindow(rows, owner: 9, id: origin.window, bounds: frame,

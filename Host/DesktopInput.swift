@@ -1097,8 +1097,18 @@ final class DesktopInput: InputSink {
         // The visible-document check already verifies the focused standard
         // window, its children and its on-screen siblings. Do this once per
         // validation, including both sides of video encoding.
-        if let foreground, foreground.returnApplication != nil {
-            return foreground.validDestination || refuse(.foreground)
+        if let foreground, let original = foreground.returnApplication {
+            // The current foreground was checked above. Revalidate the pinned
+            // inventory and the visible document independently for this frame.
+            guard original == app, original.isActive, !original.isHidden, !original.isTerminated,
+                  original.localizedName == foreground.name, foreground.article?.sameDocument != false
+            else { return refuse(.ownerMismatch) }
+            guard let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
+                                                        kCGNullWindowID) as? [[String: Any]],
+                  let candidate = VisibleDockCandidate(in: rows, owner: foreground.owner, frame: foreground.frame),
+                  candidate.window == foreground.window, candidate.hidden == foreground.accessories
+            else { return refuse(.windowGeometry) }
+            return foreground.visibleDocument() || refuse(.windowMismatch)
         }
         if let foreground, foreground.visibleSelection {
             return foreground.visibleDocument() || refuse(.foreground)
