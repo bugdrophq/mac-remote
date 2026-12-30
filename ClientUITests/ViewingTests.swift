@@ -1194,8 +1194,12 @@ final class ViewingTests: XCTestCase {
                 let last = try XCTUnwrap(pinnedDesktopLabel)
                 app.buttons["Control report"].tap()
                 let labels = try archivePhoneReport(app)
-                XCTAssertEqual(labels.first, last)
-                XCTAssertTrue(labels.allSatisfy { seen.contains($0) })
+                XCTAssertTrue(labels.first == last)
+                if spaceDeparture {
+                    XCTAssertTrue(labels.count == 2 && Set(labels) == seen)
+                } else {
+                    XCTAssertTrue(labels.allSatisfy { seen.contains($0) })
+                }
                 XCTAssertTrue(app.staticTexts["controlReport"].label.hasPrefix(
                     "v1 " + last + " lifecycle disconnected trigger=none actions=\(count) handled=\(count) "))
                 app.buttons["Done"].tap()
