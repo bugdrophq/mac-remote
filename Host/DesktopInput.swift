@@ -369,6 +369,11 @@ final class DesktopInput: InputSink {
         private(set) var continuingWindow = false
         var visibleSelection = false
 
+        func currentMiss(_ observed: Self?) -> WindowMiss? {
+            guard let observed else { return .currentUnavailable }
+            return observed == self ? nil : .currentMismatch
+        }
+
         func matchesCapture(original: Self?, bound: Self?) -> Bool {
             // Original focus records window identity. The input binding must
             // also retain the stricter checks of a visible-window selection.
@@ -1086,6 +1091,9 @@ final class DesktopInput: InputSink {
 
     private(set) var delivery: Delivery?
     private(set) var failure: InputFailure?
+    #if DEBUG
+    private(set) var captureMiss: WindowMiss?
+    #endif
 
     private func refuse(_ reason: InputFailure) -> Bool {
         failure = reason
@@ -1107,6 +1115,14 @@ final class DesktopInput: InputSink {
 
     var captureValid: Bool {
         failure = nil
+        #if DEBUG
+        captureMiss = nil
+        #endif
+        func record(_ miss: WindowMiss) {
+            #if DEBUG
+            captureMiss = miss
+            #endif
+        }
         guard trial?.current != false else { return refuse(.articleChanged) }
         guard document?.current != false else { return refuse(.editorChanged) }
         guard !interrupted else { return refuse(.takeover) }
@@ -1118,7 +1134,13 @@ final class DesktopInput: InputSink {
         guard CGEventSource.flagsState(.hidSystemState)
                 .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
         else { return refuse(.modifier) }
-        guard window != nil || Foreground.current(on: originalBounds) == foreground else { return refuse(.foreground) }
+        if window == nil {
+            guard let foreground else { return refuse(.foreground) }
+            if let miss = foreground.currentMiss(Foreground.current(on: originalBounds)) {
+                record(miss)
+                return refuse(.foreground)
+            }
+        }
         // The visible-document check already verifies the focused standard
         // window, its children and its on-screen siblings. Do this once per
         // validation, including both sides of video encoding.
@@ -1133,10 +1155,10 @@ final class DesktopInput: InputSink {
                   let candidate = VisibleDockCandidate(in: rows, owner: foreground.owner, frame: foreground.frame),
                   candidate.window == foreground.window, candidate.hidden == foreground.accessories
             else { return refuse(.windowGeometry) }
-            return foreground.visibleDocument() || refuse(.windowMismatch)
+            return foreground.visibleDocument(miss: record) || refuse(.windowMismatch)
         }
         if let foreground, foreground.visibleSelection {
-            return foreground.visibleDocument() || refuse(.foreground)
+            return foreground.visibleDocument(miss: record) || refuse(.foreground)
         }
         guard let current = Self.focused(ax), CFEqual(current, front) else { return refuse(.focus) }
         guard Self.attribute(front, kAXSubroleAttribute as CFString) as? String == kAXStandardWindowSubrole

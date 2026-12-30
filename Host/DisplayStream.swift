@@ -7,6 +7,9 @@ protocol VideoSource: AnyObject {
     var selectedFrame: CGRect? { get }
     var target: CaptureTarget { get }
     var failureReason: String { get }
+    #if DEBUG
+    var captureMiss: (CapturePhase, WindowMiss)? { get }
+    #endif
     var canRequestControl: Bool { get }
     var foreground: DesktopInput.Foreground? { get }
     func retainFocusObserver(onChange: @escaping () -> Void) -> AnyCancellable?
@@ -19,6 +22,9 @@ extension VideoSource {
     var entireDisplayID: CGDirectDisplayID? { nil }
     var selectedFrame: CGRect? { nil }
     var failureReason: String { "Capture stopped." }
+    #if DEBUG
+    var captureMiss: (CapturePhase, WindowMiss)? { nil }
+    #endif
     var foreground: DesktopInput.Foreground? { nil }
 }
 
@@ -41,6 +47,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     private var captureBinding: DesktopInput?
     #if DEBUG
     var pointerTiming: PointerTiming?
+    private(set) var captureMiss: (CapturePhase, WindowMiss)?
     #endif
     private var contentValid: Bool {
         #if DEBUG
@@ -66,9 +73,10 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         }
         return document?.current != false && trial?.current != false
     }
-    private func invalidContent(_ reason: String) {
+    private func invalidContent(_ reason: String, at phase: CapturePhase) {
         failureReason = reason
         #if DEBUG
+        captureMiss = captureBinding?.captureMiss.map { (phase, $0) }
         if let check = captureBinding?.failure { failureReason += " (\(check.rawValue))" }
         #endif
         #if DEBUG && LOCAL_CALCULATOR_SETUP
@@ -225,7 +233,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
             ) { [weak self] _ in self?.failure?() })
         }
         sessionCheck = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            if !Self.unlocked || self?.contentValid == false { self?.invalidContent("Session or window changed.") }
+            if !Self.unlocked || self?.contentValid == false { self?.invalidContent("Session or window changed.", at: .session) }
         }
         Task { @MainActor in
             do {
@@ -369,7 +377,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         #if DEBUG
         pointerTiming?.sample()
         #endif
-        guard Self.unlocked, contentValid else { invalidContent("Window or focus changed."); return }
+        guard Self.unlocked, contentValid else { invalidContent("Window or focus changed.", at: .beforeEncode); return }
         if trial != nil {
             func rect(_ key: SCStreamFrameInfo) -> CGRect? {
                 if let value = info[key] as? CGRect { return value }
@@ -417,7 +425,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         encoder.encode(content, time: sample.presentationTimeStamp) { [weak self] bytes in
             DispatchQueue.main.async {
                 guard let self, let output = self.output else { return }
-                guard self.contentValid else { self.invalidContent("Window changed during encoding."); return }
+                guard self.contentValid else { self.invalidContent("Window changed during encoding.", at: .afterEncode); return }
                 guard let bytes else { self.failureReason = "Frame encoding failed."; self.failure?(); return }
                 output(bytes) { [weak self] in
                     self?.busy = false

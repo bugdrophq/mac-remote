@@ -12,12 +12,15 @@ enum InputFailure: String {
     case listTarget, listChanged, listWrite, listUnconfirmed
 }
 
-// Mac-local classification of the first failed exposed-window check. A
-// separate Dock selection can still succeed, in which case discard it.
+// Mac-local classification of a failed window check during selection or
+// capture. A successful Dock fallback discards the preliminary miss.
 enum WindowMiss: String {
+    case currentUnavailable, currentMismatch
     case lookup, application, focus, geometry, localHit, systemHit, hitMismatch, document
     case main, windows, changed, children, inventory, occlusion
 }
+
+enum CapturePhase: String { case session, beforeEncode, afterEncode }
 
 enum ControlReason: String, Codable {
     case outside, target, focus, takeover, timeout, unavailable, unsupported, unknown
@@ -242,6 +245,10 @@ final class ControlHistory {
     func ignoreOutside(_ sequence: UInt64, window: WindowMiss? = nil) {
         ignored += 1
         append("ignoredOutside#\(sequence)" + (window.map { " window=\($0.rawValue)" } ?? ""))
+    }
+
+    func captureMiss(_ phase: CapturePhase, _ window: WindowMiss) {
+        append("capture=\(phase.rawValue) window=\(window.rawValue)")
     }
 
     func gesture(_ g: GestureSummary, before: UInt64, after: UInt64) {

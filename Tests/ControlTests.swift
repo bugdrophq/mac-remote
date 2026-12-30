@@ -804,6 +804,9 @@ final class ControlTests: XCTestCase {
                                              element: AXUIElementCreateApplication(7))
         let sibling = DesktopInput.Foreground(name: "Editor", owner: 7, window: 12, frame: frame,
                                                element: focus.element)
+        XCTAssertEqual(focus.currentMiss(nil), .currentUnavailable)
+        XCTAssertEqual(focus.currentMiss(sibling), .currentMismatch)
+        XCTAssertNil(focus.currentMiss(focus))
         for visible in [false, true] {
             var destination = focus
             destination.visibleSelection = visible
