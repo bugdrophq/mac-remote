@@ -361,6 +361,7 @@ final class DesktopInput: InputSink {
         let element: AXUIElement
         private(set) var accessories: [Accessory] = []
         private(set) var returnApplication: NSRunningApplication?
+        private(set) var returnURL: URL?
         private(set) var article: ReadingTrial?
         // Carry the original scratch binding through switches and verified moves.
         var scratch: ScratchDocument?
@@ -406,6 +407,7 @@ final class DesktopInput: InputSink {
             #else
             guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == owner,
                   app.isActive, !app.isTerminated, !app.isHidden,
+                  let url = app.bundleURL?.standardizedFileURL,
                   let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements],
                                                          kCGNullWindowID) as? [[String: Any]],
                   let candidate = VisibleDockCandidate(in: rows, owner: owner, frame: frame),
@@ -414,6 +416,7 @@ final class DesktopInput: InputSink {
             var pin = self
             pin.accessories = candidate.hidden
             pin.returnApplication = app
+            pin.returnURL = url
             pin.visibleSelection = false
             pin.continuingWindow = false
             return pin
@@ -882,8 +885,7 @@ final class DesktopInput: InputSink {
         }
         let matches = instances()
         #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
-        if let returning, let original = returning.returnApplication,
-           original.bundleURL?.standardizedFileURL == url {
+        if let returning, let original = returning.returnApplication, returning.returnURL == url {
             let verified = matches == [original] && original.bundleIdentifier.map {
                 permitsDockTarget($0, owner: returning.owner, from: from.owner, matches: matches.count)
             } == true && display.contains(returning.frame) && returning.canReturn(to: original)

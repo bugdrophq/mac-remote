@@ -666,7 +666,10 @@ final class HostModel: ObservableObject {
                 candidate?.changed = true
                 candidate?.abort?()
             }
-            if candidate.observer != nil { origin = candidate }
+            // Keep a broken observation as a refusal for this target. Dropping
+            // its identity would turn the next return into an unrelated miss.
+            if candidate.observer == nil { candidate.changed = true }
+            origin = candidate
         }
         if let target, target.visibleSelection {
             moveObserver = navigation.watchSelection(target) { [weak self] in
@@ -752,7 +755,7 @@ final class HostModel: ObservableObject {
                     self.captureError = "Control eligibility changed during the switch."
                     return
                 }
-                if let origin, !origin.changed { self.returnWindow = origin }
+                self.returnWindow = origin
                 self.cancelTransfer()
             }
         }
