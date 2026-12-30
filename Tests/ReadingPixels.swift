@@ -4,6 +4,17 @@ import Vision
 // Work from a new upright screenshot. The previous link is only a search
 // region. Return the newly recognized label position or no target at all.
 enum ReadingPixels {
+    // The caller verifies every icon, its neighbors and the current grant
+    // on each read. Only the newest observation can supply a tap point.
+    static func settledDock(count: Int, read: () throws -> [CGPoint]) rethrows -> [CGPoint]? {
+        func agrees(_ a: [CGPoint], _ b: [CGPoint]) -> Bool {
+            a.count == count && b.count == count &&
+                zip(a, b).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 3 }
+        }
+        let first = try read(), next = try read()
+        return agrees(first, next) ? next : nil
+    }
+
     static func stableArrival(_ observations: [[String: [CGPoint]]]) -> Bool {
         guard observations.count == 2 else { return false }
         let headings = observations.compactMap { labels -> CGPoint? in
