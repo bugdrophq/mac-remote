@@ -1610,6 +1610,8 @@ final class SessionTests: XCTestCase {
         let grant = try XCTUnwrap(client.grant)
         XCTAssertTrue(client.send(.click(.zero))) // No app or verified Dock item.
         try await until { client.outsideTap == 1 }
+        XCTAssertEqual(client.grant, grant)
+        XCTAssertTrue(before.sink.actions.isEmpty)
         XCTAssertEqual(activations, 0)
         XCTAssertTrue(client.send(.click(dockPoint)))
         XCTAssertTrue(client.send(.click(CGPoint(x: 0.4, y: 0.4))))
@@ -1627,6 +1629,10 @@ final class SessionTests: XCTestCase {
         XCTAssertNotEqual(client.grant, grant)
         XCTAssertTrue(before.sink.actions.isEmpty && after.sink.actions.isEmpty)
         XCTAssertEqual(activations, 1)
+        #if DEBUG
+        XCTAssertTrue(host.history.report.contains("ignoredOutside#1 window=inventory"))
+        XCTAssertFalse(client.history.report.contains("window=inventory"))
+        #endif
         let firstClick = RemoteAction.click(CGPoint(x: 0.5, y: 0.5))
         XCTAssertTrue(client.send(firstClick))
         try await until { client.applied == 1 }
