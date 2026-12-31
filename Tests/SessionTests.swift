@@ -1825,7 +1825,7 @@ final class SessionTests: XCTestCase {
     func testDesktopDockReturnBelongsOnlyToTheNextUninterruptedGrant() async throws {
         enum Route: CaseIterable {
             case takeoverBeforeReplacement, changedDuringReplacement, stopDuringReplacement, lostConnection
-            case takeoverAfterFirstFrame
+            case takeoverAfterFirstFrame, changeMakingInput
             case success, noObserver, changedOnDeparture, changedBefore, changedDuring, changedBeforeFrame
             case invalidInventory, failed, disable, disconnect, miss, lostForeground
         }
@@ -1899,6 +1899,19 @@ final class SessionTests: XCTestCase {
             XCTAssertTrue(client.send(dock))
             try await waitForRoute { second.deliver != nil }
             let interruption = CocoaError(.xpcConnectionInterrupted)
+            if route == .changeMakingInput {
+                XCTAssertTrue(second.startup.retry(interruption))
+                var published = false
+                let watch = host.$desktopControl.dropFirst().sink { if $0 { published = true } }
+                defer { watch.cancel() }
+                second.makingInput = { current = a }
+                second.deliver?(frame) {}
+                try await waitForRoute { host.sharing == nil && !client.hasPicture }
+                XCTAssertEqual(current, a)
+                XCTAssertFalse(published || host.controlEnabled || client.desktopControl)
+                XCTAssertTrue(second.stopped && second.sink.actions.isEmpty)
+                continue
+            }
             if route == .takeoverAfterFirstFrame {
                 XCTAssertTrue(second.startup.retry(interruption))
                 second.deliver?(frame) {

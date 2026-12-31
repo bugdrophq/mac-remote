@@ -642,8 +642,11 @@ final class HostModel: ObservableObject {
             } else {
                 guard arm.activeControl?.interrupted == false, transferToken != nil else { return }
             }
-            arm.beginControl(session)
         }
+        // Input construction and AX validation can outlast the original
+        // transfer. Keep the old monitors until the final check succeeds.
+        guard source?.startup.transferValid == true else { return }
+        oneUse?.beginControl(session)
         #if DEBUG
         mouseUpOnStop = false
         #endif
@@ -824,7 +827,6 @@ final class HostModel: ObservableObject {
                     self.captureError = "Couldn’t confirm all approved windows after the new picture."
                     return
                 }
-                guard self.source?.startup.transferValid == true else { self.stopSharing(.switchFailed); return }
                 self.grant(request, desktop: desktop, destination: to)
                 guard self.controlEnabled, !old.interrupted, returning?.changed != true else {
                     self.stopSharing(.switchFailed)
