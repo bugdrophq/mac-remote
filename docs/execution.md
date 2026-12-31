@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified. Phase C remains open.** The physical iPhone completed the three-app workflow across two Spaces. The current streak is **0/3** after intermittent window checks and a capture startup interruption. The latest isolated editor save passed. Keep the owner trial on hold. See [B9](#b9--integrated-everyday-use) for the active reading check and progression criteria.
+**Phase A verified. Phase C remains open.** The physical iPhone completed the three-app workflow across two Spaces. The current streak is **0/3** after intermittent window checks and a capture startup interruption. The isolated editor save passed. The complete run then stopped at a stale accessibility reference. Keep the owner trial on hold. See [B9](#b9--integrated-everyday-use) for the active reading check and progression criteria.
 
 ## Active plan
 
@@ -137,7 +137,8 @@ Use fresh inputs and one desktop approval per attempt. Check the Mac and returne
 - **Phase 3 · Integrated acceptance.** Use one signed candidate and fresh content for three consecutive complete runs. Review any failure before retrying. Preserve the first failed read, capture phase and command counts. Keep unknown windows blocked and never replay an ignored tap.
 - **First attempt at 512fe14.** The Mac reached Calculator but the new stream failed to start. No calculation occurred. Check that only a typed startup interruption during a verified Space transfer permits one replacement stream. Keep the same deadline. Require a fresh picture receipt and no repeated input.
 - **Second attempt at 8fff1bf.** Two Space changes and both saves succeeded. The Mac stopped after encoding on an invalid non-pinned window reference before any drag. The new Mac diagnostic distinguishes the four reads. Keep unknown windows blocked.
-- [x] **Isolate the return save.** The 8cac570 phone run passed without Safari or drag. Check the same interval in the complete run. Preserve the first refusal and its exact category. No streak credit for this check.
+- [x] **Isolate the return save.** The 8cac570 phone run passed without Safari or drag. No streak credit for this check.
+- **Paused at 8cac570.** The complete attempt stopped after the first save, before the Calculator tap. The Mac reported an invalid non-pinned window at the first subrole read before encoding. The focused save pass does not explain the failure. Keep unknown windows blocked. Require an independently reviewed response and offline failure and safety tests before further full attempts.
 - [ ] Run 1
 - [ ] Run 2
 - [ ] Run 3
