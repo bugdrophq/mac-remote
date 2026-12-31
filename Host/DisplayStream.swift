@@ -8,28 +8,39 @@ final class CaptureStartup {
     private var eligible: (() -> Bool)?
     private var recovering = false
 
-    func arm(until deadline: ContinuousClock.Instant, valid: @escaping () -> Bool) {
-        eligible = { .now < deadline && valid() && .now < deadline }
+    func arm(until deadline: ContinuousClock.Instant, now: @escaping () -> ContinuousClock.Instant = { .now },
+             valid: @escaping () -> Bool) {
+        eligible = { now() < deadline && valid() && now() < deadline }
     }
 
     func observedSample() {
         if !recovering { eligible = nil }
     }
 
-    func retry(_ error: Error) -> Bool {
+    static func interrupted(_ error: Error) -> Bool {
         let failure = error as NSError
-        guard !recovering, failure.domain == NSCocoaErrorDomain,
-              failure.code == CocoaError.Code.xpcConnectionInterrupted.rawValue,
-              eligible?() == true else { return false }
+        return failure.domain == NSCocoaErrorDomain && failure.code == CocoaError.Code.xpcConnectionInterrupted.rawValue
+    }
+
+    func retry(_ error: Error) -> Bool {
+        guard !recovering, Self.interrupted(error), eligible?() == true else { return false }
         recovering = true
         return true
     }
 
-    func admitFrame() -> Bool {
-        guard !recovering || eligible?() == true else { return false }
+    // A picture receipt can precede the grant. Guard every frame until
+    // the original transfer completes, including after that first receipt.
+    var transferValid: Bool { !recovering || eligible?() == true }
+
+    func didStop(_ stream: AnyObject, active: AnyObject?) -> Bool {
+        guard stream === active else { return false }
+        cancel()
+        return true
+    }
+
+    func granted() {
         eligible = nil
         recovering = false
-        return true
     }
 
     func cancel() { eligible = nil }
@@ -395,10 +406,16 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                         try await stream.startCapture()
                     } catch {
                         guard self.stream === stream, self.output != nil else { return }
+                        #if DEBUG
+                        NSLog(CaptureStartup.interrupted(error) ? "Capture startup service interruption." :
+                              "Other capture startup failure.")
+                        #endif
                         guard self.desktopDestination != nil, Self.unlocked, self.contentValid,
                               self.startup.retry(error) else { throw error }
                         // Replace only the underlying stream. Keep the same binding,
                         // observers, video session, transfer deadline and receipt gate.
+                        self.retireFailedStream(stream)
+                        guard self.output != nil, self.startup.transferValid else { throw error }
                         #if DEBUG
                         NSLog("Capture service interrupted before first sample. Replacing stream once.")
                         #endif
@@ -413,6 +430,13 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                 }
             } catch { self.failure?() }
         }
+    }
+
+    private func retireFailedStream(_ failed: SCStream) {
+        stream = nil
+        try? failed.removeStreamOutput(self, type: .screen)
+        // Never wait on an interrupted service before checking the deadline.
+        failed.stopCapture(completionHandler: nil)
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -495,7 +519,10 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.stream === stream else { return }
+            guard let self, self.startup.didStop(stream, active: self.stream) else { return }
+            #if DEBUG
+            NSLog("Capture stream stopped by delegate.")
+            #endif
             self.failure?()
         }
     }

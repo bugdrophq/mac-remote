@@ -528,7 +528,7 @@ final class HostModel: ObservableObject {
                 self.stopSharing(.switchFailed)
                 return
             }
-            guard self.resumeEncoder == nil, capture.startup.admitFrame() else {
+            guard self.resumeEncoder == nil, capture.startup.transferValid else {
                 self.stopSharing(.captureFailed)
                 return
             }
@@ -809,8 +809,8 @@ final class HostModel: ObservableObject {
                             guard let self, let capture else { return false }
                             return self.transferToken == token && self.source === capture &&
                                 self.pinnedCapture == to && self.sharing == .display &&
-                                self.state == .connected && self.control == nil && !self.delivered &&
-                                self.resumeEncoder == nil && self.navigation.displayID() == displayID &&
+                                self.state == .connected && self.control == nil &&
+                                self.navigation.displayID() == displayID &&
                                 CGDisplayBounds(displayID) == display && self.navigation.current() == to &&
                                 self.navigation.valid(to) && !old.interrupted && returning?.changed != true
                         }
@@ -824,6 +824,7 @@ final class HostModel: ObservableObject {
                     self.captureError = "Couldn’t confirm all approved windows after the new picture."
                     return
                 }
+                guard self.source?.startup.transferValid == true else { self.stopSharing(.switchFailed); return }
                 self.grant(request, desktop: desktop, destination: to)
                 guard self.controlEnabled, !old.interrupted, returning?.changed != true else {
                     self.stopSharing(.switchFailed)
@@ -831,6 +832,7 @@ final class HostModel: ObservableObject {
                     return
                 }
                 self.returnWindow = origin
+                self.source?.startup.granted()
                 self.cancelTransfer()
             }
         }

@@ -1779,7 +1779,7 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(startup.retry(CocoaError(.xpcConnectionInvalid)))
         startup.observedSample()
         XCTAssertFalse(startup.retry(interruption))
-        XCTAssertTrue(startup.admitFrame())
+        XCTAssertTrue(startup.transferValid)
 
         let expired = CaptureStartup()
         expired.arm(until: .now) { true }
@@ -1790,14 +1790,42 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(replacement.retry(interruption))
         XCTAssertFalse(replacement.retry(interruption))
         replacement.observedSample()
+        XCTAssertTrue(replacement.transferValid)
         current = false
-        XCTAssertFalse(replacement.admitFrame())
+        XCTAssertFalse(replacement.transferValid)
+    }
+
+    func testCaptureStartupInterruptedAfterFirstFrame() {
+        let interruption = CocoaError(.xpcConnectionInterrupted)
+        var now = ContinuousClock.now
+        let deadline = now.advanced(by: .seconds(8))
+        let expired = CaptureStartup()
+        expired.arm(until: deadline, now: { now }) { true }
+        XCTAssertTrue(expired.retry(interruption))
+        XCTAssertTrue(expired.transferValid)
+        now = deadline
+        XCTAssertFalse(expired.transferValid)
+
+        let old = NSObject(), new = NSObject()
+        let stopped = CaptureStartup()
+        stopped.arm(until: deadline) { true }
+        XCTAssertTrue(stopped.didStop(old, active: old))
+        XCTAssertFalse(stopped.retry(interruption))
+        let replaced = CaptureStartup()
+        replaced.arm(until: deadline) { true }
+        XCTAssertTrue(replaced.retry(interruption))
+        XCTAssertFalse(replaced.didStop(old, active: new))
+        XCTAssertTrue(replaced.transferValid)
+        XCTAssertTrue(replaced.didStop(new, active: new))
+        XCTAssertFalse(replaced.retry(interruption))
+        XCTAssertFalse(replaced.transferValid)
     }
 
     @MainActor
     func testDesktopDockReturnBelongsOnlyToTheNextUninterruptedGrant() async throws {
         enum Route: CaseIterable {
             case takeoverBeforeReplacement, changedDuringReplacement, stopDuringReplacement, lostConnection
+            case takeoverAfterFirstFrame
             case success, noObserver, changedOnDeparture, changedBefore, changedDuring, changedBeforeFrame
             case invalidInventory, failed, disable, disconnect, miss, lostForeground
         }
@@ -1871,6 +1899,18 @@ final class SessionTests: XCTestCase {
             XCTAssertTrue(client.send(dock))
             try await waitForRoute { second.deliver != nil }
             let interruption = CocoaError(.xpcConnectionInterrupted)
+            if route == .takeoverAfterFirstFrame {
+                XCTAssertTrue(second.startup.retry(interruption))
+                second.deliver?(frame) {
+                    XCTAssertFalse(host.controlEnabled)
+                    first.sink.interrupted = true
+                    second.deliver?(frame) { XCTFail("Second frame after takeover") }
+                }
+                try await waitForRoute { host.sharing == nil && !client.hasPicture }
+                XCTAssertTrue(first.sink.interrupted && second.stopped)
+                XCTAssertFalse(host.controlEnabled || client.desktopControl)
+                continue
+            }
             if route == .takeoverBeforeReplacement {
                 first.sink.interrupted = true
                 XCTAssertFalse(second.startup.retry(interruption))
