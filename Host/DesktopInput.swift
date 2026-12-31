@@ -2,6 +2,26 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 
+// Process-local identities only. Preserve order and reject duplicate entries.
+struct WindowInventory: Equatable {
+    let windows: [AXUIElement]
+
+    init?(_ windows: [AXUIElement]?, pinned: AXUIElement) {
+        guard let windows, windows.contains(where: { CFEqual($0, pinned) }),
+              windows.indices.allSatisfy({ i in !windows[..<i].contains { CFEqual($0, windows[i]) } })
+        else { return nil }
+        self.windows = windows
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.windows.elementsEqual(rhs.windows, by: { CFEqual($0, $1) })
+    }
+
+    func allowsRecheck(after failure: WindowMiss?, observed: Self?) -> Bool {
+        failure == .siblingInvalid && windows.count > 1 && observed == self
+    }
+}
+
 // Resolve the window again before each event. Never post a global keystroke.
 // A Calculator grant is restricted to the original window and visible bounds.
 final class DesktopInput: InputSink {
@@ -126,7 +146,7 @@ final class DesktopInput: InputSink {
                             case kAXFocusedAttribute: miss(.siblingInvalidFocus)
                             case kAXModalAttribute: miss(.siblingInvalidModal)
                             case kAXMainAttribute: miss(.siblingInvalidMain)
-                            default: miss(.siblingInvalid)
+                            default: miss(.siblingError)
                             }
                         } else { miss(roleMiss(status, pinned: pinned)) }
                         return false
@@ -519,13 +539,15 @@ final class DesktopInput: InputSink {
         // For a tap on a visible document, the point identifies the window.
         // Require that exact document to be the only one on screen. This
         // cannot by itself authorize a selection from the Dock.
-        func visibleDocument(at point: CGPoint? = nil, miss: (WindowMiss) -> Void = { _ in }) -> Bool {
+        func visibleDocument(at point: CGPoint? = nil, inventory: ([AXUIElement]?) -> Void = { _ in },
+                             miss: (WindowMiss) -> Void = { _ in }) -> Bool {
             let ax = AXUIElementCreateApplication(owner)
             guard AXUIElementSetMessagingTimeout(ax, 0.1) == .success,
                   sameField(element, focused(ax)) else { miss(.focus); return false }
             guard sameField(element, attribute(ax, kAXMainWindowAttribute as CFString))
             else { miss(.main); return false }
             let windows = attribute(ax, kAXWindowsAttribute as CFString) as? [AXUIElement]
+            inventory(windows)
             guard soleStandardWindow(windows, matching: element, miss: miss) != nil else { return false }
             guard windowFrame(element) == frame, attribute(element, kAXMinimizedAttribute as CFString) as? Bool == false
             else { miss(.changed); return false }
@@ -1154,9 +1176,9 @@ final class DesktopInput: InputSink {
 
     private(set) var delivery: Delivery?
     private(set) var failure: InputFailure?
-    #if DEBUG
     private(set) var captureMiss: WindowMiss?
-    #endif
+    private(set) var inventory: WindowInventory?
+    private(set) var staleInventory: WindowInventory?
 
     private func refuse(_ reason: InputFailure) -> Bool {
         failure = reason
@@ -1178,13 +1200,19 @@ final class DesktopInput: InputSink {
 
     var captureValid: Bool {
         failure = nil
-        #if DEBUG
+        let previous = inventory
+        inventory = nil
+        staleInventory = nil
         captureMiss = nil
-        #endif
-        func record(_ miss: WindowMiss) {
-            #if DEBUG
-            captureMiss = miss
-            #endif
+        func record(_ miss: WindowMiss) { captureMiss = miss }
+        func verified(_ focus: Foreground) -> Bool {
+            var observed: WindowInventory?
+            let valid = focus.visibleDocument(inventory: {
+                observed = WindowInventory($0, pinned: focus.element)
+            }, miss: record)
+            if valid { inventory = observed }
+            else if previous?.allowsRecheck(after: captureMiss, observed: observed) == true { staleInventory = previous }
+            return valid
         }
         guard trial?.current != false else { return refuse(.articleChanged) }
         guard document?.current != false else { return refuse(.editorChanged) }
@@ -1218,10 +1246,10 @@ final class DesktopInput: InputSink {
                   let candidate = VisibleDockCandidate(in: rows, owner: foreground.owner, frame: foreground.frame),
                   candidate.window == foreground.window, candidate.hidden == foreground.accessories
             else { return refuse(.windowGeometry) }
-            return foreground.visibleDocument(miss: record) || refuse(.windowMismatch)
+            return verified(foreground) || refuse(.windowMismatch)
         }
         if let foreground, foreground.visibleSelection {
-            return foreground.visibleDocument(miss: record) || refuse(.foreground)
+            return verified(foreground) || refuse(.foreground)
         }
         guard let current = Self.focused(ax), CFEqual(current, front) else { return refuse(.focus) }
         guard Self.standardRole(front, miss: record) else { return refuse(.windowRole) }

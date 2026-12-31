@@ -212,6 +212,7 @@ struct PairingView: View {
                         Text("Switching to " + destination + ". Input paused.")
                     } else if let app = host.controlledApp {
                         if host.desktopControl { Text("Entire desktop control is on.").bold().foregroundStyle(.red) }
+                        if host.recheckAllowed { Text("One same-window recovery allowed.") }
                         if !host.destinations.isEmpty {
                             Text("Switching order: " + host.destinations.map(\.name).joined(separator: " → "))
                         }
@@ -239,6 +240,13 @@ struct PairingView: View {
                                     .multilineTextAlignment(.center)
                                 Button("Control Entire Desktop") { host.enableControl(for: request, desktop: true) }
                                     .accessibilityIdentifier("grantDesktop")
+                                if request.offersRecheck {
+                                    Text("Optional recovery clears the picture and resumes control once if a stale window reference clears and the same window is verified again.")
+                                        .font(.callout).multilineTextAlignment(.center)
+                                    Button("Control Entire Desktop with One Recovery") {
+                                        host.enableControl(for: request, desktop: true, allowRecheck: true)
+                                    }.accessibilityIdentifier("grantDesktopWithRecovery")
+                                }
                             }
                         } else if host.oneUse == nil && target == .display && host.displayed {
                             Text("To request control, stop sharing and share again with the intended window in front.")

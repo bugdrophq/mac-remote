@@ -52,6 +52,7 @@ final class ClientModel: ObservableObject {
     #endif
 
     var finishTouches: (() -> Void)?
+    var idleSurface: ((UUID) -> Bool)?
     func gestureStart() -> UInt64 { sent }
     func record(_ gesture: GestureSummary, from start: UInt64, for expected: UUID?) {
         #if DEBUG
@@ -278,6 +279,17 @@ final class ClientModel: ObservableObject {
                 } else {
                     self.outsideTap = nil
                 }
+            case (.connected, .recheck(let stream, let grant, let handled)):
+                guard self.active, self.approval == nil, self.desktopControl, self.hasPicture,
+                      self.streamID == stream, self.grant == grant else { channel.close(); return }
+                let idle = !self.dragging && self.nextClick == .single && self.requestedSwitch == nil &&
+                    self.sent == handled && self.applied == handled && self.idleSurface?(grant) == true
+                #if DEBUG
+                if idle, let label = self.label { self.history.recordRecheck(label, handled: handled) }
+                #endif
+                self.clearVideo(.switching)
+                self.switching = idle
+                channel.send(.clearedForRecheck(stream: stream, grant: grant, idle: idle))
             case (.connected, .switching):
                 guard self.approval == nil || self.approval == .switching else { channel.close(); return }
                 self.clearVideo(.switching)
@@ -341,7 +353,8 @@ final class ClientModel: ObservableObject {
                     self.hasPicture = ready
                     guard ready else { channel.close(); return }
                     if let id = self.streamID {
-                        channel.send(.displayed(id, inputVersion: InputVersion.desktop.rawValue, editKeys: true))
+                        channel.send(.displayed(id, inputVersion: InputVersion.desktop.rawValue,
+                                                editKeys: true, recheck: true))
                     }
                 }
             }
@@ -475,6 +488,7 @@ final class ClientModel: ObservableObject {
         contentSize = .zero
         grant = nil
         dragging = false
+        idleSurface = nil
         target = nil
         streamID = nil
         waitingSince = nil

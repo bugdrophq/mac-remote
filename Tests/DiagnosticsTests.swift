@@ -30,7 +30,7 @@ final class DiagnosticsTests: XCTestCase {
                        .displayed(stream, inputVersion: 2))
         XCTAssertEqual(try decoder.decode(Message.self, from: encoder.encode(allowed)),
                        .control(stream, grant, desktop: true))
-        let updated = Message.displayed(stream, inputVersion: InputVersion.desktop.rawValue, editKeys: true)
+        let updated = Message.displayed(stream, inputVersion: InputVersion.desktop.rawValue, editKeys: true, recheck: true)
         let ack = Message.control(stream, grant, mode: .full, desktop: true, editKeys: true)
         XCTAssertEqual(try decoder.decode(Previous.self, from: encoder.encode(updated)), ready)
         XCTAssertEqual(try decoder.decode(Previous.self, from: encoder.encode(ack)), allowed)

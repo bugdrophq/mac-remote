@@ -19,6 +19,7 @@ extension InputFailure {
 }
 
 protocol InputSink: AnyObject {
+    var inventory: WindowInventory? { get }
     var inputMode: InputMode { get }
     var available: Bool { get }
     var failure: InputFailure? { get }
@@ -52,6 +53,10 @@ final class ControlSession {
     }
 
     var interrupted: Bool { sink.interrupted }
+    var canPause: Bool { active && lastDrag == nil && !interrupted && rejection == nil }
+    func stillMatches(_ inventory: WindowInventory) -> Bool {
+        !interrupted && sink.available && sink.inventory == inventory && !interrupted
+    }
     private(set) var delivery: Delivery?
     var movedWindow: DesktopInput.Foreground? { sink.movedWindow }
 

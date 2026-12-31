@@ -36,8 +36,10 @@ enum Message: Codable, Equatable {
     case viewing(CaptureTarget, UUID, requestID: UUID? = nil)
     case acceptedFrame(UUID)
     case switching
+    case recheck(stream: UUID, grant: UUID, handled: UInt64)
+    case clearedForRecheck(stream: UUID, grant: UUID, idle: Bool)
     case stopped
-    case displayed(UUID, inputVersion: Int? = nil, editKeys: Bool? = nil)
+    case displayed(UUID, inputVersion: Int? = nil, editKeys: Bool? = nil, recheck: Bool? = nil)
     case control(UUID, UUID?, alternate: String? = nil, notice: ControlNotice? = nil, mode: InputMode? = nil,
                  requestID: UUID? = nil, desktop: Bool? = nil, editKeys: Bool? = nil)
     case askForControl(UUID)

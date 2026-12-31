@@ -497,6 +497,24 @@ final class ViewingTests: XCTestCase {
             verifySession()
             XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
         }
+        // Only the two idle editor-save waits can accept an extra grant.
+        // Require the phone's exact cleared interval and settled action count.
+        var recovery: String?
+        func afterSave(_ count: Int) throws -> Int {
+            guard twoSpaces else { return count }
+            let old = try XCTUnwrap(pinnedDesktopLabel)
+            XCTAssertTrue(enabled.waitForExistence(timeout: 6))
+            if live.value as? String == "Sent \(count) · " + old { return count }
+            let receipt = "recheck " + old + " handled=\(count)"
+            guard recovery == nil, app.staticTexts["desktopControl"].value as? String == receipt else {
+                XCTFail("Unexpected grant change during editor save")
+                throw CocoaError(.userCancelled)
+            }
+            try pinFreshDesktop()
+            recovery = receipt
+            print("One cleared editor interval. Check the Mac recovery receipt.")
+            return 0
+        }
         func changedDesktop(from prior: String, selection: Bool = false) throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(15))
             while true {
@@ -682,9 +700,10 @@ final class ViewingTests: XCTestCase {
                 print("Corrected editor text verified. Check the Mac.")
                 Thread.sleep(forTimeInterval: continuity ? 45 : 8)
                 if let scratchLine {
+                    let handled = try afterSave(3)
                     try verifyText(scratchLine, app: app, surface: surface, enlarge: true,
                                    editorBacking: try XCTUnwrap(dockRotation), check: verifySession)
-                    XCTAssertEqual(enabled.value as? String, "Acknowledged 3")
+                    XCTAssertEqual(enabled.value as? String, "Acknowledged \(handled)")
                     if editorCapture || activeReading {
                         verifySession()
                         XCTAssertEqual(seen.count, 3)
@@ -1065,6 +1084,8 @@ final class ViewingTests: XCTestCase {
             print(editorSave ? "Editor return complete. Check both lines and save before disconnect." :
                   "Editor return complete. Check both lines and save before title drag.")
             Thread.sleep(forTimeInterval: 45)
+            let settled = try afterSave(2)
+            let beforeDrag = "Sent \(settled) · " + (try XCTUnwrap(pinnedDesktopLabel))
             let rect = editorRect(initialSurface), fit = rect.width / 610
             XCTAssertEqual(try confirmWindow(app, rect: rect, desktop: true), dockRotation)
             let before = try checkLine(scratchLine)
@@ -1074,8 +1095,8 @@ final class ViewingTests: XCTestCase {
                 XCTAssertEqual(seen.count, 3)
             }
             verifySession()
-            XCTAssertEqual(live.value as? String, "Sent 2 · " + grant)
-            XCTAssertEqual(enabled.value as? String, "Acknowledged 2")
+            XCTAssertEqual(live.value as? String, beforeDrag)
+            XCTAssertEqual(enabled.value as? String, "Acknowledged \(settled)")
             if editorSave {
                 try disconnectAfterWindowCheck()
                 return
@@ -1085,7 +1106,7 @@ final class ViewingTests: XCTestCase {
             let dx = -100 * fit
             title.press(forDuration: 0.6, thenDragTo: title.withOffset(CGVector(dx: dx, dy: 0)),
                         withVelocity: .slow, thenHoldForDuration: 0.05)
-            try changedDesktop(from: "Sent 2 · " + grant)
+            try changedDesktop(from: beforeDrag)
             XCTAssertEqual(try confirmWindow(app, rect: rect.offsetBy(dx: dx, dy: 0), desktop: true), dockRotation)
             let after = try verifyText(scratchLine, app: app, surface: surface, enlarge: true, check: verifySession)
             XCTAssertEqual(after.x - before.x, dx, accuracy: 3)
@@ -1384,7 +1405,7 @@ final class ViewingTests: XCTestCase {
         if integrated || disconnectLive || readingReturn || spaceDeparture {
             if twoSpaces {
                 verifySession()
-                XCTAssertEqual(seen.count, 9)
+                XCTAssertEqual(seen.count, recovery == nil ? 9 : 10)
                 XCTAssertEqual(enabled.value as? String, "Acknowledged 1")
             } else if spaceReturn {
                 verifySession()
@@ -1426,6 +1447,11 @@ final class ViewingTests: XCTestCase {
                 app.buttons["Control report"].tap()
                 let labels = try archivePhoneReport(app)
                 XCTAssertTrue(labels.first == last)
+                if twoSpaces {
+                    let receipts = app.staticTexts["controlReport"].label.split(separator: "\n")
+                        .filter { $0.hasPrefix("recheck ") }.map(String.init)
+                    XCTAssertEqual(receipts, [recovery].compactMap { $0 })
+                }
                 if spaceDeparture || twoSpaces {
                     // Only the last two intervals survive the disconnect.
                     XCTAssertTrue(labels.elementsEqual(seen.suffix(2).reversed()))

@@ -7,6 +7,7 @@ import ScreenCaptureKit
 final class CaptureStartup {
     private var eligible: (() -> Bool)?
     private var recovering = false
+    private(set) var expectedInventory: WindowInventory?
 
     func arm(until deadline: ContinuousClock.Instant, now: @escaping () -> ContinuousClock.Instant = { .now },
              valid: @escaping () -> Bool) {
@@ -32,6 +33,14 @@ final class CaptureStartup {
     // the original transfer completes, including after that first receipt.
     var transferValid: Bool { !recovering || eligible?() == true }
 
+    // Guard the replacement from its first frame through grant publication.
+    // A window recheck must never trigger a second startup attempt.
+    func recheck(_ inventory: WindowInventory, until deadline: ContinuousClock.Instant, valid: @escaping () -> Bool) {
+        expectedInventory = inventory
+        arm(until: deadline, valid: valid)
+        recovering = true
+    }
+
     func didStop(_ stream: AnyObject, active: AnyObject?) -> Bool {
         guard stream === active else { return false }
         cancel()
@@ -39,6 +48,7 @@ final class CaptureStartup {
     }
 
     func granted() {
+        expectedInventory = nil
         eligible = nil
         recovering = false
     }
@@ -48,6 +58,8 @@ final class CaptureStartup {
 
 protocol VideoSource: AnyObject {
     var startup: CaptureStartup { get }
+    var staleInventory: WindowInventory? { get }
+    var inventory: WindowInventory? { get }
     var entireDisplayID: CGDirectDisplayID? { get }
     var selectedFrame: CGRect? { get }
     var target: CaptureTarget { get }
@@ -57,7 +69,7 @@ protocol VideoSource: AnyObject {
     #endif
     var canRequestControl: Bool { get }
     var foreground: DesktopInput.Foreground? { get }
-    func retainFocusObserver(onChange: @escaping () -> Void) -> AnyCancellable?
+    func retainFocusObserver(watching inventory: WindowInventory?, onChange: @escaping () -> Void) -> AnyCancellable?
     func makeInput(for focus: DesktopInput.Foreground?) -> InputSink?
     func start(frame: @escaping (Data, @escaping () -> Void) -> Void, failed: @escaping () -> Void)
     func stop()
@@ -91,6 +103,8 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     private var articleSize = (width: 0, height: 0)
     private var trial: DesktopInput.ReadingTrial?
     private var captureBinding: DesktopInput?
+    var inventory: WindowInventory? { captureBinding?.inventory }
+    private(set) var staleInventory: WindowInventory?
     #if DEBUG
     var pointerTiming: PointerTiming?
     private(set) var captureMiss: (CapturePhase, WindowMiss)?
@@ -103,6 +117,7 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         // The capture binding already revalidates its retained
         // reading trial. Do not traverse the same AX tree twice per check.
         guard captureBinding?.captureValid != false else { return false }
+        if let expected = startup.expectedInventory, captureBinding != nil, inventory != expected { return false }
         if let article = requiredFocus?.article, captureBinding?.validates(article) != true,
            !article.current { return false }
         if let displayID {
@@ -121,6 +136,9 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     }
     private func invalidContent(_ reason: String, at phase: CapturePhase) {
         failureReason = reason
+        if phase != .session, desktopDestination != nil, Self.unlocked {
+            staleInventory = captureBinding?.staleInventory
+        }
         #if DEBUG
         captureMiss = captureBinding?.captureMiss.map { (phase, $0) }
         if let check = captureBinding?.failure { failureReason += " (\(check.rawValue))" }
@@ -165,11 +183,13 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                   kAXFocusedWindowChangedNotification as CFString,
                   Unmanaged.passUnretained(callback).toOpaque()) == .success else { return nil }
         let center = NSWorkspace.shared.notificationCenter
-        let space = center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
-                                       object: nil, queue: .main) { _ in changed() }
+        let events = [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.screensDidSleepNotification,
+                      NSWorkspace.sessionDidResignActiveNotification].map {
+            center.addObserver(forName: $0, object: nil, queue: .main) { _ in changed() }
+        }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         return AnyCancellable {
-            center.removeObserver(space)
+            events.forEach { center.removeObserver($0) }
             withExtendedLifetime(callback) {
                 CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
             }
@@ -179,8 +199,18 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
     // A move stops the old stream before the replacement can be created.
     // Keep the original observer (and its unretained callback context) alive
     // through the new picture receipt, including events between focus polls.
-    func retainFocusObserver(onChange: @escaping () -> Void) -> AnyCancellable? {
-        guard let observer = focusObserver, originalFocus != nil else { return nil }
+    func retainFocusObserver(watching inventory: WindowInventory?, onChange: @escaping () -> Void) -> AnyCancellable? {
+        guard let observer = focusObserver, let originalFocus else { return nil }
+        if let inventory {
+            let app = AXUIElementCreateApplication(originalFocus.owner)
+            func watch(_ item: AXUIElement, _ name: String) -> Bool {
+                AXObserverAddNotification(observer, item, name as CFString,
+                    Unmanaged.passUnretained(self).toOpaque()) == .success
+            }
+            guard watch(app, kAXWindowCreatedNotification), watch(app, kAXMainWindowChangedNotification),
+                  inventory.windows.allSatisfy({ watch($0, kAXUIElementDestroyedNotification) })
+            else { return nil }
+        }
         focusObserver = nil
         transferLostFocus = onChange
         return AnyCancellable { [self] in
@@ -345,7 +375,8 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                               self.requiredFocus == nil, destination.validDestination,
                               let input = DesktopInput(window: nil, owner: nil, bounds: bounds,
                                                        document: nil, trial: nil, foreground: destination, captureOnly: true),
-                              input.captureValid else { failed(); return }
+                              input.captureValid, self.startup.expectedInventory.map({ $0 == input.inventory }) ?? true
+                        else { failed(); return }
                         self.captureBinding = input
                     }
                     if let focus = self.requiredFocus {
