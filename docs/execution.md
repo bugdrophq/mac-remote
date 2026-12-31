@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified. Phase C remains open.** The physical iPhone completed the three-app workflow across two Spaces. The current streak is **0/3** after a missed Dock selection and two capture refusals. Keep the owner trial on hold. See [B9](#b9--integrated-everyday-use) for the active reading check and progression criteria.
+**Phase A verified. Phase C remains open.** The physical iPhone completed the three-app workflow across two Spaces. The current streak is **0/3** after a missed Dock selection, two window validation refusals and a capture startup interruption. Keep the owner trial on hold. See [B9](#b9--integrated-everyday-use) for the active reading check and progression criteria.
 
 ## Active plan
 
@@ -135,6 +135,7 @@ Use fresh inputs and one desktop approval per attempt. Check the Mac and returne
 - [x] Isolate the first guide switch with no browser commands. At 379406f the phone saw the newly exposed page and the Mac validated 406 frames. The earlier refusal did not recur.
 - [x] **Phase 2 · Active reading.** Switch from the blank editor directly to the local article. Check newly exposed pixels and scroll as the first command on the new grant. Follow the link, return to the same editor, correct a fresh sentence and check the saved text. Require independent Mac and phone evidence, three distinct grants, matched retained reports and verified cleanup. A clean pass permits integrated testing and earns no credit toward the streak.
 - **Phase 3 · Integrated acceptance.** Use one signed candidate and fresh content for three consecutive complete runs. Review any failure before retrying. Preserve the first failed read, capture phase and command counts. Keep unknown windows blocked and never replay an ignored tap.
+- **First attempt at 512fe14.** The Mac reached Calculator but the new stream failed to start. No calculation occurred. Check that only a typed startup interruption during a verified Space transfer permits one replacement stream. Keep the same deadline. Require a fresh picture receipt and no repeated input.
 - [ ] Run 1
 - [ ] Run 2
 - [ ] Run 3

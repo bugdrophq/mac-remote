@@ -528,7 +528,10 @@ final class HostModel: ObservableObject {
                 self.stopSharing(.switchFailed)
                 return
             }
-            guard self.resumeEncoder == nil else { self.stopSharing(.captureFailed); return }
+            guard self.resumeEncoder == nil, capture.startup.admitFrame() else {
+                self.stopSharing(.captureFailed)
+                return
+            }
             self.resumeEncoder = sent
             // Heartbeats prove connectivity, not progress on a changed picture.
             self.receiptDeadline = .now.advanced(by: .seconds(2))
@@ -799,8 +802,21 @@ final class HostModel: ObservableObject {
             if self.source == nil {
                 guard self.navigation.valid(to) else { self.stopSharing(.switchFailed); return }
                 self.pinnedCapture = to
-                if desktop { self.startCapture(self.navigation.desktopCapture(to, displayID), on: displayID) }
-                else { self.startCapture(self.navigation.capture(to)) }
+                if desktop {
+                    let capture = self.navigation.desktopCapture(to, displayID)
+                    if selection?.kind == .offscreenDock || selection?.kind == .returning {
+                        capture.startup.arm(until: deadline) { [weak self, weak capture] in
+                            guard let self, let capture else { return false }
+                            return self.transferToken == token && self.source === capture &&
+                                self.pinnedCapture == to && self.sharing == .display &&
+                                self.state == .connected && self.control == nil && !self.delivered &&
+                                self.resumeEncoder == nil && self.navigation.displayID() == displayID &&
+                                CGDisplayBounds(displayID) == display && self.navigation.current() == to &&
+                                self.navigation.valid(to) && !old.interrupted && returning?.changed != true
+                        }
+                    }
+                    self.startCapture(capture, on: displayID)
+                } else { self.startCapture(self.navigation.capture(to)) }
             } else if self.displayed {
                 guard let request = self.offer, request.foreground == to,
                       request.destinations == remaining else {
@@ -954,6 +970,7 @@ final class HostModel: ObservableObject {
         delivered = false
         let old = source
         source = nil
+        old?.startup.cancel()
         pinnedCapture = nil
         receiptTimeout?.cancel()
         receiptTimeout = nil
