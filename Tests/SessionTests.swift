@@ -785,6 +785,65 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor
+    func testPostEncodeWindowRefusalStopsLateFramesAndInput() async throws {
+        let (host, client, mac, phone, _) = fixture()
+        defer { host.shutdown() }
+        mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        phone.record = mac.record
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        client.reconnect()
+        try await until { host.state == .connected && client.state == .connected }
+        let first = SyntheticSource(.display), next = SyntheticSource(.display)
+        let window = try XCTUnwrap(first.focus?.element)
+        let sibling = AXUIElementCreateApplication(1)
+        let frame = try await VideoTests.frame()
+        host.startSharing(first)
+        let deliver = try XCTUnwrap(first.deliver)
+        deliver(frame) {}
+        try await until { host.displayed }
+        host.enableControl(for: try XCTUnwrap(host.controlRequest))
+        try await until { client.grant != nil }
+
+        // Inject the failing recheck at the source boundary. Keep the real
+        // window predicate, session shutdown and ordered channel callbacks.
+        var fails = false
+        func valid() -> Bool {
+            DesktopInput.soleStandardWindow([window, sibling], matching: window, read: { item, key in
+                if CFEqual(item, window) { return (.success, kAXStandardWindowSubrole as CFString) }
+                if fails { return (.cannotComplete, nil) }
+                if key as String == kAXSubroleAttribute { return (.success, kAXDialogSubrole as CFString) }
+                return (.success, NSNumber(value: false))
+            }, miss: { first.captureMiss = (.afterEncode, $0) }) != nil
+        }
+        XCTAssertTrue(valid())
+        let encoded = try await VideoTests.frame()
+        fails = true
+        XCTAssertFalse(valid())
+        first.failed?()
+        XCTAssertTrue(first.stopped)
+        XCTAssertFalse(host.controlEnabled)
+        // The phone has yet to receive the stop. The old source can also
+        // complete late, even after a new source is installed.
+        XCTAssertTrue(client.send(.click(.zero)))
+        deliver(encoded) { XCTFail("Accepted a refused frame") }
+        try await until { client.video == nil && client.grant == nil && !client.hasPicture }
+        XCTAssertFalse(client.send(.click(.zero)))
+        host.startSharing(next)
+        deliver(frame) { XCTFail("Accepted a queued frame from the old source") }
+        next.deliver?(frame) {}
+        try await until { host.displayed && client.hasPicture }
+        XCTAssertNil(client.grant)
+        XCTAssertTrue(first.sink.actions.isEmpty && next.sink.actions.isEmpty)
+        #if DEBUG
+        XCTAssertTrue(host.history.report.contains("capture=afterEncode window=siblingCannotComplete"))
+        XCTAssertTrue(client.history.report.contains("captureFailed"))
+        XCTAssertFalse(client.history.report.contains("siblingCannotComplete"))
+        #endif
+    }
+
+    @MainActor
     func testNextClickIsConsumedAndCannotCrossGrants() async throws {
         let (host, client, mac, phone, _) = fixture()
         defer { host.shutdown() }
