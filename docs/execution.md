@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified. Phase C remains open.** The physical iPhone completed the three-app workflow across two Spaces. The current streak is **0/3** after a missed Dock selection and two capture refusals. Separate editor, Dock and cancellation checks passed. Keep the owner trial on hold. See [B9](#b9--integrated-everyday-use) for the next diagnostic step.
+**Phase A verified. Phase C remains open.** The physical iPhone completed the three-app workflow across two Spaces. The current streak is **0/3** after a missed Dock selection and two capture refusals. Keep the owner trial on hold. See [B9](#b9--integrated-everyday-use) for the active reading check and progression criteria.
 
 ## Active plan
 
@@ -133,7 +133,11 @@ Use fresh inputs and one desktop approval per attempt. Check the Mac and returne
 - **Capture stops** after encoding. At 2887275 TextEdit lost window validation during the save wait. At 1cb08b5 Safari failed the window role check after the first switch, before the link tap. The host withheld the frame. Neither failure identifies the underlying cause.
 - **Isolated passes** through corrected text and save, then a separate two-Space editor → Calculator → editor run with Safari closed. Neither reproduced the failure or counts toward the streak.
 - [x] Isolate the first guide switch with no browser commands. At 379406f the phone saw the newly exposed page and the Mac validated 406 frames. The earlier refusal did not recur.
-- **Paused at 0/3.** The smallest failing sequence observed was one phone tap from the blank editor to the visible local guide. On recurrence, preserve the first failed read, capture phase and grant counts before cleanup. Resume integrated attempts only after isolating a cause or a meaningful change to test. Keep unknown windows blocked and never replay an ignored tap.
+- [x] **Phase 2 · Active reading.** Switch from the blank editor directly to the local article. Check newly exposed pixels and scroll as the first command on the new grant. Follow the link, return to the same editor, correct a fresh sentence and check the saved text. Require independent Mac and phone evidence, three distinct grants, matched retained reports and verified cleanup. A clean pass permits integrated testing and earns no credit toward the streak.
+- **Phase 3 · Integrated acceptance.** Use one signed candidate and fresh content for three consecutive complete runs. Review any failure before retrying. Preserve the first failed read, capture phase and command counts. Keep unknown windows blocked and never replay an ignored tap.
+- [ ] Run 1
+- [ ] Run 2
+- [ ] Run 3
 
 - [ ] Open the browser, navigate to a local page, scroll and follow a link.
 - [ ] Switch to TextEdit, enter a fresh sentence and correct it.
