@@ -282,7 +282,8 @@ final class ViewingTests: XCTestCase {
         let editorCapture = dock == "editorCapture"
         let guideCapture = dock == "guideCapture"
         let guide = twoSpaces || editorCapture || guideCapture
-        let readingReturn = dock == "readingReturn" || guide
+        let activeReading = dock == "activeReading"
+        let readingReturn = dock == "readingReturn" || guide || activeReading
         let editorDock = dock == "editorDock"
         let continuity = dock == "continuity" || readingReturn || editorDock
         let exposed = env["CHECK_VISIBLE_WINDOW"] == "1"
@@ -400,7 +401,7 @@ final class ViewingTests: XCTestCase {
         XCTAssertFalse(app.buttons["Keyboard"].exists || app.buttons["Trackpad"].exists)
         app.buttons["Done"].tap()
         if dock != nil {
-            let includeEditor = handoff || guide || editorDock
+            let includeEditor = handoff || guide || editorDock || activeReading
             _ = try dockCenters(app, controlled: false, editor: includeEditor)
             print(includeEditor ? "Three Dock icons located in view only." : "Both Dock icons located in view only.")
             if dock == "inspect" {
@@ -515,7 +516,9 @@ final class ViewingTests: XCTestCase {
             let point: CGPoint
             if item == .blankEditor || (readingReturn && item == .safari) {
                 XCTAssertTrue(readingReturn)
-                point = try exposedPatch(app, editor: item == .blankEditor, checkCover: guideCapture,
+                let departure = activeReading && item == .safari
+                point = try exposedPatch(app, editor: item == .blankEditor, checkCover: guideCapture || departure,
+                                         departure: departure,
                                          rotation: XCTUnwrap(dockRotation), check: verifySession)
             } else if let scratchLine, item == .editor, !twoSpaces, !editorDock {
                 let before = try XCTUnwrap(pinnedDesktopLabel)
@@ -561,7 +564,7 @@ final class ViewingTests: XCTestCase {
             verifySession()
         }
         func verifyArrival() throws {
-            guard twoSpaces else {
+            guard twoSpaces || activeReading else {
                 try verifyText("Juniper Harbor", app: app, surface: surface, check: verifySession)
                 return
             }
@@ -585,7 +588,14 @@ final class ViewingTests: XCTestCase {
             XCTFail("No stable arrival heading on the fresh article frames")
         }
         if switchToCalculator {
-            if guide {
+            if activeReading {
+                XCTAssertEqual(try confirmWindow(app, rect: editorRect(initialSurface), desktop: true), dockRotation)
+                _ = try exposedPatch(app, editor: false, checkCover: true, departure: true,
+                                     rotation: XCTUnwrap(dockRotation)) {
+                    XCTAssertTrue(!enabled.exists && app.state == .runningForeground && !app.alerts.firstMatch.exists)
+                }
+                print("Covered article in view only. Verify blank editor and local article at the start.")
+            } else if guide {
                 XCTAssertEqual(try confirmWindow(app, rect: editorRect(initialSurface), desktop: true), dockRotation)
                 try verifyText("Ferry guide", app: app, surface: surface) {
                     XCTAssertTrue(!enabled.exists && app.state == .runningForeground && !app.alerts.firstMatch.exists)
@@ -613,7 +623,12 @@ final class ViewingTests: XCTestCase {
             verifySession()
             XCTAssertTrue(app.staticTexts["desktopControl"].exists)
             if continuity || spaceDeparture { try pinFreshDesktop() }
-            if guide {
+            if activeReading {
+                try selectApp(.safari)
+                _ = try exposedPatch(app, editor: true, departure: true, rotation: XCTUnwrap(dockRotation),
+                                     check: verifySession)
+                print("Article uncovered. First command will scroll.")
+            } else if guide {
                 try selectApp(.safari)
                 print("Guide selected. Check local file and single tab.")
                 Thread.sleep(forTimeInterval: 10)
@@ -644,7 +659,8 @@ final class ViewingTests: XCTestCase {
             }
             if (readingReturn && !editorCapture) || spaceDeparture {
                 try scrollAndLink(display: true, connected: app, dockRotation: XCTUnwrap(dockRotation),
-                                  pinned: XCTUnwrap(pinnedDesktopLabel), preceding: twoSpaces ? 1 : 0)
+                                  pinned: XCTUnwrap(pinnedDesktopLabel), preceding: twoSpaces ? 1 : 0,
+                                  scrollFirst: activeReading)
                 print(spaceDeparture ? "Arrival verified. Check before changing Spaces." :
                       "Arrival verified. Confirm article and exposed blank editor.")
                 Thread.sleep(forTimeInterval: 12)
@@ -668,7 +684,7 @@ final class ViewingTests: XCTestCase {
                     try verifyText(scratchLine, app: app, surface: surface, enlarge: true,
                                    editorBacking: try XCTUnwrap(dockRotation), check: verifySession)
                     XCTAssertEqual(enabled.value as? String, "Acknowledged 3")
-                    if editorCapture {
+                    if editorCapture || activeReading {
                         verifySession()
                         XCTAssertEqual(seen.count, 3)
                         XCTAssertEqual(live.value as? String, "Sent 3 · " + (try XCTUnwrap(pinnedDesktopLabel)))
@@ -1792,9 +1808,10 @@ final class ScratchTests: XCTestCase {
 
 private extension XCTestCase {
     // The operator separately verifies the exact windows and stacking order.
-    // Check the left edge of the dark editor beside the yellow arrival page
-    // or the exposed right side of that page before a focus-only tap.
-    func exposedPatch(_ app: XCUIApplication, editor: Bool, checkCover: Bool = false, rotation: CGImagePropertyOrientation,
+    // Check the exposed region of the local article or the yellow guide/arrival.
+    // The strip at x330 changes from dark editor to page on selection.
+    func exposedPatch(_ app: XCUIApplication, editor: Bool, checkCover: Bool = false, departure: Bool = false,
+                      rotation: CGImagePropertyOrientation,
                       check: () -> Void) throws -> CGPoint {
         let context = CIContext()
         for _ in 0..<2 {
@@ -1819,7 +1836,8 @@ private extension XCTestCase {
                 }
                 for x: CGFloat in [editor ? 330 : 1150, 1200] {
                     let patch = rgb(x, y)
-                    XCTAssertTrue(zip(patch, [252, 227, 172]).allSatisfy { abs($0 - $1) < 28 })
+                    let expected = departure ? [250, 248, 238] : [252, 227, 172]
+                    XCTAssertTrue(zip(patch, expected).allSatisfy { abs($0 - $1) < 28 })
                 }
             }
             check()
@@ -2662,7 +2680,7 @@ final class ReadingTests: XCTestCase {
 private extension XCTestCase {
     func scrollAndLink(display: Bool, connected: XCUIApplication? = nil,
                        dockRotation: CGImagePropertyOrientation? = nil, pinned: String? = nil,
-                       preceding: Int = 0) throws {
+                       preceding: Int = 0, scrollFirst: Bool = false) throws {
         continueAfterFailure = false
         let app = connected ?? XCUIApplication()
         if connected == nil { launchForMeasurement(app) }
@@ -2778,7 +2796,9 @@ private extension XCTestCase {
             grant = try XCTUnwrap(start.components(separatedBy: " · ").last)
             XCTAssertFalse(grant == "")
         }
-        app.checkControls(next: connected == nil || dockRotation != nil ? nil : "TextEdit", keyboard: ordinary)
+        if !scrollFirst {
+            app.checkControls(next: connected == nil || dockRotation != nil ? nil : "TextEdit", keyboard: ordinary)
+        }
         var page = try read()
         let departure = try XCTUnwrap(page[first])
         XCTAssertEqual(departure.y, try XCTUnwrap(initial[first]).y, accuracy: 3)
@@ -2948,6 +2968,7 @@ private extension XCTestCase {
                     print("Reading short displacement in display points", (departure.y - shifted.y) * 1080 / frame.height)
                 }
                 print("Reading first scroll moved the heading.")
+                if scrollFirst { app.checkControls(keyboard: ordinary) }
                 if roundTrip { Thread.sleep(forTimeInterval: 6) }
             } else if reverse {
                 for _ in 0..<3 {
