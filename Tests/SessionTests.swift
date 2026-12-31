@@ -788,6 +788,12 @@ final class SessionTests: XCTestCase {
 
     @MainActor
     func testPostEncodeWindowRefusalStopsLateFramesAndInput() async throws {
+        try await exercisePostEncodeRefusal(.cannotComplete, reason: "siblingCannotComplete")
+        try await exercisePostEncodeRefusal(.invalidUIElement, reason: "siblingInvalid")
+    }
+
+    @MainActor
+    private func exercisePostEncodeRefusal(_ status: AXError, reason: String) async throws {
         let (host, client, mac, phone, _) = fixture()
         defer { host.shutdown() }
         mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
@@ -811,21 +817,26 @@ final class SessionTests: XCTestCase {
         // Inject the failing recheck at the source boundary. Keep the real
         // window predicate, session shutdown and ordered channel callbacks.
         var fails = false
-        func valid() -> Bool {
-            DesktopInput.soleStandardWindow([window, sibling], matching: window, read: { item, key in
+        func valid(_ windows: [AXUIElement]) -> Bool {
+            DesktopInput.soleStandardWindow(windows, matching: window, read: { item, key in
                 if CFEqual(item, window) { return (.success, kAXStandardWindowSubrole as CFString) }
-                if fails { return (.cannotComplete, nil) }
+                if fails { return (status, nil) }
                 if key as String == kAXSubroleAttribute { return (.success, kAXDialogSubrole as CFString) }
                 return (.success, NSNumber(value: false))
             }, miss: { first.captureMiss = (.afterEncode, $0) }) != nil
         }
-        XCTAssertTrue(valid())
+        XCTAssertTrue(valid([window, sibling]))
         let encoded = try await VideoTests.frame()
         fails = true
-        XCTAssertFalse(valid())
+        XCTAssertFalse(valid([window, sibling]))
         first.failed?()
         XCTAssertTrue(first.stopped)
         XCTAssertFalse(host.controlEnabled)
+        // A later clean inventory cannot grant retrospective permission
+        // for pixels or commands belonging to the stopped interval.
+        XCTAssertFalse(valid([window, sibling]))
+        XCTAssertTrue(valid([window]))
+        XCTAssertNil(host.sharing)
         // The phone has yet to receive the stop. The old source can also
         // complete late, even after a new source is installed.
         XCTAssertTrue(client.send(.click(.zero)))
@@ -839,9 +850,9 @@ final class SessionTests: XCTestCase {
         XCTAssertNil(client.grant)
         XCTAssertTrue(first.sink.actions.isEmpty && next.sink.actions.isEmpty)
         #if DEBUG
-        XCTAssertTrue(host.history.report.contains("capture=afterEncode window=siblingCannotComplete"))
+        XCTAssertTrue(host.history.report.contains("capture=afterEncode window=" + reason))
         XCTAssertTrue(client.history.report.contains("captureFailed"))
-        XCTAssertFalse(client.history.report.contains("siblingCannotComplete"))
+        XCTAssertFalse(client.history.report.contains(reason))
         #endif
     }
 
