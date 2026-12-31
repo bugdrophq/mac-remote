@@ -151,6 +151,7 @@ final class SessionTests: XCTestCase {
     }
 
     private final class SyntheticSource: VideoSource {
+        let startup = CaptureStartup()
         var target: CaptureTarget
         init(_ target: CaptureTarget = .calculator) { self.target = target }
         var deliver: ((Data, @escaping () -> Void) -> Void)?
@@ -281,6 +282,7 @@ final class SessionTests: XCTestCase {
             try await until { screen.deliver != nil }
             XCTAssertFalse(host.controlEnabled)
             XCTAssertNil(host.controlRequest)
+            XCTAssertFalse(screen.startup.retry(CocoaError(.xpcConnectionInterrupted)))
             if route == .beforeFrame {
                 changed?()
                 screen.deliver?(frame) {}
@@ -1768,9 +1770,62 @@ final class SessionTests: XCTestCase {
         try await exerciseDesktopSelection(visible: false)
     }
 
+    func testCaptureStartupRequiresTypedInterruptionBeforeAnySample() {
+        let interruption = CocoaError(.xpcConnectionInterrupted)
+        let startup = CaptureStartup()
+        XCTAssertFalse(startup.retry(interruption))
+        startup.arm(until: .now.advanced(by: .seconds(1))) { true }
+        XCTAssertFalse(startup.retry(NSError(domain: "Other", code: (interruption as NSError).code)))
+        XCTAssertFalse(startup.retry(CocoaError(.xpcConnectionInvalid)))
+        startup.observedSample()
+        XCTAssertFalse(startup.retry(interruption))
+        XCTAssertTrue(startup.transferValid)
+
+        let expired = CaptureStartup()
+        expired.arm(until: .now) { true }
+        XCTAssertFalse(expired.retry(interruption))
+        let replacement = CaptureStartup()
+        var current = true
+        replacement.arm(until: .now.advanced(by: .seconds(1))) { current }
+        XCTAssertTrue(replacement.retry(interruption))
+        XCTAssertFalse(replacement.retry(interruption))
+        replacement.observedSample()
+        XCTAssertTrue(replacement.transferValid)
+        current = false
+        XCTAssertFalse(replacement.transferValid)
+    }
+
+    func testCaptureStartupInterruptedAfterFirstFrame() {
+        let interruption = CocoaError(.xpcConnectionInterrupted)
+        var now = ContinuousClock.now
+        let deadline = now.advanced(by: .seconds(8))
+        let expired = CaptureStartup()
+        expired.arm(until: deadline, now: { now }) { true }
+        XCTAssertTrue(expired.retry(interruption))
+        XCTAssertTrue(expired.transferValid)
+        now = deadline
+        XCTAssertFalse(expired.transferValid)
+
+        let old = NSObject(), new = NSObject()
+        let stopped = CaptureStartup()
+        stopped.arm(until: deadline) { true }
+        XCTAssertTrue(stopped.didStop(old, active: old))
+        XCTAssertFalse(stopped.retry(interruption))
+        let replaced = CaptureStartup()
+        replaced.arm(until: deadline) { true }
+        XCTAssertTrue(replaced.retry(interruption))
+        XCTAssertFalse(replaced.didStop(old, active: new))
+        XCTAssertTrue(replaced.transferValid)
+        XCTAssertTrue(replaced.didStop(new, active: new))
+        XCTAssertFalse(replaced.retry(interruption))
+        XCTAssertFalse(replaced.transferValid)
+    }
+
     @MainActor
     func testDesktopDockReturnBelongsOnlyToTheNextUninterruptedGrant() async throws {
         enum Route: CaseIterable {
+            case takeoverBeforeReplacement, changedDuringReplacement, stopDuringReplacement, lostConnection
+            case takeoverAfterFirstFrame, changeMakingInput
             case success, noObserver, changedOnDeparture, changedBefore, changedDuring, changedBeforeFrame
             case invalidInventory, failed, disable, disconnect, miss, lostForeground
         }
@@ -1785,7 +1840,7 @@ final class SessionTests: XCTestCase {
                 page.selectedFrame = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
                 page.entireDisplayID = CGMainDisplayID()
             }
-            var current = a, presses = 0
+            var current = a, presses = 0, departures = 0
             let dock = RemoteAction.click(CGPoint(x: 0.4, y: 0.95))
             let nav = HostModel.Navigation(current: { current }, valid: { _ in true }, desktopCapture: { focus, _ in
                 focus == b ? second : back
@@ -1794,6 +1849,7 @@ final class SessionTests: XCTestCase {
                     XCTAssertNil(previous)
                     return DesktopInput.AppAction(destination: b, kind: .offscreenDock) { valid in
                         guard valid() else { return false }
+                        departures += 1
                         current = b
                         return true
                     }
@@ -1842,6 +1898,60 @@ final class SessionTests: XCTestCase {
             let outgoing = try XCTUnwrap(client.grant)
             XCTAssertTrue(client.send(dock))
             try await waitForRoute { second.deliver != nil }
+            let interruption = CocoaError(.xpcConnectionInterrupted)
+            if route == .changeMakingInput {
+                XCTAssertTrue(second.startup.retry(interruption))
+                var published = false
+                let watch = host.$desktopControl.dropFirst().sink { if $0 { published = true } }
+                defer { watch.cancel() }
+                second.makingInput = { current = a }
+                second.deliver?(frame) {}
+                try await waitForRoute { host.sharing == nil && !client.hasPicture }
+                XCTAssertEqual(current, a)
+                XCTAssertFalse(published || host.controlEnabled || client.desktopControl)
+                XCTAssertTrue(second.stopped && second.sink.actions.isEmpty)
+                continue
+            }
+            if route == .takeoverAfterFirstFrame {
+                XCTAssertTrue(second.startup.retry(interruption))
+                second.deliver?(frame) {
+                    XCTAssertFalse(host.controlEnabled)
+                    first.sink.interrupted = true
+                    second.deliver?(frame) { XCTFail("Second frame after takeover") }
+                }
+                try await waitForRoute { host.sharing == nil && !client.hasPicture }
+                XCTAssertTrue(first.sink.interrupted && second.stopped)
+                XCTAssertFalse(host.controlEnabled || client.desktopControl)
+                continue
+            }
+            if route == .takeoverBeforeReplacement {
+                first.sink.interrupted = true
+                XCTAssertFalse(second.startup.retry(interruption))
+                try await waitForRoute { host.sharing == nil && !client.hasPicture }
+                continue
+            }
+            if [.changedDuringReplacement, .stopDuringReplacement, .lostConnection].contains(route) {
+                XCTAssertTrue(second.startup.retry(interruption))
+                if route == .changedDuringReplacement { current = a }
+                if route == .stopDuringReplacement { host.stopSharing() }
+                if route == .lostConnection {
+                    client.restore()
+                    try await waitForRoute { host.sharing == nil }
+                }
+                second.deliver?(frame) { XCTFail("Replacement frame acknowledged after interruption") }
+                try await waitForRoute { host.sharing == nil && !client.hasPicture }
+                XCTAssertFalse(host.controlEnabled || client.desktopControl)
+                XCTAssertTrue(second.stopped && second.sink.actions.isEmpty)
+                XCTAssertEqual(departures, 1)
+                continue
+            }
+            if route == .success {
+                XCTAssertFalse(first.startup.retry(interruption))
+                XCTAssertTrue(second.startup.retry(interruption))
+                XCTAssertFalse(second.startup.retry(interruption))
+                XCTAssertEqual(departures, 1)
+                XCTAssertFalse(host.controlEnabled || host.displayed)
+            }
             if route == .changedOnDeparture { first.focusChanged?() }
             second.deliver?(frame) {}
             try await waitForRoute {
@@ -1889,6 +1999,7 @@ final class SessionTests: XCTestCase {
                 try await waitForRoute { back.deliver != nil }
                 first.focusChanged?()
                 XCTAssertNil(host.sharing)
+                XCTAssertFalse(back.startup.retry(CocoaError(.xpcConnectionInterrupted)))
                 back.deliver?(frame) { XCTFail("Frame after focus loss acknowledged") }
                 try await waitForRoute { host.sharing == nil && !client.hasPicture && !client.switching }
                 XCTAssertFalse(host.displayed || host.controlEnabled || client.desktopControl)
@@ -1897,6 +2008,7 @@ final class SessionTests: XCTestCase {
             }
             if route == .success {
                 try await waitForRoute { back.deliver != nil }
+                XCTAssertTrue(back.startup.retry(interruption))
                 XCTAssertFalse(client.hasPicture || client.desktopControl || host.controlEnabled)
                 second.deliver?(frame) { XCTFail("Old frame acknowledged") }
                 XCTAssertFalse(host.displayed)
