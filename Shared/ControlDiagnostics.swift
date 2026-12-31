@@ -21,6 +21,7 @@ enum WindowMiss: String {
     case windowList, noDocument, multipleDocuments, differentDocument
     case pinnedCannotComplete, pinnedInvalid, pinnedMissing, pinnedError, pinnedType, pinnedUnexpectedRole
     case siblingCannotComplete, siblingInvalid, siblingMissing, siblingError, siblingType, siblingUnexpectedRole
+    case siblingInvalidFocus, siblingInvalidModal, siblingInvalidMain
     case pinnedFocused, pinnedModal, pinnedMain, siblingFocused, siblingModal, siblingMain
 }
 

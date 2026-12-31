@@ -788,6 +788,17 @@ final class SessionTests: XCTestCase {
 
     @MainActor
     func testPostEncodeWindowRefusalStopsLateFramesAndInput() async throws {
+        try await exerciseWindowRefusal(.afterEncode, .cannotComplete, reason: "siblingCannotComplete")
+        try await exerciseWindowRefusal(.afterEncode, .invalidUIElement, reason: "siblingInvalid")
+    }
+
+    @MainActor
+    func testPreEncodeRefusalDiscardsEarlierPendingFrameAndInput() async throws {
+        try await exerciseWindowRefusal(.beforeEncode, .invalidUIElement, reason: "siblingInvalid")
+    }
+
+    @MainActor
+    private func exerciseWindowRefusal(_ phase: CapturePhase, _ status: AXError, reason: String) async throws {
         let (host, client, mac, phone, _) = fixture()
         defer { host.shutdown() }
         mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
@@ -811,25 +822,35 @@ final class SessionTests: XCTestCase {
         // Inject the failing recheck at the source boundary. Keep the real
         // window predicate, session shutdown and ordered channel callbacks.
         var fails = false
-        func valid() -> Bool {
-            DesktopInput.soleStandardWindow([window, sibling], matching: window, read: { item, key in
+        func valid(_ windows: [AXUIElement]) -> Bool {
+            DesktopInput.soleStandardWindow(windows, matching: window, read: { item, key in
                 if CFEqual(item, window) { return (.success, kAXStandardWindowSubrole as CFString) }
-                if fails { return (.cannotComplete, nil) }
+                if fails { return (status, nil) }
                 if key as String == kAXSubroleAttribute { return (.success, kAXDialogSubrole as CFString) }
                 return (.success, NSNumber(value: false))
-            }, miss: { first.captureMiss = (.afterEncode, $0) }) != nil
+            }, miss: { first.captureMiss = (phase, $0) }) != nil
         }
-        XCTAssertTrue(valid())
-        let encoded = try await VideoTests.frame()
+        XCTAssertTrue(valid([window, sibling]))
+        // Before encoding, a previous sample can still be pending. Hold
+        // its completion across shutdown, independently of encoder speed.
+        async let pending = VideoTests.frame()
+        var encoded: Data?
+        if phase == .afterEncode { encoded = try await pending }
         fails = true
-        XCTAssertFalse(valid())
+        XCTAssertFalse(valid([window, sibling]))
         first.failed?()
         XCTAssertTrue(first.stopped)
         XCTAssertFalse(host.controlEnabled)
+        // A later clean inventory cannot grant retrospective permission
+        // for pixels or commands belonging to the stopped interval.
+        XCTAssertFalse(valid([window, sibling]))
+        XCTAssertTrue(valid([window]))
+        XCTAssertNil(host.sharing)
         // The phone has yet to receive the stop. The old source can also
         // complete late, even after a new source is installed.
         XCTAssertTrue(client.send(.click(.zero)))
-        deliver(encoded) { XCTFail("Accepted a refused frame") }
+        if phase == .beforeEncode { encoded = try await pending }
+        deliver(try XCTUnwrap(encoded)) { XCTFail("Accepted a frame from a refused source") }
         try await until { client.video == nil && client.grant == nil && !client.hasPicture }
         XCTAssertFalse(client.send(.click(.zero)))
         host.startSharing(next)
@@ -839,9 +860,9 @@ final class SessionTests: XCTestCase {
         XCTAssertNil(client.grant)
         XCTAssertTrue(first.sink.actions.isEmpty && next.sink.actions.isEmpty)
         #if DEBUG
-        XCTAssertTrue(host.history.report.contains("capture=afterEncode window=siblingCannotComplete"))
+        XCTAssertTrue(host.history.report.contains("capture=" + phase.rawValue + " window=" + reason))
         XCTAssertTrue(client.history.report.contains("captureFailed"))
-        XCTAssertFalse(client.history.report.contains("siblingCannotComplete"))
+        XCTAssertFalse(client.history.report.contains(reason))
         #endif
     }
 

@@ -397,6 +397,25 @@ final class ControlTests: XCTestCase {
         check([pinned, dialog], nil, keys: roles + flags)
     }
 
+    func testInvalidSiblingReadStopsAtTheOriginalAttribute() {
+        let main = AXUIElementCreateApplication(1), peer = AXUIElementCreateApplication(2)
+        let fields = [kAXSubroleAttribute, kAXFocusedAttribute, kAXModalAttribute, kAXMainAttribute]
+        let reasons = ["siblingInvalid", "siblingInvalidFocus", "siblingInvalidModal", "siblingInvalidMain"]
+        for (index, key) in fields.enumerated() {
+            var reads = [String](), misses = [String]()
+            let result = DesktopInput.soleStandardWindow([main, peer], matching: main, read: { item, field in
+                if CFEqual(item, main) { return (.success, kAXStandardWindowSubrole as CFString) }
+                reads.append(field as String)
+                if field as String == key { return (.invalidUIElement, nil) }
+                if field as String == kAXSubroleAttribute { return (.success, kAXDialogSubrole as CFString) }
+                return (.success, NSNumber(value: false))
+            }, miss: { misses.append($0.rawValue) })
+            XCTAssertNil(result)
+            XCTAssertEqual(reads, Array(fields.prefix(index + 1)))
+            XCTAssertEqual(misses, [reasons[index]])
+        }
+    }
+
     func testWindowReadClassifiesOnlyTheFirstFailure() {
         let pinned = AXUIElementCreateApplication(1), sibling = AXUIElementCreateApplication(2)
         let cases: [(AXError, String)] = [

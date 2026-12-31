@@ -284,7 +284,8 @@ final class ViewingTests: XCTestCase {
         let guide = twoSpaces || editorCapture || guideCapture
         let activeReading = dock == "activeReading"
         let readingReturn = dock == "readingReturn" || guide || activeReading
-        let editorDock = dock == "editorDock"
+        let editorSave = dock == "editorSave"
+        let editorDock = dock == "editorDock" || editorSave
         let continuity = dock == "continuity" || readingReturn || editorDock
         let exposed = env["CHECK_VISIBLE_WINDOW"] == "1"
         let dockReturn = ordinary && dock == "roundtrip"
@@ -336,7 +337,7 @@ final class ViewingTests: XCTestCase {
         if diagnostics != nil && display { return XCTFail("Use only the isolated Calculator window") }
         let oneUse = env["CHECK_ONE_USE"]
         if let oneUse {
-            guard ordinary && display && (dock == nil || (editorDock && oneUse == "control")),
+            guard ordinary && display && (dock == nil || (dock == "editorDock" && oneUse == "control")),
                   !miss && !regrant && !refusal && !desktopAim && !viewport,
                   env["CHECK_INTERRUPTED_REPORT"] == nil, ["cancel", "view", "control"].contains(oneUse)
             else { return XCTFail("Use one-use Calculator or editorDock with control") }
@@ -1039,7 +1040,7 @@ final class ViewingTests: XCTestCase {
             verifySession()
             XCTAssertEqual(live.value as? String, "Sent 0 · " + grant)
             XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
-            if editorDock {
+            if editorDock && !editorSave {
                 XCTAssertEqual(seen.count, 3)
                 try disconnectAfterWindowCheck()
                 return
@@ -1049,7 +1050,7 @@ final class ViewingTests: XCTestCase {
             XCTAssertLessThan(first.y, second.y)
             verifySession()
             XCTAssertEqual(live.value as? String, "Sent 2 · " + grant)
-            if !readingReturn {
+            if !readingReturn && !editorSave {
                 print("Editor return complete. Verify both lines and Stop sharing.")
                 XCTAssertTrue(app.staticTexts["viewOff"].waitForExistence(timeout: 45))
                 XCTAssertFalse(surface.exists || live.exists || enabled.exists || app.staticTexts["desktopControl"].exists)
@@ -1061,16 +1062,26 @@ final class ViewingTests: XCTestCase {
                 app.buttons["Done"].tap()
                 return
             }
-            print("Editor return complete. Check both lines and save before title drag.")
+            print(editorSave ? "Editor return complete. Check both lines and save before disconnect." :
+                  "Editor return complete. Check both lines and save before title drag.")
             Thread.sleep(forTimeInterval: 45)
             let rect = editorRect(initialSurface), fit = rect.width / 610
             XCTAssertEqual(try confirmWindow(app, rect: rect, desktop: true), dockRotation)
             let before = try checkLine(scratchLine)
-            let title = app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: rect.minX + 0.64 * rect.width, dy: rect.minY + 16 * fit))
+            if editorSave {
+                let total = try checkLine("total " + expected)
+                XCTAssertLessThan(before.y, total.y)
+                XCTAssertEqual(seen.count, 3)
+            }
             verifySession()
             XCTAssertEqual(live.value as? String, "Sent 2 · " + grant)
             XCTAssertEqual(enabled.value as? String, "Acknowledged 2")
+            if editorSave {
+                try disconnectAfterWindowCheck()
+                return
+            }
+            let title = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: rect.minX + 0.64 * rect.width, dy: rect.minY + 16 * fit))
             let dx = -100 * fit
             title.press(forDuration: 0.6, thenDragTo: title.withOffset(CGVector(dx: dx, dy: 0)),
                         withVelocity: .slow, thenHoldForDuration: 0.05)

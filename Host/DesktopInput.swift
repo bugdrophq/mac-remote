@@ -121,7 +121,14 @@ final class DesktopInput: InputSink {
                 func inactive(_ key: String, _ here: WindowMiss, _ other: WindowMiss) -> Bool {
                     let (status, value) = read(item, key as CFString)
                     guard status == .success, let flag = value as? Bool else {
-                        miss(roleMiss(status, pinned: pinned))
+                        if status == .invalidUIElement && !pinned {
+                            switch key {
+                            case kAXFocusedAttribute: miss(.siblingInvalidFocus)
+                            case kAXModalAttribute: miss(.siblingInvalidModal)
+                            case kAXMainAttribute: miss(.siblingInvalidMain)
+                            default: miss(.siblingInvalid)
+                            }
+                        } else { miss(roleMiss(status, pinned: pinned)) }
                         return false
                     }
                     if flag { miss(pinned ? here : other) }
