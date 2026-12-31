@@ -132,7 +132,8 @@ Use fresh inputs and one desktop approval per attempt. Check the Mac and returne
 - **Complete pass** at d7f5fde with the 0faef1b runner in 467.649 s. Four Space changes and nine control intervals. The next attempt stopped at an ignored Calculator tap.
 - **Capture stops** after encoding. At 2887275 TextEdit lost window validation during the save wait. At 1cb08b5 Safari failed the window role check after the first switch, before the link tap. The host withheld the frame. Neither failure identifies the underlying cause.
 - **Isolated passes** through corrected text and save, then a separate two-Space editor → Calculator → editor run with Safari closed. Neither reproduced the failure or counts toward the streak.
-- **Paused at 0/3.** The smallest failing sequence observed was one phone tap from the blank editor to the visible local guide. Resume integrated attempts only after isolating a cause or a meaningful change to test. Keep unknown windows blocked and never replay an ignored tap.
+- [x] Isolate the first guide switch with no browser commands. At 379406f the phone saw the newly exposed page and the Mac validated 406 frames. The earlier refusal did not recur.
+- **Paused at 0/3.** The smallest failing sequence observed was one phone tap from the blank editor to the visible local guide. On recurrence, preserve the first failed read, capture phase and grant counts before cleanup. Resume integrated attempts only after isolating a cause or a meaningful change to test. Keep unknown windows blocked and never replay an ignored tap.
 
 - [ ] Open the browser, navigate to a local page, scroll and follow a link.
 - [ ] Switch to TextEdit, enter a fresh sentence and correct it.

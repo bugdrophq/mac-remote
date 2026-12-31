@@ -18,7 +18,10 @@ enum WindowMiss: String {
     case currentUnavailable, currentMismatch
     case lookup, application, focus, geometry, localHit, systemHit, hitMismatch, document
     case main, changed, children, inventory, occlusion
-    case windowList, windowRole, noDocument, multipleDocuments, differentDocument
+    case windowList, noDocument, multipleDocuments, differentDocument
+    case pinnedCannotComplete, pinnedInvalid, pinnedMissing, pinnedError, pinnedType, pinnedUnexpectedRole
+    case siblingCannotComplete, siblingInvalid, siblingMissing, siblingError, siblingType, siblingUnexpectedRole
+    case pinnedFocused, pinnedModal, pinnedMain, siblingFocused, siblingModal, siblingMain
 }
 
 // A Dock tap can first miss the exposed-window check. Keep both stages.
@@ -122,6 +125,7 @@ final class PointerTiming {
     private var longestClickBody: Duration?
     private(set) var samples = 0
     private(set) var encoded = 0
+    private var validated = 0
 
     func start() {
         due = ContinuousClock.now.advanced(by: .milliseconds(200))
@@ -139,6 +143,7 @@ final class PointerTiming {
     func checked(_ duration: Duration) { longestCheck = max(longestCheck, duration) }
     func sample() { samples = min(9999, samples + 1) }
     func encode() { encoded = min(9999, encoded + 1) }
+    func validatedFrame() { validated = min(9999, validated + 1) }
 
     func scroll(age: TimeInterval, received: ContinuousClock.Instant) {
         // A packet can be dequeued before the overdue probe itself.
@@ -152,6 +157,10 @@ final class PointerTiming {
         let value = Duration.seconds(min(2, max(-1, age)))
         oldestClick = max(oldestClick ?? value, value)
         if let bodyDelay { longestClickBody = max(longestClickBody ?? .zero, bodyDelay) }
+    }
+
+    var captureSummary: String {
+        "complete=\(samples) encodeStarts=\(encoded) validated=\(validated)"
     }
 
     var summary: String? {
@@ -170,7 +179,7 @@ final class PointerTiming {
             "afterEligibility=\(remaining($0.eligible)) afterDeliveryCheck=\(remaining($0.finished)) "
         } ?? ""
         return click + body + scroll + budget + "peakQueueDelay=\(band(queueDelay)) " +
-            "peakCaptureCheck=\(band(longestCheck)) complete=\(samples) encodeStarts=\(encoded)"
+            "peakCaptureCheck=\(band(longestCheck)) " + captureSummary
     }
 }
 
@@ -292,7 +301,8 @@ final class ControlHistory {
         let header = "v1 \(tag) \(origin.rawValue) \(reason.rawValue)\(detail) trigger=\(trigger) " +
             "actions=\(count) handled=\(handled - min(handled, ignored))\(skipped) keyboard=\(keyboard)\(release) " +
             "frame=\(age) eventsDropped=\(dropped)"
-        let snapshot = ([header] + [pointerTiming?.summary].compactMap { $0 } + events).joined(separator: "\n")
+        let timing = pointerTiming?.summary ?? (count == 0 ? pointerTiming?.captureSummary : nil)
+        let snapshot = ([header] + [timing].compactMap { $0 } + events).joined(separator: "\n")
         if reason == .disconnected || reason == .suspended { lifecycle = snapshot }
         else if reason.normal { normal = snapshot }
         else { incidents = Array((incidents + [snapshot]).suffix(2)) }

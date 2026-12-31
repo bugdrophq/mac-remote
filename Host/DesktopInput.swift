@@ -75,19 +75,66 @@ final class DesktopInput: InputSink {
     #endif
     #endif
 
+    typealias WindowRead = (AXUIElement, CFString) -> (AXError, CFTypeRef?)
+
+    private static func windowAttribute(_ item: AXUIElement, _ key: CFString) -> (AXError, CFTypeRef?) {
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(item, key, &value)
+        return (status, value)
+    }
+
+    // Classify the original failed read. Never query a possibly changed window for diagnostics.
+    private static func roleMiss(_ status: AXError, pinned: Bool) -> WindowMiss {
+        switch status {
+        case .cannotComplete: return pinned ? .pinnedCannotComplete : .siblingCannotComplete
+        case .invalidUIElement: return pinned ? .pinnedInvalid : .siblingInvalid
+        case .noValue, .attributeUnsupported: return pinned ? .pinnedMissing : .siblingMissing
+        case .success: return pinned ? .pinnedType : .siblingType
+        default: return pinned ? .pinnedError : .siblingError
+        }
+    }
+
+    static func standardRole(_ item: AXUIElement, read: WindowRead = windowAttribute,
+                             miss: (WindowMiss) -> Void) -> Bool {
+        let (status, value) = read(item, kAXSubroleAttribute as CFString)
+        guard status == .success, let role = value as? String else {
+            miss(roleMiss(status, pinned: true))
+            return false
+        }
+        guard role == kAXStandardWindowSubrole else { miss(.pinnedUnexpectedRole); return false }
+        return true
+    }
+
     static func soleStandardWindow(_ windows: [AXUIElement]?, matching expected: AXUIElement? = nil,
-                                   read: (AXUIElement, CFString) -> CFTypeRef? = attribute,
+                                   read: WindowRead = windowAttribute,
                                    miss: (WindowMiss) -> Void = { _ in }) -> AXUIElement? {
         func refused(_ reason: WindowMiss) -> AXUIElement? { miss(reason); return nil }
         guard let windows else { return refused(.windowList) }
         var result: AXUIElement?
         for item in windows {
-            guard let role = read(item, kAXSubroleAttribute as CFString) as? String else { return refused(.windowRole) }
-            if role == kAXDialogSubrole,
-               read(item, kAXFocusedAttribute as CFString) as? Bool == false,
-               read(item, kAXModalAttribute as CFString) as? Bool == false,
-               read(item, kAXMainAttribute as CFString) as? Bool == false { continue }
-            guard role == kAXStandardWindowSubrole else { return refused(.windowRole) }
+            var pinned: Bool { expected.map { CFEqual(item, $0) } ?? false }
+            let (status, value) = read(item, kAXSubroleAttribute as CFString)
+            guard status == .success, let role = value as? String else {
+                return refused(roleMiss(status, pinned: pinned))
+            }
+            if role == kAXDialogSubrole {
+                func inactive(_ key: String, _ here: WindowMiss, _ other: WindowMiss) -> Bool {
+                    let (status, value) = read(item, key as CFString)
+                    guard status == .success, let flag = value as? Bool else {
+                        miss(roleMiss(status, pinned: pinned))
+                        return false
+                    }
+                    if flag { miss(pinned ? here : other) }
+                    return !flag
+                }
+                guard inactive(kAXFocusedAttribute, .pinnedFocused, .siblingFocused),
+                      inactive(kAXModalAttribute, .pinnedModal, .siblingModal),
+                      inactive(kAXMainAttribute, .pinnedMain, .siblingMain) else { return nil }
+                continue
+            }
+            guard role == kAXStandardWindowSubrole else {
+                return refused(pinned ? .pinnedUnexpectedRole : .siblingUnexpectedRole)
+            }
             guard result == nil else { return refused(.multipleDocuments) }
             result = item
         }
@@ -1170,8 +1217,7 @@ final class DesktopInput: InputSink {
             return foreground.visibleDocument(miss: record) || refuse(.foreground)
         }
         guard let current = Self.focused(ax), CFEqual(current, front) else { return refuse(.focus) }
-        guard Self.attribute(front, kAXSubroleAttribute as CFString) as? String == kAXStandardWindowSubrole
-        else { return refuse(.windowRole) }
+        guard Self.standardRole(front, miss: record) else { return refuse(.windowRole) }
         guard let children = Self.attribute(front, kAXChildrenAttribute as CFString) as? [AXUIElement],
               children.allSatisfy({ Self.permitsWindowChild(role: Self.attribute($0, kAXRoleAttribute as CFString) as? String) })
         else { return refuse(.windowChildren) }
