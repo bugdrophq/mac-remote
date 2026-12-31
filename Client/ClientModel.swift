@@ -282,7 +282,7 @@ final class ClientModel: ObservableObject {
             case (.connected, .recheck(let stream, let grant, let handled)):
                 guard self.active, self.approval == nil, self.desktopControl, self.hasPicture,
                       self.streamID == stream, self.grant == grant else { channel.close(); return }
-                let idle = !self.dragging && self.nextClick == .single && self.requestedSwitch == nil &&
+                let idle = self.waitingSince == nil && !self.dragging && self.nextClick == .single && self.requestedSwitch == nil &&
                     self.sent == handled && self.applied == handled && self.idleSurface?(grant) == true
                 #if DEBUG
                 if idle, let label = self.label { self.history.recordRecheck(label, handled: handled) }

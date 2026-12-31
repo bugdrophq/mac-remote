@@ -88,6 +88,15 @@ extension VideoSource {
 // ScreenCaptureKit and session state are serialized on the main queue. The
 // encoder only takes a new frame when the previous send has completed.
 final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelegate {
+    enum EncodedFrame {
+        case failed, invalidContent, ready(Data)
+
+        init(_ bytes: Data?, valid: @autoclosure () -> Bool) {
+            // A simultaneous encoder error must never become a window retry.
+            guard let bytes, !bytes.isEmpty else { self = .failed; return }
+            self = valid() ? .ready(bytes) : .invalidContent
+        }
+    }
     let startup = CaptureStartup()
     let target: CaptureTarget
     private(set) var failureReason = "The Mac session is inactive."
@@ -535,12 +544,16 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
         encoder.encode(content, time: sample.presentationTimeStamp) { [weak self] bytes in
             DispatchQueue.main.async {
                 guard let self, let output = self.output else { return }
-                guard self.contentValid else { self.invalidContent("Window changed during encoding.", at: .afterEncode); return }
-                guard let bytes else { self.failureReason = "Frame encoding failed."; self.failure?(); return }
+                let frame: Data
+                switch EncodedFrame(bytes, valid: self.contentValid) {
+                case .failed: self.failureReason = "Frame encoding failed."; self.failure?(); return
+                case .invalidContent: self.invalidContent("Window changed during encoding.", at: .afterEncode); return
+                case .ready(let data): frame = data
+                }
                 #if DEBUG
                 self.pointerTiming?.validatedFrame()
                 #endif
-                output(bytes) { [weak self] in
+                output(frame) { [weak self] in
                     self?.busy = false
                     self?.encodeLatest()
                 }

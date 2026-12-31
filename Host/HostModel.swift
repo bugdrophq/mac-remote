@@ -22,6 +22,7 @@ final class HostModel: ObservableObject {
     private struct Recheck {
         let grant: UUID
         let inventory: WindowInventory
+        let deadline: ContinuousClock.Instant
         var cleared = false
     }
     private var recheck: Recheck?
@@ -563,19 +564,22 @@ final class HostModel: ObservableObject {
             #endif
         }, failed: { [weak self, weak capture] in
             guard let self, let capture, self.source === capture else { return }
+            let failedAt = self.navigation.now()
             #if DEBUG
             if self.control != nil, let (phase, miss) = capture.captureMiss {
                 self.history.captureMiss(phase, miss)
             }
             #endif
             if self.recheckAllowed, self.desktopControl, self.peerRecheck, self.oneUse == nil,
-               self.transferToken == nil, self.state == .connected, self.videoCurrent, self.displayed,
+               self.transferToken == nil, self.state == .connected, self.displayed,
+               self.resumeEncoder == nil, self.receiptDeadline == nil,
                self.sharing == .display, self.restriction == nil, self.returnWindow == nil,
                let inventory = capture.staleInventory, let old = self.control, old.canPause,
                let focus = self.approvedFocus, self.pinnedCapture == focus,
                focus.visibleSelection || focus.returnApplication != nil {
                 self.recheckAllowed = false
-                self.recheck = Recheck(grant: old.id, inventory: inventory)
+                self.recheck = Recheck(grant: old.id, inventory: inventory,
+                                       deadline: failedAt.advanced(by: .seconds(4)))
                 self.transition(old, from: focus, to: focus, moving: false)
                 return
             }
@@ -736,6 +740,11 @@ final class HostModel: ObservableObject {
         let desktop = desktopControl
         let launch = selection?.launch
         let inventory = recheck?.inventory
+        func withinBudget() -> Bool {
+            guard inventory != nil else { return true }
+            guard let recheck, navigation.now() < recheck.deadline else { stopSharing(.switchFailed); return false }
+            return true
+        }
         let sameApp = moving || inventory != nil
         if sameApp { recheckAllowed = false }
         guard (target == nil) == (launch != nil), sameApp || desktop == (selection != nil)
@@ -743,6 +752,7 @@ final class HostModel: ObservableObject {
         let displayID = navigation.displayID()
         guard !desktop || source?.entireDisplayID == displayID else { stopSharing(.switchFailed); return }
         let display = CGDisplayBounds(displayID)
+        guard withinBudget() else { return }
         // Do not drop the source observer until the transition observer is live.
         let token = streamID
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -779,6 +789,7 @@ final class HostModel: ObservableObject {
                 self.stopSharing(.switchFailed)
             }
             guard moveObserver != nil else { stopSharing(.switchFailed); return }
+            guard withinBudget() else { return }
         }
         if moving && target?.continuingWindow == true || inventory != nil {
             let previous = moveObserver
@@ -787,12 +798,14 @@ final class HostModel: ObservableObject {
                 self.stopSharing(.switchFailed)
             }) else { stopSharing(.switchFailed); return }
             moveObserver = AnyCancellable { previous?.cancel(); retained.cancel() }
+            guard withinBudget() else { return }
         }
         endCapture(.switching)
+        guard withinBudget() else { return }
         switchingTo = target?.name ?? launch?.url.deletingPathExtension().lastPathComponent
         let remaining = moving || desktop ? destinations : Array(destinations.dropFirst()) + [from]
         destinations = remaining
-        let deadline = ContinuousClock.now.advanced(by: .seconds(inventory == nil ? 8 : 4))
+        let deadline = recheck?.deadline ?? ContinuousClock.now.advanced(by: .seconds(8))
         var arrived = false
         var pinned = target
         var sawOffscreen = false

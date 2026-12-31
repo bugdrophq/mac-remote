@@ -170,8 +170,10 @@ final class SessionTests: XCTestCase {
         var foreground: DesktopInput.Foreground? { target == .display ? focus : nil }
         var focusChanged: (() -> Void)?
         var canRetainFocus = true
+        var onRetain: (() -> Void)?
         func retainFocusObserver(watching inventory: WindowInventory?, onChange: @escaping () -> Void) -> AnyCancellable? {
             guard canRetainFocus else { return nil }
+            onRetain?()
             focusChanged = onChange
             return AnyCancellable { [weak self] in self?.focusChanged = nil }
         }
@@ -2054,6 +2056,14 @@ final class SessionTests: XCTestCase {
         }
     }
 
+    func testEncoderFailurePreemptsWindowRecovery() {
+        func stale() -> Bool { XCTFail("Window failure masked encoder failure"); return false }
+        for bytes in [nil, Data()] {
+            guard case .failed = DisplayStream.EncodedFrame(bytes, valid: stale()) else { return XCTFail() }
+        }
+        guard case .invalidContent = DisplayStream.EncodedFrame(Data([1]), valid: false) else { return XCTFail() }
+    }
+
     @MainActor
     func testSingleDesktopRecheck() async throws {
         try await exerciseRecheck(.success)
@@ -2061,7 +2071,7 @@ final class SessionTests: XCTestCase {
 
     private enum RecheckCase: CaseIterable {
         case success, ordinary, inFlight, touching, dragging, unavailable, focus, changed, takeover, inventory
-        case lateTakeover, stop, repeatFailure, timeout
+        case lateTakeover, stop, repeatFailure, timeout, pendingVideo, slowObserver
     }
 
     @MainActor
@@ -2086,6 +2096,7 @@ final class SessionTests: XCTestCase {
         }
         var current = a
         var activations = 0, captures = 0
+        var elapsed = Duration.zero
         let nav = HostModel.Navigation(current: { current }, valid: { $0 == b },
             activate: { _ in XCTFail("Recheck activated an app"); return false },
             desktopCapture: { focus, _ in
@@ -2099,7 +2110,7 @@ final class SessionTests: XCTestCase {
                     current = b
                     return true
                 }
-            }, watchSelection: { _, _ in AnyCancellable {} })
+            }, watchSelection: { _, _ in AnyCancellable {} }, now: { .now.advanced(by: elapsed) })
         let (host, client, mac, phone, _) = fixture(navigation: nav)
         defer { host.shutdown() }
         mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
@@ -2132,8 +2143,16 @@ final class SessionTests: XCTestCase {
         client.idleSurface = { $0 == prior && route != .touching }
         source.canRetainFocus = route != .unavailable
         if route == .inFlight { XCTAssertTrue(client.send(.text("late"))) }
+        if route == .pendingVideo { source.deliver?(frame) { XCTFail("Late video receipt resumed old source") } }
+        if route == .slowObserver { source.onRetain = { elapsed = .seconds(4) } }
         source.staleInventory = inventory
         source.failed?()
+        if route == .pendingVideo || route == .slowObserver {
+            XCTAssertNil(host.sharing)
+            #if DEBUG
+            XCTAssertNil(host.history.recheck)
+            #endif
+        }
         XCTAssertTrue(source.stopped)
         XCTAssertFalse(host.controlEnabled || host.recheckAllowed)
         source.deliver?(frame) { XCTFail("Retired frame delivered") }
