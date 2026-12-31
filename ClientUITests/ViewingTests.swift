@@ -280,7 +280,8 @@ final class ViewingTests: XCTestCase {
         let spaceDeparture = spaceReturn || (ordinary && dock == "spaceDeparture")
         let twoSpaces = dock == "everyday"
         let editorCapture = dock == "editorCapture"
-        let guide = twoSpaces || editorCapture
+        let guideCapture = dock == "guideCapture"
+        let guide = twoSpaces || editorCapture || guideCapture
         let readingReturn = dock == "readingReturn" || guide
         let editorDock = dock == "editorDock"
         let continuity = dock == "continuity" || readingReturn || editorDock
@@ -468,7 +469,7 @@ final class ViewingTests: XCTestCase {
             XCTAssertEqual(app.state, .runningForeground)
             XCTAssertFalse(app.alerts.firstMatch.exists)
         }
-        func disconnectAfterEditorCheck() throws {
+        func disconnectAfterWindowCheck() throws {
             app.openControls()
             app.buttons["Disconnect"].tap()
             XCTAssertTrue(reconnect.waitForExistence(timeout: 6))
@@ -514,7 +515,7 @@ final class ViewingTests: XCTestCase {
             let point: CGPoint
             if item == .blankEditor || (readingReturn && item == .safari) {
                 XCTAssertTrue(readingReturn)
-                point = try exposedPatch(app, editor: item == .blankEditor,
+                point = try exposedPatch(app, editor: item == .blankEditor, checkCover: guideCapture,
                                          rotation: XCTUnwrap(dockRotation), check: verifySession)
             } else if let scratchLine, item == .editor, !twoSpaces, !editorDock {
                 let before = try XCTUnwrap(pinnedDesktopLabel)
@@ -617,6 +618,15 @@ final class ViewingTests: XCTestCase {
                 print("Guide selected. Check local file and single tab.")
                 Thread.sleep(forTimeInterval: 10)
                 try verifyText("Ferry guide", app: app, surface: surface, check: verifySession)
+                if guideCapture {
+                    // The heading was already visible. Require the newly exposed page beneath the editor.
+                    _ = try exposedPatch(app, editor: true, rotation: XCTUnwrap(dockRotation), check: verifySession)
+                    XCTAssertEqual(seen.count, 2)
+                    XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
+                    XCTAssertTrue(live.value as? String == "Sent 0 · " + (try XCTUnwrap(pinnedDesktopLabel)))
+                    try disconnectAfterWindowCheck()
+                    return
+                }
             }
             if twoSpaces {
                 let link = try verifyText("Start reading", app: app, surface: surface, check: verifySession)
@@ -662,7 +672,7 @@ final class ViewingTests: XCTestCase {
                         verifySession()
                         XCTAssertEqual(seen.count, 3)
                         XCTAssertEqual(live.value as? String, "Sent 3 · " + (try XCTUnwrap(pinnedDesktopLabel)))
-                        try disconnectAfterEditorCheck()
+                        try disconnectAfterWindowCheck()
                         return
                     }
                 }
@@ -1015,7 +1025,7 @@ final class ViewingTests: XCTestCase {
             XCTAssertEqual(enabled.value as? String, "Acknowledged 0")
             if editorDock {
                 XCTAssertEqual(seen.count, 3)
-                try disconnectAfterEditorCheck()
+                try disconnectAfterWindowCheck()
                 return
             }
             try exerciseEditor(app, number: a * b, totalOnly: true, desktop: true, desktopGrant: grant)
@@ -1784,7 +1794,7 @@ private extension XCTestCase {
     // The operator separately verifies the exact windows and stacking order.
     // Check the left edge of the dark editor beside the yellow arrival page
     // or the exposed right side of that page before a focus-only tap.
-    func exposedPatch(_ app: XCUIApplication, editor: Bool, rotation: CGImagePropertyOrientation,
+    func exposedPatch(_ app: XCUIApplication, editor: Bool, checkCover: Bool = false, rotation: CGImagePropertyOrientation,
                       check: () -> Void) throws -> CGPoint {
         let context = CIContext()
         for _ in 0..<2 {
@@ -1803,6 +1813,9 @@ private extension XCTestCase {
             for y: CGFloat in [580, 620, 660] {
                 if editor {
                     XCTAssertTrue(rgb(265, y).allSatisfy { (10...90).contains($0) })
+                }
+                if checkCover {
+                    XCTAssertTrue(rgb(330, y).allSatisfy { (10...90).contains($0) })
                 }
                 for x: CGFloat in [editor ? 330 : 1150, 1200] {
                     let patch = rgb(x, y)

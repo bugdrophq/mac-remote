@@ -361,17 +361,21 @@ final class ControlTests: XCTestCase {
         let pinned = AXUIElementCreateApplication(1)
         let other = AXUIElementCreateApplication(2)
         let dialog = AXUIElementCreateApplication(3)
-        func check(_ windows: [AXUIElement]?, _ reason: String?, missing: String? = nil, active: String? = nil) {
+        func check(_ windows: [AXUIElement]?, _ reason: String?, missing: String? = nil, active: String? = nil,
+                   role: String = kAXDialogSubrole, keys: [String]? = nil) {
             var misses: [String] = []
+            var queries: [String] = []
             let result = DesktopInput.soleStandardWindow(windows, matching: pinned, read: { item, key in
                 let name = key as String
-                if name == missing { return nil }
+                queries.append(name)
+                if name == missing { return (.noValue, nil) }
                 if name == kAXSubroleAttribute {
-                    return (CFEqual(item, dialog) ? kAXDialogSubrole : kAXStandardWindowSubrole) as CFString
+                    return (.success, (CFEqual(item, dialog) ? role : kAXStandardWindowSubrole) as CFString)
                 }
-                return NSNumber(value: name == active)
+                return (.success, NSNumber(value: name == active))
             }, miss: { misses.append($0.rawValue) })
             XCTAssertEqual(misses, reason.map { [$0] } ?? [])
+            if let keys { XCTAssertEqual(queries, keys) }
             XCTAssertEqual(result.map { CFEqual($0, pinned) }, reason == nil ? true : nil)
         }
         check([pinned], nil)
@@ -381,11 +385,48 @@ final class ControlTests: XCTestCase {
         check([dialog], "noDocument")
         check([pinned, other], "multipleDocuments")
         check([other], "differentDocument")
-        check([pinned], "windowRole", missing: kAXSubroleAttribute)
-        for flag in [kAXFocusedAttribute, kAXModalAttribute, kAXMainAttribute] {
-            check([pinned, dialog], "windowRole", missing: flag)
-            check([pinned, dialog], "windowRole", active: flag)
+        check([pinned], "pinnedMissing", missing: kAXSubroleAttribute)
+        let roles = [kAXSubroleAttribute, kAXSubroleAttribute]
+        check([pinned, dialog], "siblingUnexpectedRole", role: "PRIVATE_ROLE", keys: roles)
+        let flags = [kAXFocusedAttribute, kAXModalAttribute, kAXMainAttribute]
+        for (index, reason) in ["siblingFocused", "siblingModal", "siblingMain"].enumerated() {
+            let keys = roles + flags.prefix(index + 1)
+            check([pinned, dialog], "siblingMissing", missing: flags[index], keys: keys)
+            check([pinned, dialog], reason, active: flags[index], keys: keys)
         }
+        check([pinned, dialog], nil, keys: roles + flags)
+    }
+
+    func testWindowReadClassifiesOnlyTheFirstFailure() {
+        let pinned = AXUIElementCreateApplication(1), sibling = AXUIElementCreateApplication(2)
+        let cases: [(AXError, String)] = [
+            (.cannotComplete, "CannotComplete"), (.invalidUIElement, "Invalid"),
+            (.attributeUnsupported, "Missing"), (.noValue, "Missing"), (.failure, "Error"), (.success, "Type")
+        ]
+        for (status, reason) in cases {
+            for item in [pinned, sibling] {
+                var queries = 0, misses = [String]()
+                let read: DesktopInput.WindowRead = { _, _ in
+                    queries += 1
+                    // Even a plausible returned value cannot override a failed status.
+                    let value: CFTypeRef = status == .success ? NSNumber(value: 1) : kAXStandardWindowSubrole as CFString
+                    return (status, value)
+                }
+                XCTAssertNil(DesktopInput.soleStandardWindow([item, pinned], matching: pinned, read: read,
+                                                            miss: { misses.append($0.rawValue) }))
+                XCTAssertEqual(queries, 1)
+                XCTAssertEqual(misses, [(CFEqual(item, pinned) ? "pinned" : "sibling") + reason])
+                XCTAssertFalse(DesktopInput.standardRole(pinned, read: read, miss: { misses.append($0.rawValue) }))
+                XCTAssertEqual(queries, 2)
+                XCTAssertEqual(misses.last, "pinned" + reason)
+            }
+        }
+        var misses = [WindowMiss]()
+        for role in [kAXDialogSubrole, kAXStandardWindowSubrole] {
+            XCTAssertEqual(DesktopInput.standardRole(pinned, read: { _, _ in (.success, role as CFString) },
+                                                     miss: { misses.append($0) }), role == kAXStandardWindowSubrole)
+        }
+        XCTAssertEqual(misses, [.pinnedUnexpectedRole])
     }
 
     func testWindowRequiresReadableChildrenAndNoSheet() {

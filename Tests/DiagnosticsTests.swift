@@ -70,6 +70,28 @@ final class DiagnosticsTests: XCTestCase {
     }
 
     #if DEBUG
+    func testIdleCaptureReportsOnlyValidatedFramesOnMac() {
+        let mac = ControlHistory(), phone = ControlHistory(), timing = PointerTiming()
+        let notice = ControlNotice(label: 7, reason: .captureFailed)
+        for history in [mac, phone] { history.begin(.display, switching: false) }
+        for _ in 0..<3 { timing.sample(); timing.encode() }
+        timing.validatedFrame()
+        mac.captureMiss(.afterEncode, .siblingCannotComplete)
+        mac.finish(notice, origin: .lifecycle, handled: 0, pointerTiming: timing)
+        phone.finish(notice, origin: .peer, handled: 0)
+        XCTAssertTrue(mac.report.contains("complete=3 encodeStarts=3 validated=1"))
+        XCTAssertTrue(mac.report.contains("capture=afterEncode window=siblingCannotComplete"))
+        XCTAssertFalse(phone.report.contains("sibling") || phone.report.contains("validated="))
+        for _ in 0..<10005 { timing.validatedFrame() }
+        XCTAssertTrue(timing.captureSummary.contains("validated=9999"))
+        let fresh = PointerTiming()
+        XCTAssertEqual(fresh.captureSummary, "complete=0 encodeStarts=0 validated=0")
+        mac.begin(.display, switching: false)
+        mac.action(.text("sample"), sequence: 1)
+        mac.finish(ControlNotice(label: 8, reason: .disconnected), origin: .lifecycle, handled: 1, pointerTiming: fresh)
+        XCTAssertFalse(mac.report.contains("validated=0"))
+    }
+
     @MainActor
     func testFreshDestinationFirstClickTimingAndRefusalAreIndependentOfScrolling() {
         let point = CGPoint(x: 0.41732, y: 0.63821)

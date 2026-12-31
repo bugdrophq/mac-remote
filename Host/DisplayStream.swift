@@ -427,6 +427,9 @@ final class DisplayStream: NSObject, VideoSource, SCStreamOutput, SCStreamDelega
                 guard let self, let output = self.output else { return }
                 guard self.contentValid else { self.invalidContent("Window changed during encoding.", at: .afterEncode); return }
                 guard let bytes else { self.failureReason = "Frame encoding failed."; self.failure?(); return }
+                #if DEBUG
+                self.pointerTiming?.validatedFrame()
+                #endif
                 output(bytes) { [weak self] in
                     self?.busy = false
                     self?.encodeLatest()
