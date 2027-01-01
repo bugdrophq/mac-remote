@@ -17,6 +17,7 @@ final class HostModel: ObservableObject {
     @Published private(set) var displayed = false
     private var inputVersion = InputVersion.strict
     private var peerEditKeys = false
+    private var peerFieldSkip = false
     private var peerRecheck = false
     @Published private(set) var recheckAllowed = false
     private struct Recheck {
@@ -303,10 +304,11 @@ final class HostModel: ObservableObject {
                 }
             case (.connected, .redeem(let offer)):
                 self.redeem(offer)
-            case (.connected, .displayed(let id, let version, let editKeys, let recheck)):
+            case (.connected, .displayed(let id, let version, let editKeys, let recheck, let fieldSkip)):
                 if self.delivered, self.source != nil, self.streamID == id, !self.displayed {
                     self.inputVersion = InputVersion(peer: version)
                     self.peerEditKeys = editKeys == true
+                    self.peerFieldSkip = fieldSkip == true
                     self.peerRecheck = recheck == true
                     self.displayed = true
                     if let arm = self.oneUse, arm.monitor != nil, self.checkApproval(arm),
@@ -358,6 +360,15 @@ final class HostModel: ObservableObject {
                     self.endControl(.packet, failure: control.rejection, trigger: packet.sequence)
                     return
                 }
+                if let token = control.pendingTap {
+                    guard self.desktopControl, let from = self.approvedFocus, self.source?.foreground == from,
+                          self.control === control, !control.interrupted else { self.stopSharing(.switchFailed); return }
+                    #if DEBUG
+                    self.history.skipField(packet.sequence)
+                    #endif
+                    channel.send(.skippedField(control.id, packet.sequence, token))
+                    return
+                }
                 if control.ignoredOutside {
                     let previous = self.returnWindow
                     self.returnWindow = nil
@@ -404,7 +415,8 @@ final class HostModel: ObservableObject {
                 if case .move = packet.action, !self.moving { self.moving = true }
                 if packet.action.finishesDrag { self.moving = false }
                 #endif
-                channel.send(.applied(control.id, packet.sequence))
+                channel.send(.applied(control.id, packet.sequence,
+                                      focused: self.peerFieldSkip && control.delivery == .focus ? true : nil))
                 if let moved = control.movedWindow {
                     guard case .drop = packet.action, self.sharing == .display,
                           let from = self.approvedFocus,
@@ -656,7 +668,8 @@ final class HostModel: ObservableObject {
         recheckAllowed = allowRecheck && desktopControl
     }
 
-    private func grant(_ request: ControlRequest, desktop: Bool = false, destination: Focus? = nil) {
+    private func grant(_ request: ControlRequest, desktop: Bool = false, destination: Focus? = nil,
+                       needsFocus: Bool = false) {
         guard !desktop || request.offersDesktop, offer == request, let peer,
               let sink = source?.makeInput(for: request.foreground), sink.available, offer == request else { return }
         let pinned = destination ?? (alternate == nil ? request.foreground : request.foreground?.selected())
@@ -666,7 +679,11 @@ final class HostModel: ObservableObject {
         guard !desktop || frame != nil else { return }
         (sink as? DesktopInput)?.entireDesktop = desktop
         let editKeys = desktop && peerEditKeys && sink.inputMode == .full
-        let session = ControlSession(stream: streamID, sink: sink, selectedFrame: frame, desktopEditing: editKeys)
+        let fieldSkip = desktop && peerFieldSkip && sink.inputMode == .full
+        guard !needsFocus || fieldSkip else { return }
+        (sink as? DesktopInput)?.fieldSkip = fieldSkip
+        let session = ControlSession(stream: streamID, sink: sink, selectedFrame: frame,
+                                     desktopEditing: editKeys, fieldSkip: fieldSkip, needsFocus: needsFocus)
         if let arm = oneUse {
             // Install the new sink before releasing the pre-grant monitors.
             guard desktop, sink.available, !sink.interrupted else { return }
@@ -707,7 +724,8 @@ final class HostModel: ObservableObject {
         #endif
         peer.send(.control(streamID, session.id, alternate: alternate?.name,
                            notice: ControlNotice(label: session.label), mode: sink.inputMode,
-                           desktop: desktop ? true : nil, editKeys: editKeys ? true : nil))
+                           desktop: desktop ? true : nil, editKeys: editKeys ? true : nil,
+                           needsFocus: needsFocus ? true : nil))
         let check = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
             guard let self, let control = self.control else { timer.invalidate(); return }
             if let reason = control.ineligible() {
@@ -889,7 +907,9 @@ final class HostModel: ObservableObject {
                     self.captureError = "Couldn’t confirm all approved windows after the new picture."
                     return
                 }
-                self.grant(request, desktop: desktop, destination: to)
+                // A moved window gets a new stream, but its prior keyboard
+                // focus is still unsafe after a skipped tap.
+                self.grant(request, desktop: desktop, destination: to, needsFocus: sameApp && old.needsFocus)
                 guard self.controlEnabled, !old.interrupted, returning?.changed != true else {
                     self.stopSharing(.switchFailed)
                     self.captureError = "Control eligibility changed during the switch."
@@ -1042,6 +1062,7 @@ final class HostModel: ObservableObject {
         displayed = false
         inputVersion = .strict
         peerEditKeys = false
+        peerFieldSkip = false
         peerRecheck = false
         delivered = false
         let old = source

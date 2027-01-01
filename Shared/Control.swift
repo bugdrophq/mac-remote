@@ -144,6 +144,13 @@ enum RemoteAction: Codable, Equatable {
         }
     }
 
+    var usesKeyboard: Bool {
+        switch self {
+        case .text, .key, .delete: true
+        default: false
+        }
+    }
+
     var finishesDrag: Bool {
         switch self {
         case .drop, .end: return true
@@ -171,4 +178,5 @@ struct ControlPacket: Codable, Equatable {
     let sequence: UInt64
     let sent: Date
     let action: RemoteAction
+    var afterSkip: UUID? = nil
 }

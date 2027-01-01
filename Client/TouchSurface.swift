@@ -8,6 +8,7 @@ struct StreamSurface: UIViewRepresentable {
     let mode: InputMode
     let resetClick: () -> Void
     let fitRequest: Int
+    let touchRevision: UInt64
     let trackpad: Bool
     let blocked: Bool
     let registerIdle: (@escaping (UUID) -> Bool) -> Void
@@ -28,6 +29,7 @@ struct StreamSurface: UIViewRepresentable {
         private var sendScroll: ((CGPoint, Int, Bool, UUID) -> Bool)?
         private var resetClick: (() -> Void)?
         private var fitRequest = 0
+        private var touchRevision: UInt64 = 0
         private var dragging = false
         private var blocked = false
         private var trackpad = false
@@ -183,7 +185,8 @@ struct StreamSurface: UIViewRepresentable {
             }
             let reset = mode != value.mode || grant != value.grant || video !== value.video ||
                 content != value.size || fitRequest != value.fitRequest
-            if reset || trackpad != value.trackpad || blocked != value.blocked {
+            if reset || trackpad != value.trackpad || blocked != value.blocked || touchRevision != value.touchRevision {
+                touchRevision = value.touchRevision
                 blocked = value.blocked
                 cancelGestures()
                 if reset || trackpad != value.trackpad { pointer = nil }

@@ -75,6 +75,98 @@ final class ControlTests: XCTestCase {
         }
     }
 
+    func testWebFieldMustMatchAcrossBothObservations() throws {
+        let nodes = (1...4).map { AXUIElementCreateApplication(pid_t($0)) }
+        func sample(_ hit: Int = 0, web: Int? = 1, focus: Int? = 2, x: Int = 0, role: String? = kAXTextFieldRole,
+                    status: AXError = .noValue, subrole: CFTypeRef? = nil) -> DesktopInput.WebField? {
+            DesktopInput.WebField(hit: nodes[hit], web: web.map { nodes[$0] }, focus: focus.map { nodes[$0] },
+                                  frame: CGRect(x: x, y: 0, width: 100, height: 100), point: CGPoint(x: 50, y: 50),
+                                  role: role, status: status, subrole: subrole)
+        }
+        let first = try XCTUnwrap(sample())
+        XCTAssertEqual(first, sample(status: .attributeUnsupported))
+        for changed in [sample(3), sample(web: 3), sample(focus: 3), sample(x: 1)] {
+            XCTAssertNotEqual(first, changed)
+        }
+        for unknown in [sample(web: nil), sample(focus: nil), sample(focus: 0), sample(x: 51), sample(role: nil),
+                        sample(role: kAXComboBoxRole), sample(status: .cannotComplete), sample(status: .success),
+                        sample(status: .success, subrole: kAXSecureTextFieldSubrole as CFString),
+                        sample(subrole: kAXSecureTextFieldSubrole as CFString)] {
+            XCTAssertNil(unknown)
+        }
+    }
+
+    func testSkippedFieldProtectsTheNextCommand() throws {
+        let stream = UUID(), tap = RemoteAction.click(CGPoint(x: 0.5, y: 0.4))
+        let frame = CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)
+        func packet(_ session: ControlSession, _ action: RemoteAction, _ token: UUID? = nil) -> ControlPacket {
+            ControlPacket(stream: stream, grant: session.id, sequence: session.sequence + 1,
+                          sent: .now, action: action, afterSkip: token)
+        }
+        for attempt in [tap, .click(.zero), .begin(.zero), .scroll(.zero, 10), .delete, .text("a"), .key(.paste),
+                        .modifiedClick(.zero, .secondary)] {
+            let sink = RecordingInput(), c = ControlSession(stream: stream, sink: sink, selectedFrame: frame, fieldSkip: true)
+            sink.rejectNext = .webField
+            XCTAssertTrue(c.receive(packet(c, tap)))
+            let token = try XCTUnwrap(c.pendingTap)
+            XCTAssertFalse(c.canPause)
+            XCTAssertFalse(c.receive(packet(c, attempt, attempt.clickMode == .single ? nil : token)))
+            XCTAssertFalse(c.active)
+            XCTAssertTrue(sink.actions.isEmpty)
+        }
+        let sink = RecordingInput(), c = ControlSession(stream: stream, sink: sink, selectedFrame: frame, fieldSkip: true)
+        sink.rejectNext = .webField
+        XCTAssertTrue(c.receive(packet(c, tap)))
+        let first = try XCTUnwrap(c.pendingTap)
+        sink.rejectNext = .webField
+        XCTAssertTrue(c.receive(packet(c, tap, first)))
+        XCTAssertNotEqual(first, try XCTUnwrap(c.pendingTap))
+        XCTAssertFalse(c.receive(packet(c, tap, first)))
+        XCTAssertTrue(sink.actions.isEmpty)
+    }
+
+    func testSkipNeedsAgreementAndNoDelivery() {
+        let stream = UUID()
+        for scenario in ["legacy", "wrong", "expired", "unsolicited", "partial", "unsafe", "outside", "button", "modified"] {
+            let sink = RecordingInput()
+            let frame = CGRect(x: 0.1, y: 0.1, width: 0.7, height: 0.7)
+            let c = ControlSession(stream: stream, sink: sink, selectedFrame: scenario == "outside" ? nil : frame,
+                                   fieldSkip: scenario != "legacy")
+            sink.rejectNext = scenario == "unsafe" ? .unsafeElement : .webField
+            if scenario == "partial" { sink.delivery = .posted }
+            if scenario == "button" { sink.inputMode = .tap }
+            let point = CGPoint(x: 0.5, y: 0.5)
+            let p = ControlPacket(stream: stream, grant: scenario == "wrong" ? UUID() : c.id, sequence: 1, sent: .now,
+                                  action: scenario == "modified" ? .modifiedClick(point, .double) : .click(point),
+                                  afterSkip: scenario == "unsolicited" ? UUID() : nil)
+            XCTAssertFalse(c.receive(p, videoDeadline: scenario == "expired" ? .now : nil), scenario)
+            XCTAssertFalse(c.active)
+            XCTAssertNil(c.pendingTap)
+            XCTAssertEqual(c.sequence, 0)
+            XCTAssertTrue(sink.actions.isEmpty)
+        }
+    }
+
+    func testSkipLocksKeysUntilVerifiedFocus() throws {
+        let stream = UUID(), tap = RemoteAction.click(CGPoint(x: 0.4, y: 0.5))
+        for delivery in [Delivery.press, .posted, .focus, nil] {
+            let sink = RecordingInput()
+            let c = ControlSession(stream: stream, sink: sink, selectedFrame: CGRect(x: 0.1, y: 0.1, width: 0.7, height: 0.7),
+                                   fieldSkip: true)
+            sink.rejectNext = .webField
+            XCTAssertTrue(c.receive(.init(stream: stream, grant: c.id, sequence: 1, sent: .now, action: tap)))
+            let token = try XCTUnwrap(c.pendingTap)
+            sink.delivery = delivery
+            XCTAssertTrue(c.receive(.init(stream: stream, grant: c.id, sequence: 2, sent: .now,
+                                          action: delivery == nil ? .click(.zero) : tap, afterSkip: token)))
+            XCTAssertNil(c.pendingTap)
+            XCTAssertEqual(c.canPause, delivery == .focus)
+            XCTAssertEqual(c.receive(.init(stream: stream, grant: c.id, sequence: 3, sent: .now, action: .text("a"))),
+                           delivery == .focus)
+            XCTAssertEqual(sink.actions.contains(.text("a")), delivery == .focus)
+        }
+    }
+
     func testTapOnlyGrantRejectsOtherActionsAtTheHost() {
         for action: RemoteAction in [.scroll(.zero, 5), .begin(.zero), .text("a"), .modifiedClick(.zero, .double)] {
             let sink = RecordingInput()

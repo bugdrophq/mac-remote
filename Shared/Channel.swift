@@ -39,14 +39,16 @@ enum Message: Codable, Equatable {
     case recheck(stream: UUID, grant: UUID, handled: UInt64)
     case clearedForRecheck(stream: UUID, grant: UUID, idle: Bool)
     case stopped
-    case displayed(UUID, inputVersion: Int? = nil, editKeys: Bool? = nil, recheck: Bool? = nil)
+    case displayed(UUID, inputVersion: Int? = nil, editKeys: Bool? = nil, recheck: Bool? = nil,
+                   fieldSkip: Bool? = nil)
     case control(UUID, UUID?, alternate: String? = nil, notice: ControlNotice? = nil, mode: InputMode? = nil,
-                 requestID: UUID? = nil, desktop: Bool? = nil, editKeys: Bool? = nil)
+                 requestID: UUID? = nil, desktop: Bool? = nil, editKeys: Bool? = nil, needsFocus: Bool? = nil)
     case askForControl(UUID)
     case requestClosed(UUID)
     case switchApp(stream: UUID, grant: UUID, sent: Date)
     case input(ControlPacket)
-    case applied(UUID, UInt64)
+    case applied(UUID, UInt64, focused: Bool? = nil)
+    case skippedField(UUID, UInt64, UUID)
     case ignoredOutside(UUID, UInt64)
 }
 

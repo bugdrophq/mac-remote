@@ -207,6 +207,7 @@ final class SessionTests: XCTestCase {
         enum Route: CaseIterable {
             case cancel, expired, changed, scoped, startup, beforeFrame, viewing, expiredControl, expiryDuringGrant
             case differentPair, locked, takeover, revoke, suspend, control, afterGrant, switched, interruptedSwitch
+            case skip, stopAfterSkip, takeoverAfterSkip, disconnectAfterSkip
         }
         let frame = try await VideoTests.frame()
         for route in Route.allCases {
@@ -353,6 +354,72 @@ final class SessionTests: XCTestCase {
                 }
                 continue
             }
+            if [.skip, .stopAfterSkip, .takeoverAfterSkip, .disconnectAfterSkip].contains(route) {
+                let old = phone.inputHandler
+                let original = try XCTUnwrap(phone.grant)
+                let tap = RemoteAction.click(CGPoint(x: 0.4, y: 0.5))
+                screen.sink.rejectNext = .webField
+                XCTAssertTrue(old(tap))
+                try await until { phone.pendingTap != nil }
+                XCTAssertTrue(screen.sink.actions.isEmpty)
+                XCTAssertEqual(phone.applied, 1)
+                XCTAssertEqual(phone.grant, original)
+                XCTAssertTrue(phone.hasPicture && phone.needsFocus && host.controlEnabled)
+                XCTAssertFalse(old(tap))
+                XCTAssertFalse(phone.send(.text("x")))
+                XCTAssertFalse(phone.send(.begin(.zero)))
+                phone.selectClick(.double, for: original)
+                XCTAssertEqual(phone.nextClick, .single)
+                if route == .disconnectAfterSkip {
+                    phone.restore()
+                    try await until { host.oneUse == nil && !host.controlEnabled }
+                    XCTAssertNil(phone.pendingTap)
+                    XCTAssertNil(phone.stoppedReason)
+                    continue
+                }
+                if route == .stopAfterSkip {
+                    host.stopSharing()
+                } else if route == .takeoverAfterSkip {
+                    screen.sink.interrupted = true
+                    screen.deliver?(frame) {}
+                } else {
+                    screen.sink.delivery = .press
+                    XCTAssertTrue(phone.inputHandler(tap))
+                    XCTAssertFalse(phone.send(tap))
+                    try await until { phone.applied == 2 }
+                    XCTAssertEqual(phone.grant, original)
+                    XCTAssertNil(phone.pendingTap)
+                    XCTAssertFalse(old(tap))
+                    XCTAssertFalse(phone.send(.delete))
+                    screen.sink.delivery = .focus
+                    XCTAssertTrue(phone.send(tap))
+                    try await until { phone.applied == 3 }
+                    XCTAssertFalse(phone.needsFocus)
+                    XCTAssertTrue(phone.send(.text("x")))
+                    try await until { phone.applied == 4 }
+                    screen.sink.delivery = nil
+                    screen.sink.rejectNext = .unsafeElement
+                    XCTAssertTrue(phone.send(tap))
+                }
+                try await until { phone.video == nil }
+                XCTAssertEqual(phone.state, .connected)
+                XCTAssertNil(phone.pendingTap)
+                XCTAssertFalse(phone.needsFocus)
+                XCTAssertNil(phone.grant)
+                XCTAssertNil(phone.oneUseOffer)
+                XCTAssertNil(host.oneUse)
+                XCTAssertEqual(phone.stoppedReason, route == .skip ? .target : route == .takeoverAfterSkip ? .takeover : nil)
+                XCTAssertEqual(screen.sink.actions, route == .skip ? [tap, tap, .text("x")] : [])
+                XCTAssertFalse(phone.send(tap))
+                if route == .skip {
+                    for report in [phone.history.report, host.history.report] {
+                        XCTAssertTrue(report.contains("trigger=5 actions=5 handled=3 fields=1 keyboard=1"))
+                    }
+                }
+                phone.restore()
+                XCTAssertNil(phone.stoppedReason)
+                continue
+            }
             if route == .afterGrant {
                 screen.sink.interrupted = true
                 screen.deliver?(frame) {}
@@ -466,7 +533,7 @@ final class SessionTests: XCTestCase {
                 case .oneUse(.view(let id)): view = .view(id)
                 case .oneUse(.control(let id, let s)): control = .control(id, stream: s)
                 case .viewing(_, let id, _): stream = id
-                case .control(_, _?, _, _, _, _, _, _): grants += 1
+                case .control(_, _?, _, _, _, _, _, _, _): grants += 1
                 default: break
                 }
             }
@@ -530,7 +597,7 @@ final class SessionTests: XCTestCase {
             switch message {
             case .authenticated: peer?.send(.ping)
             case .viewing(_, let id, _): stream = id
-            case .control(_, let id?, _, _, _, _, let desktop, let keys):
+            case .control(_, let id?, _, _, _, _, let desktop, let keys, _):
                 XCTAssertEqual(desktop, true)
                 XCTAssertNil(keys)
                 grant = id
@@ -1253,6 +1320,7 @@ final class SessionTests: XCTestCase {
     @MainActor
     func testDesktopResizeAfterCancellationNeedsFreshGrantAndPicture() async throws {
         try await exerciseGeometryChange(resize: true)
+        try await exerciseGeometryChange(resize: true, afterSkip: true)
         try await exerciseGeometryChange(resize: true, loseInventory: true)
         try await exerciseGeometryChange(resize: true, changeFocus: true)
         #if !(DEBUG && LOCAL_CALCULATOR_SETUP)
@@ -1261,7 +1329,7 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor
-    private func exerciseGeometryChange(resize: Bool, loseInventory: Bool = false,
+    private func exerciseGeometryChange(resize: Bool, afterSkip: Bool = false, loseInventory: Bool = false,
                                         changeFocus: Bool = false, transientFocus: Bool = false) async throws {
         let before = SyntheticSource(.display), after = SyntheticSource(.display)
         let original = try XCTUnwrap(before.focus)
@@ -1325,12 +1393,21 @@ final class SessionTests: XCTestCase {
             XCTAssertTrue(host.controlEnabled && client.desktopControl)
             before.sink.actions.removeAll()
         }
+        if afterSkip {
+            before.sink.rejectNext = .webField
+            XCTAssertTrue(client.send(.click(.zero)))
+            try await until { client.pendingTap != nil }
+            XCTAssertTrue(client.send(.click(.zero)))
+            try await until { client.applied == 4 }
+            XCTAssertTrue(client.needsFocus)
+            before.sink.actions.removeAll()
+        }
         let old = client.grant
         XCTAssertTrue(client.send(.begin(.zero)))
         try await until { before.sink.actions.count == 1 }
         before.sink.movedWindow = moved
         XCTAssertTrue(client.send(.drop(.zero)))
-        XCTAssertTrue(client.send(.delete))
+        XCTAssertEqual(client.send(.delete), !afterSkip)
         try await until { after.deliver != nil }
         XCTAssertNil(client.grant)
         XCTAssertFalse(host.controlEnabled || client.hasPicture)
@@ -1358,6 +1435,8 @@ final class SessionTests: XCTestCase {
         XCTAssertNil(before.focusChanged)
         XCTAssertNotEqual(old, client.grant)
         XCTAssertEqual(client.desktopControl, resize)
+        XCTAssertEqual(client.needsFocus, afterSkip)
+        if afterSkip { XCTAssertFalse(client.send(.delete)) }
         XCTAssertEqual(before.sink.actions, [.begin(.zero), .drop(.zero)])
         XCTAssertTrue(after.sink.actions.isEmpty)
         host.stopSharing()
@@ -1850,7 +1929,7 @@ final class SessionTests: XCTestCase {
     func testDesktopDockReturnBelongsOnlyToTheNextUninterruptedGrant() async throws {
         enum Route: CaseIterable {
             case takeoverBeforeReplacement, changedDuringReplacement, stopDuringReplacement, lostConnection
-            case takeoverAfterFirstFrame, changeMakingInput
+            case takeoverAfterFirstFrame, changeMakingInput, skipReturn, skipChanged
             case success, noObserver, changedOnDeparture, changedBefore, changedDuring, changedBeforeFrame
             case invalidInventory, failed, disable, disconnect, miss, lostForeground
         }
@@ -1984,7 +2063,14 @@ final class SessionTests: XCTestCase {
             }
             let destination = try XCTUnwrap(client.grant)
             XCTAssertEqual(first.focusChanged != nil, route != .noObserver)
-            if route == .changedBefore { first.focusChanged?() }
+            let skipped = route == .skipReturn || route == .skipChanged
+            if skipped {
+                second.sink.rejectNext = .webField
+                XCTAssertTrue(client.send(.click(CGPoint(x: 0.4, y: 0.4))))
+                try await waitForRoute { client.pendingTap != nil }
+                XCTAssertNotNil(first.focusChanged)
+            }
+            if route == .changedBefore || route == .skipChanged { first.focusChanged?() }
             if route == .disconnect {
                 client.restore()
                 try await waitForRoute { host.sharing == nil && first.focusChanged == nil }
@@ -2009,7 +2095,7 @@ final class SessionTests: XCTestCase {
                 XCTAssertEqual(presses, 0)
                 continue
             }
-            XCTAssertTrue(client.send(.text("stale")))
+            XCTAssertEqual(client.send(.text("stale")), !skipped)
             if [.invalidInventory, .changedOnDeparture, .noObserver, .lostForeground].contains(route) {
                 try await waitForRoute { host.sharing == nil && !client.hasPicture || !second.sink.actions.isEmpty }
                 XCTAssertNil(host.sharing)
@@ -2031,7 +2117,7 @@ final class SessionTests: XCTestCase {
                 XCTAssertTrue(back.sink.actions.isEmpty && second.sink.actions.isEmpty)
                 continue
             }
-            if route == .success {
+            if route == .success || route == .skipReturn {
                 try await waitForRoute { back.deliver != nil }
                 XCTAssertTrue(back.startup.retry(interruption))
                 XCTAssertFalse(client.hasPicture || client.desktopControl || host.controlEnabled)
@@ -2051,7 +2137,7 @@ final class SessionTests: XCTestCase {
                 XCTAssertNil(back.deliver)
                 XCTAssertFalse(client.desktopControl || host.controlEnabled)
             }
-            XCTAssertEqual(presses, route == .changedBefore ? 0 : 1)
+            XCTAssertEqual(presses, route == .changedBefore || route == .skipChanged ? 0 : 1)
             XCTAssertTrue(first.sink.actions.isEmpty && second.sink.actions.isEmpty)
         }
     }

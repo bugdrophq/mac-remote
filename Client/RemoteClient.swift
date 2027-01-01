@@ -36,7 +36,7 @@ struct RemoteClient: App {
 
     private var connection: some View {
         VStack(spacing: 22) {
-            if client.state != .scanning && client.video == nil && client.oneUseOffer == nil {
+            if client.state != .scanning && client.video == nil && client.oneUseOffer == nil && client.stoppedReason == nil {
                 Image(systemName: "desktopcomputer").font(.system(size: 64)).foregroundStyle(.tint)
                 Text("Mac Remote").font(.largeTitle.bold())
             }
@@ -79,6 +79,10 @@ struct RemoteClient: App {
                     ProgressView("Starting the approved view…")
                 } else {
                     Text("Sharing is off").accessibilityIdentifier("viewOff")
+                    if let reason = client.stoppedReason {
+                        Text(reason.explanation).accessibilityIdentifier("sharingEndedReason")
+                        Text("Disconnect, choose Prepare One Use on the Mac, then reconnect.").font(.footnote)
+                    }
                     if let offer = client.oneUseOffer, case .view = offer {
                         Button("Start Viewing") { client.redeem(offer) }
                             .buttonStyle(.borderedProminent)
@@ -137,7 +141,7 @@ private struct DesktopView: View {
         ZStack(alignment: .bottom) {
             StreamSurface(video: video, size: client.contentSize, grant: grant, mode: client.inputMode,
                           resetClick: client.resetClick, fitRequest: fitRequest,
-                          trackpad: trackpad, blocked: showingControls || typing,
+                          touchRevision: client.touchRevision, trackpad: trackpad, blocked: showingControls || typing,
                           registerIdle: { client.idleSurface = $0 },
                           registerFlush: { client.finishTouches = $0 },
                           gestureStart: client.gestureStart, record: client.record,
@@ -186,6 +190,10 @@ private struct DesktopView: View {
         .onChange(of: trackpad) { _, pad in client.history.note(pad ? .trackpad : .direct) }
         .onChange(of: fitRequest) { _, _ in client.history.note(.fit) }
         #endif
+        .onChange(of: client.touchRevision) { _, _ in
+            closePanel()
+            draft = ""
+        }
         .onChange(of: client.grant) { _, _ in
             closePanel()
             draft = ""
@@ -211,7 +219,10 @@ private struct DesktopView: View {
                     #if DEBUG
                     .accessibilityValue("Acknowledged \(client.applied)")
                     #endif
-                if client.outsideTap != nil {
+                if client.pendingTap != nil {
+                    Text("Field skipped. Tap another item.")
+                        .accessibilityIdentifier("skippedField")
+                } else if client.outsideTap != nil {
                     Text(client.desktopControl ? "Tap an exposed window or an available Dock app." :
                         "Outside the selected window").accessibilityIdentifier("outsideTap")
                 }
@@ -297,7 +308,8 @@ private struct DesktopView: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: trackpad) { _, _ in client.resetClick() }
-                Text(gestureHelp)
+                Text(client.pendingTap != nil ? "This field can’t take remote input. Tap another item." :
+                    client.needsFocus ? "Select an editable field to use the keyboard." : gestureHelp)
                     .font(.footnote).foregroundStyle(.secondary)
                 if let alternate = client.alternate {
                     Button("Switch to " + alternate) {
@@ -310,11 +322,13 @@ private struct DesktopView: View {
             HStack {
                 Button("Fit") { client.resetClick(); fitRequest += 1; closePanel() }
                     .disabled(!client.hasPicture)
-                if let grant, client.inputMode.edits, client.target == .display || client.target == .textEdit {
+                if let grant, client.inputMode.edits, client.pendingTap == nil,
+                   client.target == .display || client.target == .textEdit {
                     Button("Keyboard") {
                         showingControls = false
                         typing = true
                     }
+                    .disabled(client.needsFocus)
                     Menu(client.nextClick.rawValue) {
                         ForEach(ClickMode.allCases, id: \.self) { mode in
                             Button(mode.rawValue) {
@@ -334,6 +348,7 @@ private struct DesktopView: View {
                         }
                         Menu("Arrows") { keys([.left, .right, .up, .down], grant: grant) }
                     }
+                    .disabled(client.needsFocus)
                 }
             }
             .buttonStyle(.bordered)

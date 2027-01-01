@@ -2466,6 +2466,8 @@ final class ReadingTests: XCTestCase {
             if fieldRefusal {
                 XCTAssertTrue(app.staticTexts["authenticated"].exists)
                 XCTAssertFalse(app.buttons["Start Viewing"].exists)
+                XCTAssertEqual(app.staticTexts["sharingEndedReason"].label, "The Mac couldn’t verify the click target.")
+                XCTAssertTrue(app.staticTexts["Disconnect, choose Prepare One Use on the Mac, then reconnect."].exists)
             }
             app.buttons["Disconnect"].tap()
             XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
@@ -2474,10 +2476,11 @@ final class ReadingTests: XCTestCase {
             let grants = try archivePhoneReport(app)
             XCTAssertTrue(grants == [grant])
             let count = ticket == nil ? 5 : 2
-            let end = fieldRefusal ? "peer target trigger=3 actions=3 handled=2" :
+            let end = fieldRefusal ? "peer target trigger=6 actions=6 handled=4 fields=1" :
                 "peer stopped trigger=none actions=\(count) handled=\(count)"
-            XCTAssertTrue(app.staticTexts["controlReport"].label.contains(
-                end + " keyboard=0 "))
+            let report = app.staticTexts["controlReport"].label
+            XCTAssertTrue(report.contains(end + " keyboard=0 "))
+            if fieldRefusal { XCTAssertTrue(report.contains("skippedField#3") && report.contains("Double-click#6")) }
             app.buttons["Done"].tap()
             if fieldRefusal {
                 foreground()
@@ -2485,6 +2488,7 @@ final class ReadingTests: XCTestCase {
                 XCTAssertTrue(off.waitForExistence(timeout: 10))
                 XCTAssertFalse(app.buttons["Start Viewing"].waitForExistence(timeout: 2))
                 foreground()
+                XCTAssertFalse(app.staticTexts["sharingEndedReason"].exists)
                 XCTAssertFalse(control.exists || live.exists || surface.exists)
                 app.buttons["Disconnect"].tap()
                 XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
@@ -2617,7 +2621,7 @@ final class ReadingTests: XCTestCase {
     // Only the page body. The operator checks the edition, checkbox
     // transition and resulting ticket on the Mac independently.
     private func exerciseTicket(_ app: XCUIApplication, edition: String, backing: CGImagePropertyOrientation,
-                                   grant: String, fieldRefusal: Bool, check: () -> Void) throws {
+                                grant: String, fieldRefusal: Bool, check: () -> Void) throws {
         let live = app.staticTexts["liveView"], control = app.staticTexts["Control on"]
         let surface = app.otherElements["streamSurface"], screen = app.frame
         let context = CIContext()
@@ -2643,6 +2647,9 @@ final class ReadingTests: XCTestCase {
             XCTAssertEqual(point.x, screen.midX - 444 * scale, accuracy: 5)
             XCTAssertEqual(point.y, 340 * scale, accuracy: 4)
             current(n)
+            if !expectReceipt {
+                XCTAssertTrue(app.staticTexts["Double-click"].exists && !app.buttons["Click"].exists)
+            }
             app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: screen.midX + (x - 960) * scale, dy: y * scale)).tap()
             if expectReceipt { receipt(n + 1) }
@@ -2673,7 +2680,36 @@ final class ReadingTests: XCTestCase {
         if fieldRefusal {
             print("Ticket verified. Check the Mac before the single Boat field tap.")
             Thread.sleep(forTimeInterval: 8)
-            try tap(625, 402, after: 2, expectReceipt: false)
+            try tap(625, 402, after: 2)
+            let skipped = app.staticTexts["skippedField"]
+            XCTAssertTrue(skipped.waitForExistence(timeout: 3))
+            XCTAssertEqual(skipped.label, "Field skipped. Tap another item.")
+            current(3)
+            app.checkControls(keyboard: false)
+            try square(3, checked: true)
+            XCTAssertTrue(skipped.exists)
+            print("Field skipped. Check the unchanged field, focus and ticket on the Mac.")
+            Thread.sleep(forTimeInterval: 8)
+            XCTAssertTrue(skipped.exists)
+            try tap(446, 544, after: 3)
+            XCTAssertFalse(skipped.exists)
+            Thread.sleep(forTimeInterval: 8)
+            try square(4, checked: false)
+            try tap(525, 610, after: 4)
+            _ = try read("/ North / Walk", 5)
+            current(5)
+            print("Recovered ticket verified. Check Mac before the refused modified click.")
+            Thread.sleep(forTimeInterval: 8)
+            app.openControls()
+            XCTAssertTrue(app.buttons["Keyboard"].exists && !app.buttons["Keyboard"].isEnabled)
+            app.buttons["Click"].tap()
+            let double = app.buttons["Double-click"]
+            XCTAssertTrue(double.waitForExistence(timeout: 3) && double.isHittable)
+            current(5)
+            double.tap()
+            XCTAssertTrue(app.staticTexts["Double-click"].waitForExistence(timeout: 3))
+            XCTAssertFalse(app.buttons["Click"].exists)
+            try tap(625, 402, after: 5, expectReceipt: false)
         }
     }
 
