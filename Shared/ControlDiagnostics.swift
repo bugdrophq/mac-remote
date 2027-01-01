@@ -12,6 +12,15 @@ enum InputFailure: String, Error {
     case listTarget, listChanged, listWrite, listUnconfirmed
 }
 
+// First failed element check, independent of the input refusal sent to the phone.
+enum ElementCheck: String {
+    case role, subroleRead, subroleType, secure, textArea, comboBox
+    case addressApp, addressOwner, addressRole, addressWindow, addressGroup, addressToolbar
+    case toolbarWindow, addressIdentifier, addressSubrole
+    case clickRole, linkParent, fieldRegion, fieldFocus, fieldCover, fieldPresentation
+    case focusFrame, focusTimeout, focusWritable, focusTarget, focusHit, focusIdentity, focusGeometry
+}
+
 // Mac-local classification of a failed window check during selection or
 // capture. A successful Dock fallback discards the preliminary miss.
 enum WindowMiss: String {
@@ -184,6 +193,32 @@ final class PointerTiming {
     }
 }
 
+// Per click, with the existing grant and sequence. No element values, app
+// identifiers, coordinates, accessibility objects or strings from the target.
+struct ClickTarget {
+    enum App: String { case safari, textEdit, calculator, finder, other }
+    enum Region: String { case unknown, toolbar, web, window }
+    enum Element: String { case unknown, field, text, document, button, checkbox, link, group, other }
+
+    let app: App
+    var region: Region = .unknown
+    var element: Element = .unknown
+    var failed: ElementCheck?
+    private(set) var address = false
+
+    // Rechecks can encounter a different field at the same point.
+    mutating func verifiedAddress(original: Bool) {
+        guard original, app == .safari, region == .toolbar, element == .text || element == .field else { return }
+        address = true
+    }
+
+    var summary: String {
+        " app=\(app.rawValue) region=\(region.rawValue) element=\(element.rawValue)" +
+            (address ? " address=verified" : "") +
+            (failed.map { " failed=\($0.rawValue)" } ?? "")
+    }
+}
+
 // Main queue. Only closed categories and numbers cross the recording boundary.
 // No per-key or per-ack entries, even temporarily.
 final class ControlHistory {
@@ -251,7 +286,7 @@ final class ControlHistory {
     }
 
     func action(_ action: RemoteAction, sequence: UInt64, age: TimeInterval? = nil,
-                delivery: Delivery? = nil, handled: Bool = true) {
+                delivery: Delivery? = nil, handled: Bool = true, target: ClickTarget? = nil) {
         count += 1
         let kind: String
         switch action {
@@ -270,7 +305,8 @@ final class ControlHistory {
         let span = start.map { "\($0)-" } ?? ""
         let delay = age.map { $0 < -0.5 ? " ahead" : $0 > 1 ? " late" : " timely" } ?? ""
         let method = delivery.map { (handled ? " " : " attempted=") + $0.rawValue } ?? ""
-        append("\(kind)#\(span)\(sequence)\(delay)\(method)")
+        let detail = action.clickMode != nil ? target?.summary ?? "" : ""
+        append("\(kind)#\(span)\(sequence)\(delay)\(method)\(detail)")
         if motion { lastMotion = (kind, start ?? sequence) }
     }
 

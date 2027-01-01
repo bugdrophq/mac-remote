@@ -4,6 +4,9 @@ import XCTest
 @testable import RemotePair
 
 final class RecordingInput: InputSink {
+    #if DEBUG
+    var clickTarget: ClickTarget?
+    #endif
     var inventory: WindowInventory?
     var inputMode = InputMode.full
     var interrupted = false
@@ -140,6 +143,26 @@ final class ControlTests: XCTestCase {
             XCTAssertFalse(DesktopInput.ambiguousToolbarContainer(role, inToolbar: true))
         }
     }
+
+    #if DEBUG
+    func testRecheckedFieldCannotRelabelOriginalHit() {
+        var target = ClickTarget(app: .safari, region: .toolbar, element: DesktopInput.clickElement(kAXStaticTextRole))
+        target.verifiedAddress(original: false)
+        XCTAssertEqual(target.summary, " app=safari region=toolbar element=text")
+        target.region = .web
+        target.verifiedAddress(original: true)
+        XCTAssertFalse(target.address)
+        XCTAssertEqual(DesktopInput.clickElement("private"), .other)
+        let hit = AXUIElementCreateApplication(12345)
+        var errors = [ElementCheck]()
+        target.region = .toolbar
+        XCTAssertNil(DesktopInput.fieldRoute(role: kAXStaticTextRole, inToolbar: nil, hit: hit,
+                                              focused: hit, miss: { errors.append($0) }))
+        XCTAssertNil(DesktopInput.fieldRoute(role: kAXStaticTextRole, inToolbar: true, hit: hit,
+                                              focused: nil, miss: { errors.append($0) }))
+        XCTAssertEqual(errors, [.fieldRegion, .fieldFocus])
+    }
+    #endif
 
     func testToolbarFieldAndItsPresentationLabelCanRequestFocus() {
         let hit = AXUIElementCreateApplication(12345), other = AXUIElementCreateApplication(12346)
