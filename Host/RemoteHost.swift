@@ -395,7 +395,13 @@ struct PairingView: View {
                     Button("Control report") { showReport = true }
                         .popover(isPresented: $showReport) {
                             VStack {
-                                ScrollView { Text(host.history.report).font(.caption.monospaced()) }
+                                ScrollView {
+                                    // Keep later events accessible even when readers truncate a long text element.
+                                    let lines = host.history.report.components(separatedBy: "\n")
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        ForEach(lines.indices, id: \.self) { Text(verbatim: lines[$0]) }
+                                    }.font(.caption.monospaced())
+                                }
                                 HStack {
                                     Button("Clear report") { host.clearReport(); showReport = false }
                                     Button("Done") { showReport = false }
