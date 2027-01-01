@@ -204,9 +204,13 @@ final class ControlHistory {
     private(set) var incidents = [String]()
     private(set) var normal: String?
     private var lifecycle: String?
+    private(set) var recheck: String?
+    func recordRecheck(_ label: UInt64, handled: UInt64) {
+        recheck = "recheck " + String(label, radix: 16) + " handled=\(handled)"
+    }
     private var boundaries = [String]()
     var report: String {
-        (incidents + [lifecycle, normal].compactMap { $0 } + [boundaries.joined(separator: " ")]).joined(separator: "\n")
+        (incidents + [lifecycle, normal, recheck].compactMap { $0 } + [boundaries.joined(separator: " ")]).joined(separator: "\n")
     }
     var hasReport: Bool { !incidents.isEmpty || normal != nil || lifecycle != nil }
 

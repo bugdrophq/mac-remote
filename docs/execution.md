@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified. Phase C remains open.** The physical iPhone completed the three-app workflow across two Spaces. The current streak is **0/3** after intermittent window checks and a capture startup interruption. The isolated editor save passed. The complete run then stopped at a stale accessibility reference. Keep the owner trial on hold. See [B9](#b9--integrated-everyday-use) for the active reading check and progression criteria.
+**Integrated test passed 3/3** at 51b87d2. The physical iPhone completed [B9](#b9--integrated-everyday-use) with fresh inputs on the same signed builds. Recovery was available and never needed. Its physical behavior is unverified. Independent review passed. After integration, check the current phone process and proceed to [handheld acceptance](#d--handheld-acceptance) before optimization.
 
 ## Active plan
 
@@ -138,16 +138,19 @@ Use fresh inputs and one desktop approval per attempt. Check the Mac and returne
 - **First attempt at 512fe14.** The Mac reached Calculator but the new stream failed to start. No calculation occurred. Check that only a typed startup interruption during a verified Space transfer permits one replacement stream. Keep the same deadline. Require a fresh picture receipt and no repeated input.
 - **Second attempt at 8fff1bf.** Two Space changes and both saves succeeded. The Mac stopped after encoding on an invalid non-pinned window reference before any drag. The new Mac diagnostic distinguishes the four reads. Keep unknown windows blocked.
 - [x] **Isolate the return save.** The 8cac570 phone run passed without Safari or drag. No streak credit for this check.
-- **Paused at 8cac570.** The complete attempt stopped after the first save, before the Calculator tap. The Mac reported an invalid non-pinned window at the first subrole read before encoding. The focused save pass does not explain the failure. Keep unknown windows blocked. Require an independently reviewed response and offline failure and safety tests before further full attempts.
-- [ ] Run 1
-- [ ] Run 2
-- [ ] Run 3
+- **Earlier stop at 8cac570.** The complete attempt stopped after the first save, before the Calculator tap. The Mac reported an invalid non-pinned window at the first subrole read before encoding. The focused save pass does not explain the failure. Keep unknown windows blocked. Independent review and offline refusal tests at 51b87d2 cleared a new attempt.
+- [x] **Opt-in recovery.** At a live desktop grant only, let the Mac operator authorize one recheck after a stale non-target subrole read during frame validation. Require the same verified inventory, window, display and uninterrupted session. Clear video and old commands, confirm the phone was idle and wait for a newly displayed picture before restoring input. Keep ordinary grants and one-use startup unchanged.
+- [x] **Containment.** Prove refusal without the option, on held or pending input, changes, missing evidence, expired deadline, takeover and repeat failures. Reject late frames and stale grants. Review independently before live testing. Roll back to matched builds at 6aceb6f with sharing off.
+- [ ] **Physical recovery if triggered.** None in three passes. Record any extra grant and both sides of a recheck separately. Preserve the original action and picture checks. An uneventful run cannot establish physical recovery.
+- [x] Run 1
+- [x] Run 2
+- [x] Run 3
 
-- [ ] Open the browser, navigate to a local page, scroll and follow a link.
-- [ ] Switch to TextEdit, enter a fresh sentence and correct it.
-- [ ] Compute an independent result in Calculator, return to the editor and insert the result exactly once.
-- [ ] Move the scratch window, change Spaces, return to the browser and verify the next action works.
-- [ ] Disconnect and reconnect with no inherited view or control. End paired with sharing off. Record every intervention.
+- [x] Open the browser, navigate to a local page, scroll and follow a link.
+- [x] Switch to TextEdit, enter a fresh sentence and correct it.
+- [x] Compute an independent result in Calculator, return to the editor and insert the result exactly once.
+- [x] Move the scratch window, change Spaces, return to the browser and verify the next action works.
+- [x] Disconnect and reconnect with no inherited view or control. End paired with sharing off. Record every intervention.
 
 ### C · Fix and verify
 
@@ -157,8 +160,8 @@ Apply this loop to each issue as it appears. Copy the case ID into the experimen
 - [ ] Isolate setup, test recognition, input refusal, delivery or stale video. After two unexplained failures pause that physical case and reproduce offline.
 - [ ] Add a failing regression and a nearby safety check. Make the smallest general fix. Review independently and rerun affected builds and local tests.
 - [ ] Repeat the original physical workflow and neighboring cases with fresh test content. Verify cleanup after a normal run and an interrupted run. Close only with evidence that the fault is fixed and protections remain intact. Reopen on recurrence.
-- [ ] Verify B9 three consecutive times on one candidate with fresh inputs. Reset after a failure or relevant change. Log each attempt separately.
-- [ ] Independently review the candidate, open gaps and rollback. Identify anything that still prevents the handheld trial. Keep optimization deferred.
+- [x] Verify B9 three consecutive times on one candidate with fresh inputs. Reset after a failure or relevant change. Log each attempt separately.
+- [x] Independently review the candidate, open gaps and rollback. Identify anything that still prevents the handheld trial. Keep optimization deferred.
 
 #### C · One-use approval for starting from another room
 

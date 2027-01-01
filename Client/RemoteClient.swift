@@ -138,6 +138,7 @@ private struct DesktopView: View {
             StreamSurface(video: video, size: client.contentSize, grant: grant, mode: client.inputMode,
                           resetClick: client.resetClick, fitRequest: fitRequest,
                           trackpad: trackpad, blocked: showingControls || typing,
+                          registerIdle: { client.idleSurface = $0 },
                           registerFlush: { client.finishTouches = $0 },
                           gestureStart: client.gestureStart, record: client.record,
                           send: client.inputHandler,
@@ -200,7 +201,12 @@ private struct DesktopView: View {
                 .accessibilityValue(client.inputSummary)
                 #endif
             if client.grant != nil {
-                if client.desktopControl { Text("Entire desktop").accessibilityIdentifier("desktopControl") }
+                if client.desktopControl {
+                    Text("Entire desktop").accessibilityIdentifier("desktopControl")
+                        #if DEBUG
+                        .accessibilityValue(client.history.recheck ?? "")
+                        #endif
+                }
                 Text("Control on").foregroundStyle(.orange)
                     #if DEBUG
                     .accessibilityValue("Acknowledged \(client.applied)")

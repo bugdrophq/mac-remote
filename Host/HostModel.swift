@@ -17,6 +17,15 @@ final class HostModel: ObservableObject {
     @Published private(set) var displayed = false
     private var inputVersion = InputVersion.strict
     private var peerEditKeys = false
+    private var peerRecheck = false
+    @Published private(set) var recheckAllowed = false
+    private struct Recheck {
+        let grant: UUID
+        let inventory: WindowInventory
+        let deadline: ContinuousClock.Instant
+        var cleared = false
+    }
+    private var recheck: Recheck?
     @Published private(set) var controlledApp: String?
     @Published private(set) var desktopControl = false
     var controlEnabled: Bool { controlledApp != nil }
@@ -87,6 +96,7 @@ final class HostModel: ObservableObject {
         }
         let target: CaptureTarget
         let offersDesktop: Bool
+        let offersRecheck: Bool
         let foreground: DesktopInput.Foreground?
         var label: String { foreground?.name ?? target.rawValue }
         fileprivate let stream: UUID
@@ -293,10 +303,11 @@ final class HostModel: ObservableObject {
                 }
             case (.connected, .redeem(let offer)):
                 self.redeem(offer)
-            case (.connected, .displayed(let id, let version, let editKeys)):
+            case (.connected, .displayed(let id, let version, let editKeys, let recheck)):
                 if self.delivered, self.source != nil, self.streamID == id, !self.displayed {
                     self.inputVersion = InputVersion(peer: version)
                     self.peerEditKeys = editKeys == true
+                    self.peerRecheck = recheck == true
                     self.displayed = true
                     if let arm = self.oneUse, arm.monitor != nil, self.checkApproval(arm),
                        arm.allowsControl, self.offer?.offersDesktop == true {
@@ -306,9 +317,15 @@ final class HostModel: ObservableObject {
                 }
             case (.connected, .askForControl(let id)):
                 self.receiveControlRequest(id)
+            case (.connected, .clearedForRecheck(let stream, let grant, let idle)):
+                guard let check = self.recheck else { return }
+                guard self.transferToken == stream, check.grant == grant, !check.cleared, idle
+                else { self.stopSharing(.switchFailed); return }
+                self.recheck?.cleared = true
             case (.connected, .switchApp(let stream, let grant, let sent)):
                 self.switchApp(stream: stream, grant: grant, sent: sent)
             case (.connected, .input(let packet)):
+                if self.recheck != nil { self.stopSharing(.switchFailed); return }
                 guard let control = self.control, packet.stream == self.streamID, packet.grant == control.id
                 else {
                     #if DEBUG
@@ -547,11 +564,25 @@ final class HostModel: ObservableObject {
             #endif
         }, failed: { [weak self, weak capture] in
             guard let self, let capture, self.source === capture else { return }
+            let failedAt = self.navigation.now()
             #if DEBUG
             if self.control != nil, let (phase, miss) = capture.captureMiss {
                 self.history.captureMiss(phase, miss)
             }
             #endif
+            if self.recheckAllowed, self.desktopControl, self.peerRecheck, self.oneUse == nil,
+               self.transferToken == nil, self.state == .connected, self.displayed,
+               self.resumeEncoder == nil, self.receiptDeadline == nil,
+               self.sharing == .display, self.restriction == nil, self.returnWindow == nil,
+               let inventory = capture.staleInventory, let old = self.control, old.canPause,
+               let focus = self.approvedFocus, self.pinnedCapture == focus,
+               focus.visibleSelection || focus.returnApplication != nil {
+                self.recheckAllowed = false
+                self.recheck = Recheck(grant: old.id, inventory: inventory,
+                                       deadline: failedAt.advanced(by: .seconds(4)))
+                self.transition(old, from: focus, to: focus, moving: false)
+                return
+            }
             self.stopSharing(.captureFailed)
             self.captureError = capture.failureReason
         })
@@ -614,13 +645,15 @@ final class HostModel: ObservableObject {
         let desktop = inputVersion == .desktop && restriction == nil && destinations.isEmpty &&
             sharing == .display && source?.entireDisplayID == navigation.displayID() && source?.selectedFrame != nil
         return ControlRequest(destinations: destinations, target: sharing, offersDesktop: desktop,
+                              offersRecheck: desktop && peerRecheck && oneUse == nil,
                               foreground: foreground, stream: streamID, decision: decision)
     }
 
     // Both UI surfaces capture the exact offer shown to the operator.
-    func enableControl(for request: ControlRequest, desktop: Bool = false) {
-        guard controlRequest == request else { return }
+    func enableControl(for request: ControlRequest, desktop: Bool = false, allowRecheck: Bool = false) {
+        guard controlRequest == request, !allowRecheck || (desktop && request.offersRecheck) else { return }
         grant(request, desktop: desktop)
+        recheckAllowed = allowRecheck && desktopControl
     }
 
     private func grant(_ request: ControlRequest, desktop: Bool = false, destination: Focus? = nil) {
@@ -645,7 +678,12 @@ final class HostModel: ObservableObject {
         }
         // Input construction and AX validation can outlast the original
         // transfer. Keep the old monitors until the final check succeeds.
+        if let recheck {
+            guard desktop, peerRecheck, recheck.cleared, sink.inventory == recheck.inventory,
+                  !sink.interrupted else { return }
+        }
         guard source?.startup.transferValid == true else { return }
+        guard recheck == nil || !sink.interrupted else { return }
         oneUse?.beginControl(session)
         #if DEBUG
         mouseUpOnStop = false
@@ -701,18 +739,27 @@ final class HostModel: ObservableObject {
                             returning: ReturnWindow? = nil) {
         let desktop = desktopControl
         let launch = selection?.launch
-        guard (target == nil) == (launch != nil), moving || desktop == (selection != nil)
+        let inventory = recheck?.inventory
+        func withinBudget() -> Bool {
+            guard inventory != nil else { return true }
+            guard let recheck, navigation.now() < recheck.deadline else { stopSharing(.switchFailed); return false }
+            return true
+        }
+        let sameApp = moving || inventory != nil
+        if sameApp { recheckAllowed = false }
+        guard (target == nil) == (launch != nil), sameApp || desktop == (selection != nil)
         else { stopSharing(.switchFailed); return }
         let displayID = navigation.displayID()
         guard !desktop || source?.entireDisplayID == displayID else { stopSharing(.switchFailed); return }
         let display = CGDisplayBounds(displayID)
+        guard withinBudget() else { return }
         // Do not drop the source observer until the transition observer is live.
         let token = streamID
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] event in
             guard let self, self.transferToken == token else { return }
-            guard !moving, let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+            guard !sameApp, let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   launch?.observe(app) ?? (app.processIdentifier == target?.owner) else {
                 self.stopSharing(.switchFailed)
                 self.captureError = "Unexpected application activation during switching."
@@ -727,7 +774,7 @@ final class HostModel: ObservableObject {
         var origin: ReturnWindow?
         if selection?.kind == .offscreenDock, let target, let pin = navigation.dockOrigin(from) {
             let candidate = ReturnWindow(pin, destination: target, display: displayID)
-            candidate.observer = source?.retainFocusObserver { [weak candidate] in
+            candidate.observer = source?.retainFocusObserver(watching: nil) { [weak candidate] in
                 candidate?.changed = true
                 candidate?.abort?()
             }
@@ -736,25 +783,29 @@ final class HostModel: ObservableObject {
             if candidate.observer == nil { candidate.changed = true }
             origin = candidate
         }
-        if let target, target.visibleSelection {
+        if let target, target.visibleSelection || inventory != nil {
             moveObserver = navigation.watchSelection(target) { [weak self] in
                 guard let self, self.transferToken == token else { return }
                 self.stopSharing(.switchFailed)
             }
             guard moveObserver != nil else { stopSharing(.switchFailed); return }
+            guard withinBudget() else { return }
         }
-        if moving, target?.continuingWindow == true {
-            moveObserver = source?.retainFocusObserver { [weak self] in
+        if moving && target?.continuingWindow == true || inventory != nil {
+            let previous = moveObserver
+            guard let retained = source?.retainFocusObserver(watching: inventory, onChange: { [weak self] in
                 guard let self, self.transferToken == token else { return }
                 self.stopSharing(.switchFailed)
-            }
-            guard moveObserver != nil else { stopSharing(.switchFailed); return }
+            }) else { stopSharing(.switchFailed); return }
+            moveObserver = AnyCancellable { previous?.cancel(); retained.cancel() }
+            guard withinBudget() else { return }
         }
         endCapture(.switching)
+        guard withinBudget() else { return }
         switchingTo = target?.name ?? launch?.url.deletingPathExtension().lastPathComponent
         let remaining = moving || desktop ? destinations : Array(destinations.dropFirst()) + [from]
         destinations = remaining
-        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        let deadline = recheck?.deadline ?? ContinuousClock.now.advanced(by: .seconds(8))
         var arrived = false
         var pinned = target
         var sawOffscreen = false
@@ -768,6 +819,11 @@ final class HostModel: ObservableObject {
                 return
             }
             var current = self.navigation.current()
+            if let inventory {
+                guard current == from, old.stillMatches(inventory), self.navigation.valid(from),
+                      ContinuousClock.now < deadline else { self.stopSharing(.switchFailed); return }
+                guard self.recheck?.cleared == true else { return }
+            }
             if let launch {
                 // No input or video is live while waiting for the OS to
                 // activate the exact new process and its first window.
@@ -778,7 +834,7 @@ final class HostModel: ObservableObject {
                 if pinned == nil { pinned = focus }
             }
             guard let to = pinned else { self.stopSharing(.switchFailed); return }
-            if !moving, !to.visibleSelection, !arrived, current == nil {
+            if !sameApp, !to.visibleSelection, !arrived, current == nil {
                 // These are separate WindowServer reads. Check in motion
                 // order so a transition between reads cannot skip a state.
                 if slideDeadline == nil, self.navigation.awaitingSpace(to) {
@@ -790,7 +846,7 @@ final class HostModel: ObservableObject {
                     if let slideDeadline, ContinuousClock.now < slideDeadline { return }
                 }
                 current = self.navigation.current()
-            } else if !moving, !arrived, !sawOffscreen, slideDeadline == nil, current == from {
+            } else if !sameApp, !arrived, !sawOffscreen, slideDeadline == nil, current == from {
                 return
             }
             guard current == to, display == CGDisplayBounds(CGMainDisplayID()),
@@ -807,9 +863,13 @@ final class HostModel: ObservableObject {
                 self.pinnedCapture = to
                 if desktop {
                     let capture = self.navigation.desktopCapture(to, displayID)
-                    if selection?.kind == .offscreenDock || selection?.kind == .returning {
-                        capture.startup.arm(until: deadline) { [weak self, weak capture] in
+                    if inventory != nil || selection?.kind == .offscreenDock || selection?.kind == .returning {
+                        let valid = { [weak self, weak capture] in
                             guard let self, let capture else { return false }
+                            if let inventory {
+                                guard self.recheck?.cleared == true, capture.inventory == inventory,
+                                      old.stillMatches(inventory) else { return false }
+                            }
                             return self.transferToken == token && self.source === capture &&
                                 self.pinnedCapture == to && self.sharing == .display &&
                                 self.state == .connected && self.control == nil &&
@@ -817,6 +877,8 @@ final class HostModel: ObservableObject {
                                 CGDisplayBounds(displayID) == display && self.navigation.current() == to &&
                                 self.navigation.valid(to) && !old.interrupted && returning?.changed != true
                         }
+                        if let inventory { capture.startup.recheck(inventory, until: deadline, valid: valid) }
+                        else { capture.startup.arm(until: deadline, valid: valid) }
                     }
                     self.startCapture(capture, on: displayID)
                 } else { self.startCapture(self.navigation.capture(to)) }
@@ -840,7 +902,7 @@ final class HostModel: ObservableObject {
         }
         transfer = timer
         RunLoop.main.add(timer, forMode: .common)
-        guard !old.interrupted, moving || navigation.current() == from else {
+        guard !old.interrupted, sameApp || navigation.current() == from else {
             stopSharing(.switchFailed)
             return
         }
@@ -856,12 +918,13 @@ final class HostModel: ObservableObject {
                 stopSharing(.switchFailed)
                 return
             }
-        } else if !moving, let target, !navigation.activate(target) { stopSharing(.switchFailed) }
+        } else if !sameApp, let target, !navigation.activate(target) { stopSharing(.switchFailed) }
     }
 
     private var transferToken: UUID?
 
     private func cancelTransfer() {
+        recheck = nil
         transferToken = nil
         moveObserver = nil
         if let activationObserver {
@@ -878,6 +941,7 @@ final class HostModel: ObservableObject {
     func disableControl() { endControl(.disabled) }
 
     private func endControl(_ cause: End, failure: InputFailure? = nil, trigger: UInt64? = nil) {
+        if cause != .switching { recheckAllowed = false }
         if switchingTo != nil { stopSharing(); return }
         if oneUse != nil, cause != .switching {
             stopSharing(cause, failure: failure, trigger: trigger)
@@ -925,7 +989,14 @@ final class HostModel: ObservableObject {
         stream?.pointerTiming = nil
         #endif
         if sharing != nil && transferToken == nil { requestID = UUID() }
-        peer?.send(.control(streamID, nil, notice: notice, requestID: requestID))
+        if recheck != nil {
+            #if DEBUG
+            history.recordRecheck(control.label, handled: control.sequence)
+            #endif
+            peer?.send(.recheck(stream: streamID, grant: control.id, handled: control.sequence))
+        } else {
+            peer?.send(.control(streamID, nil, notice: notice, requestID: requestID))
+        }
     }
 
     // A delayed click must never disconnect a replacement session.
@@ -971,6 +1042,7 @@ final class HostModel: ObservableObject {
         displayed = false
         inputVersion = .strict
         peerEditKeys = false
+        peerRecheck = false
         delivered = false
         let old = source
         source = nil
@@ -981,7 +1053,7 @@ final class HostModel: ObservableObject {
         receiptDeadline = nil
         resumeEncoder = nil
         old?.stop()
-        peer?.send(switching ? .switching : .stopped)
+        if recheck == nil { peer?.send(switching ? .switching : .stopped) }
     }
 
     func shutdown() {

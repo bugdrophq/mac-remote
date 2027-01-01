@@ -4,6 +4,7 @@ import XCTest
 @testable import RemotePair
 
 final class RecordingInput: InputSink {
+    var inventory: WindowInventory?
     var inputMode = InputMode.full
     var interrupted = false
     var movedWindow: DesktopInput.Foreground?
@@ -395,6 +396,22 @@ final class ControlTests: XCTestCase {
             check([pinned, dialog], reason, active: flags[index], keys: keys)
         }
         check([pinned, dialog], nil, keys: roles + flags)
+    }
+
+    func testRecheckRequiresSameNonTargetInventoryAndSubroleError() throws {
+        let a = AXUIElementCreateApplication(1), b = AXUIElementCreateApplication(2)
+        let c = AXUIElementCreateApplication(3)
+        let old = try XCTUnwrap(WindowInventory([a, b], pinned: a))
+        XCTAssertTrue(old.allowsRecheck(after: .siblingInvalid, observed: old))
+        for bad in [[a], [a, c], [a, b, c], [b, a], [a, b, b], [b]] {
+            XCTAssertFalse(old.allowsRecheck(after: .siblingInvalid, observed: WindowInventory(bad, pinned: a)))
+        }
+        for miss: WindowMiss in [.pinnedInvalid, .siblingInvalidFocus, .siblingInvalidModal,
+                                 .siblingInvalidMain, .siblingCannotComplete, .siblingFocused, .inventory] {
+            XCTAssertFalse(old.allowsRecheck(after: miss, observed: old))
+        }
+        XCTAssertFalse(old.allowsRecheck(after: nil, observed: old))
+        XCTAssertFalse(old.allowsRecheck(after: .siblingInvalid, observed: nil))
     }
 
     func testInvalidSiblingReadStopsAtTheOriginalAttribute() {

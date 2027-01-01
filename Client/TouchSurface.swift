@@ -10,6 +10,7 @@ struct StreamSurface: UIViewRepresentable {
     let fitRequest: Int
     let trackpad: Bool
     let blocked: Bool
+    let registerIdle: (@escaping (UUID) -> Bool) -> Void
     let registerFlush: (@escaping () -> Void) -> Void
     let gestureStart: () -> UInt64
     let record: (GestureSummary, UInt64, UUID?) -> Void
@@ -176,6 +177,10 @@ struct StreamSurface: UIViewRepresentable {
         }
 
         func update(_ value: StreamSurface) {
+            value.registerIdle { [weak self] expected in
+                guard let self, window != nil, grant == expected, !blocked, !dragging else { return false }
+                return contacts.numberOfTouches == 0
+            }
             let reset = mode != value.mode || grant != value.grant || video !== value.video ||
                 content != value.size || fitRequest != value.fitRequest
             if reset || trackpad != value.trackpad || blocked != value.blocked {

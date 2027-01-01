@@ -162,14 +162,18 @@ final class SessionTests: XCTestCase {
         var makingInput: (() -> Void)?
         var missingInput = false
         var selectedFrame: CGRect?
+        var staleInventory: WindowInventory?
+        var inventory: WindowInventory? { sink.inventory }
         var captureMiss: (CapturePhase, WindowMiss)?
         var entireDisplayID: CGDirectDisplayID?
         var focus: DesktopInput.Foreground? = SyntheticSource.makeFocus(1)
         var foreground: DesktopInput.Foreground? { target == .display ? focus : nil }
         var focusChanged: (() -> Void)?
         var canRetainFocus = true
-        func retainFocusObserver(onChange: @escaping () -> Void) -> AnyCancellable? {
+        var onRetain: (() -> Void)?
+        func retainFocusObserver(watching inventory: WindowInventory?, onChange: @escaping () -> Void) -> AnyCancellable? {
             guard canRetainFocus else { return nil }
+            onRetain?()
             focusChanged = onChange
             return AnyCancellable { [weak self] in self?.focusChanged = nil }
         }
@@ -2050,6 +2054,153 @@ final class SessionTests: XCTestCase {
             XCTAssertEqual(presses, route == .changedBefore ? 0 : 1)
             XCTAssertTrue(first.sink.actions.isEmpty && second.sink.actions.isEmpty)
         }
+    }
+
+    func testEncoderFailurePreemptsWindowRecovery() {
+        func stale() -> Bool { XCTFail("Window failure masked encoder failure"); return false }
+        for bytes in [nil, Data()] {
+            guard case .failed = DisplayStream.EncodedFrame(bytes, valid: stale()) else { return XCTFail() }
+        }
+        guard case .invalidContent = DisplayStream.EncodedFrame(Data([1]), valid: false) else { return XCTFail() }
+    }
+
+    @MainActor
+    func testSingleDesktopRecheck() async throws {
+        try await exerciseRecheck(.success)
+    }
+
+    private enum RecheckCase: CaseIterable {
+        case success, ordinary, inFlight, touching, dragging, unavailable, focus, changed, takeover, inventory
+        case lateTakeover, stop, repeatFailure, timeout, pendingVideo, slowObserver
+    }
+
+    @MainActor
+    func testDesktopRecheckStopsOnUncertainty() async throws {
+        for route in RecheckCase.allCases where route != .success { try await exerciseRecheck(route) }
+    }
+
+    @MainActor
+    private func exerciseRecheck(_ route: RecheckCase) async throws {
+        let start = SyntheticSource(.display), source = SyntheticSource(.display), fresh = SyntheticSource(.display)
+        let a = try XCTUnwrap(start.focus)
+        var b = HostModel.Focus(name: "Reader", owner: getpid() + 1, window: 2, frame: a.frame,
+                                element: AXUIElementCreateApplication(getpid() + 1))
+        b.visibleSelection = true
+        let inventory = try XCTUnwrap(WindowInventory([b.element, a.element], pinned: b.element))
+        source.focus = b
+        fresh.focus = b
+        for screen in [start, source, fresh] {
+            screen.selectedFrame = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+            screen.entireDisplayID = CGMainDisplayID()
+            screen.sink.inventory = inventory
+        }
+        var current = a
+        var activations = 0, captures = 0
+        var elapsed = Duration.zero
+        let nav = HostModel.Navigation(current: { current }, valid: { $0 == b },
+            activate: { _ in XCTFail("Recheck activated an app"); return false },
+            desktopCapture: { focus, _ in
+                XCTAssertEqual(focus, b)
+                captures += 1
+                return captures == 1 ? source : fresh
+            }, appAction: { _, _, _, _ in
+                DesktopInput.AppAction(destination: b) { valid in
+                    guard valid() else { return false }
+                    activations += 1
+                    current = b
+                    return true
+                }
+            }, watchSelection: { _, _ in AnyCancellable {} }, now: { .now.advanced(by: elapsed) })
+        let (host, client, mac, phone, _) = fixture(navigation: nav)
+        defer { host.shutdown() }
+        mac.record = Trust(address: "192.168.1.1", key: Invitation.randomKey())
+        phone.record = mac.record
+        host.restore()
+        client.restore()
+        try await until { host.state == .paired }
+        client.reconnect()
+        try await until { host.state == .connected && client.state == .connected }
+        let frame = try await VideoTests.frame()
+        host.startSharing(start)
+        start.deliver?(frame) {}
+        try await until { host.displayed }
+        let offer = try XCTUnwrap(host.controlRequest)
+        XCTAssertTrue(offer.offersRecheck)
+        host.enableControl(for: offer, allowRecheck: true)
+        XCTAssertFalse(host.controlEnabled)
+        host.enableControl(for: offer, desktop: true, allowRecheck: route != .ordinary)
+        try await until { client.desktopControl }
+        XCTAssertTrue(client.send(.click(.zero)))
+        try await until { source.deliver != nil }
+        source.deliver?(frame) {}
+        try await until { client.desktopControl && client.hasPicture }
+        let prior = try XCTUnwrap(client.grant)
+        let oldHandler = client.inputHandler
+        let point = CGPoint(x: 0.5, y: 0.5)
+        let action: RemoteAction = route == .dragging ? .begin(point) : .click(point)
+        XCTAssertTrue(client.send(action))
+        try await until { client.applied == 1 }
+        client.idleSurface = { $0 == prior && route != .touching }
+        source.canRetainFocus = route != .unavailable
+        if route == .inFlight { XCTAssertTrue(client.send(.text("late"))) }
+        if route == .pendingVideo { source.deliver?(frame) { XCTFail("Late video receipt resumed old source") } }
+        if route == .slowObserver { source.onRetain = { elapsed = .seconds(4) } }
+        source.staleInventory = inventory
+        source.failed?()
+        if route == .pendingVideo || route == .slowObserver {
+            XCTAssertNil(host.sharing)
+            #if DEBUG
+            XCTAssertNil(host.history.recheck)
+            #endif
+        }
+        XCTAssertTrue(source.stopped)
+        XCTAssertFalse(host.controlEnabled || host.recheckAllowed)
+        source.deliver?(frame) { XCTFail("Retired frame delivered") }
+        switch route {
+        case .focus: try XCTUnwrap(source.focusChanged)()
+        case .changed: current = a
+        case .takeover: source.sink.interrupted = true
+        case .inventory: source.sink.inventory = WindowInventory([b.element], pinned: b.element)
+        case .lateTakeover, .stop, .repeatFailure, .success, .timeout:
+            try await until { client.switching && client.video == nil }
+            XCTAssertFalse(client.hasPicture || host.controlEnabled)
+            try await until { fresh.deliver != nil && client.video != nil }
+            XCTAssertNil(client.grant)
+            XCTAssertFalse(client.hasPicture || host.controlEnabled || client.send(.delete))
+            XCTAssertFalse(client.switching)
+            XCTAssertNil(host.controlRequest)
+            XCTAssertNotNil(source.focusChanged)
+            if route == .stop { host.stopSharing(); break }
+            if route == .timeout { break }
+            if route == .lateTakeover { fresh.makingInput = { source.sink.interrupted = true } }
+            fresh.deliver?(frame) {}
+            if route == .lateTakeover { break }
+            try await until { client.desktopControl && client.hasPicture }
+            XCTAssertNotEqual(client.grant, prior)
+            #if DEBUG
+            XCTAssertNotNil(host.history.recheck)
+            XCTAssertEqual(client.history.recheck, host.history.recheck)
+            #endif
+            XCTAssertFalse(oldHandler(.text("stale")))
+            XCTAssertTrue(fresh.sink.actions.isEmpty)
+            XCTAssertFalse(host.recheckAllowed)
+            XCTAssertTrue(client.send(.text("fresh")))
+            try await until { client.applied == 1 }
+            XCTAssertEqual(fresh.sink.actions, [.text("fresh")])
+            if route == .success { host.stopSharing() }
+            else {
+                fresh.staleInventory = inventory
+                fresh.failed?()
+            }
+        default: break
+        }
+        try await until(attempts: 1000) { host.sharing == nil && !client.hasPicture && !client.switching }
+        XCTAssertFalse(host.controlEnabled || client.desktopControl || host.recheckAllowed)
+        XCTAssertEqual(activations, 1)
+        XCTAssertEqual(source.sink.actions, [action])
+        XCTAssertEqual(source.sink.releases, route == .dragging ? 1 : 0)
+        XCTAssertLessThanOrEqual(captures, 2)
+        if route != .success && route != .repeatFailure { XCTAssertTrue(fresh.sink.actions.isEmpty) }
     }
 
     @MainActor
