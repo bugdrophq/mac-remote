@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Integrated test passed 3/3** at 51b87d2. The physical iPhone completed [B9](#b9--integrated-everyday-use) with fresh inputs on the same signed builds. Recovery was available and never needed. Its physical behavior is unverified. After independent review and integration, proceed to [handheld acceptance](#d--handheld-acceptance) before optimization.
+**Integrated test passed 3/3** at 51b87d2. The physical iPhone completed [B9](#b9--integrated-everyday-use) with fresh inputs on the same signed builds. Recovery was available and never needed. Its physical behavior is unverified. Independent review passed. After integration, check the current phone process and proceed to [handheld acceptance](#d--handheld-acceptance) before optimization.
 
 ## Active plan
 
@@ -161,7 +161,7 @@ Apply this loop to each issue as it appears. Copy the case ID into the experimen
 - [ ] Add a failing regression and a nearby safety check. Make the smallest general fix. Review independently and rerun affected builds and local tests.
 - [ ] Repeat the original physical workflow and neighboring cases with fresh test content. Verify cleanup after a normal run and an interrupted run. Close only with evidence that the fault is fixed and protections remain intact. Reopen on recurrence.
 - [x] Verify B9 three consecutive times on one candidate with fresh inputs. Reset after a failure or relevant change. Log each attempt separately.
-- [ ] Independently review the candidate, open gaps and rollback. Identify anything that still prevents the handheld trial. Keep optimization deferred.
+- [x] Independently review the candidate, open gaps and rollback. Identify anything that still prevents the handheld trial. Keep optimization deferred.
 
 #### C · One-use approval for starting from another room
 
