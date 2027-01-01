@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified. Phase C remains open.** The physical iPhone completed the three-app workflow across two Spaces. The current streak is **0/3** after intermittent window checks and a capture startup interruption. The isolated editor save passed. The complete run then stopped at a stale accessibility reference. Keep the owner trial on hold. See [B9](#b9--integrated-everyday-use) for the active reading check and progression criteria.
+**Phase A verified. Phase C remains open.** The integrated streak is **1/3** at 51b87d2. Keep the signed builds fixed and repeat with fresh content. Physical recovery has not been observed. Hold the owner trial until [B9](#b9--integrated-everyday-use) and final review pass.
 
 ## Active plan
 
@@ -138,11 +138,11 @@ Use fresh inputs and one desktop approval per attempt. Check the Mac and returne
 - **First attempt at 512fe14.** The Mac reached Calculator but the new stream failed to start. No calculation occurred. Check that only a typed startup interruption during a verified Space transfer permits one replacement stream. Keep the same deadline. Require a fresh picture receipt and no repeated input.
 - **Second attempt at 8fff1bf.** Two Space changes and both saves succeeded. The Mac stopped after encoding on an invalid non-pinned window reference before any drag. The new Mac diagnostic distinguishes the four reads. Keep unknown windows blocked.
 - [x] **Isolate the return save.** The 8cac570 phone run passed without Safari or drag. No streak credit for this check.
-- **Paused at 8cac570.** The complete attempt stopped after the first save, before the Calculator tap. The Mac reported an invalid non-pinned window at the first subrole read before encoding. The focused save pass does not explain the failure. Keep unknown windows blocked. Require an independently reviewed response and offline failure and safety tests before further full attempts.
-- [ ] **Opt-in recovery.** At a live desktop grant only, let the Mac operator authorize one recheck after a stale non-target subrole read during frame validation. Require the same verified inventory, window, display and uninterrupted session. Clear video and old commands, confirm the phone was idle and wait for a newly displayed picture before restoring input. Keep ordinary grants and one-use startup unchanged.
-- [ ] **Containment.** Prove refusal without the option, on held or pending input, changes, missing evidence, expired deadline, takeover and repeat failures. Reject late frames and stale grants. Review independently before live testing. Roll back to matched builds at 6aceb6f with sharing off.
+- **Earlier stop at 8cac570.** The complete attempt stopped after the first save, before the Calculator tap. The Mac reported an invalid non-pinned window at the first subrole read before encoding. The focused save pass does not explain the failure. Keep unknown windows blocked. Independent review and offline refusal tests at 51b87d2 cleared a new attempt.
+- [x] **Opt-in recovery.** At a live desktop grant only, let the Mac operator authorize one recheck after a stale non-target subrole read during frame validation. Require the same verified inventory, window, display and uninterrupted session. Clear video and old commands, confirm the phone was idle and wait for a newly displayed picture before restoring input. Keep ordinary grants and one-use startup unchanged.
+- [x] **Containment.** Prove refusal without the option, on held or pending input, changes, missing evidence, expired deadline, takeover and repeat failures. Reject late frames and stale grants. Review independently before live testing. Roll back to matched builds at 6aceb6f with sharing off.
 - [ ] **Integrated recheck.** Record any extra grant and both sides of a recheck separately. Preserve the original action and picture checks. An uneventful run cannot establish physical recovery.
-- [ ] Run 1
+- [x] Run 1
 - [ ] Run 2
 - [ ] Run 3
 
