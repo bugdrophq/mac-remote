@@ -138,9 +138,12 @@ final class ControlSession {
         if !handled {
             let reason = sink.failure ?? .delivery
             guard reason == .webField, fieldSkip, case .click(let point) = packet.action,
-                  selectedFrame?.contains(point) == true, sink.inputMode == .full, delivery == nil,
-                  !interrupted, sink.available, !interrupted, ContinuousClock.now < deadline
+                  selectedFrame?.contains(point) == true, sink.inputMode == .full, delivery == nil
             else { return reject(reason) }
+            guard !interrupted else { return reject(.takeover) }
+            guard sink.available else { return reject(sink.failure ?? .unavailable) }
+            guard !interrupted else { return reject(.takeover) }
+            guard ContinuousClock.now < deadline else { return reject(.deadline) }
             pendingTap = UUID()
             needsFocus = true
             sequence = packet.sequence

@@ -15,15 +15,18 @@ final class RecordingInput: InputSink {
     var failure: InputFailure?
     var delivery: Delivery?
     var rejectNext: InputFailure?
+    var interruptDuringAction = false
     var actions: [RemoteAction] = []
     var releases = 0
     func perform(_ action: RemoteAction, before deadline: ContinuousClock.Instant) -> Bool {
-        guard ContinuousClock.now < deadline else { return false }
+        // An injected refusal can arrive after the deadline. Only delivery needs a fresh budget.
         if let rejectNext {
+            if interruptDuringAction { interrupted = true }
             failure = rejectNext
             self.rejectNext = nil
             return false
         }
+        guard ContinuousClock.now < deadline else { return false }
         actions.append(action)
         if action.finishesDrag { releaseDrag() }
         return true
@@ -127,19 +130,22 @@ final class ControlTests: XCTestCase {
 
     func testSkipNeedsAgreementAndNoDelivery() {
         let stream = UUID()
-        for scenario in ["legacy", "wrong", "expired", "unsolicited", "partial", "unsafe", "outside", "button", "modified"] {
+        for scenario in ["legacy", "wrong", "expired", "takeover", "unsolicited", "partial", "unsafe", "outside", "button", "modified"] {
             let sink = RecordingInput()
             let frame = CGRect(x: 0.1, y: 0.1, width: 0.7, height: 0.7)
             let c = ControlSession(stream: stream, sink: sink, selectedFrame: scenario == "outside" ? nil : frame,
                                    fieldSkip: scenario != "legacy")
             sink.rejectNext = scenario == "unsafe" ? .unsafeElement : .webField
             if scenario == "partial" { sink.delivery = .posted }
+            if scenario == "takeover" { sink.interruptDuringAction = true }
             if scenario == "button" { sink.inputMode = .tap }
             let point = CGPoint(x: 0.5, y: 0.5)
             let p = ControlPacket(stream: stream, grant: scenario == "wrong" ? UUID() : c.id, sequence: 1, sent: .now,
                                   action: scenario == "modified" ? .modifiedClick(point, .double) : .click(point),
                                   afterSkip: scenario == "unsolicited" ? UUID() : nil)
             XCTAssertFalse(c.receive(p, videoDeadline: scenario == "expired" ? .now : nil), scenario)
+            if scenario == "expired" { XCTAssertEqual(c.rejection, .deadline) }
+            if scenario == "takeover" { XCTAssertEqual(c.rejection, .takeover) }
             XCTAssertFalse(c.active)
             XCTAssertNil(c.pendingTap)
             XCTAssertEqual(c.sequence, 0)
