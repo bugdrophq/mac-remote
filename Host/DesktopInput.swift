@@ -1145,6 +1145,15 @@ final class DesktopInput: InputSink {
                   Foreground.current(on: bounds) == foreground else { return nil }
         }
         front = focused
+        #if DEBUG
+        clickApp = switch bundle {
+        case "com.apple.Safari": .safari
+        case "com.apple.TextEdit": .textEdit
+        case "com.apple.calculator": .calculator
+        case "com.apple.finder": .finder
+        default: .other
+        }
+        #endif
         if captureOnly { return }
         let events: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown,
             .mouseMoved, .leftMouseDragged, .rightMouseDragged, .flagsChanged, .keyDown, .scrollWheel]
@@ -1179,6 +1188,33 @@ final class DesktopInput: InputSink {
     private(set) var captureMiss: WindowMiss?
     private(set) var inventory: WindowInventory?
     private(set) var staleInventory: WindowInventory?
+    #if DEBUG
+    private let clickApp: ClickTarget.App
+    private(set) var clickTarget: ClickTarget?
+
+    static func clickElement(_ role: String) -> ClickTarget.Element {
+        switch role {
+        case kAXTextFieldRole: .field
+        case kAXStaticTextRole: .text
+        case kAXTextAreaRole: .document
+        case kAXButtonRole: .button
+        case kAXCheckBoxRole: .checkbox
+        case "AXLink": .link
+        case kAXGroupRole: .group
+        default: .other
+        }
+    }
+    #endif
+
+    // Nested checks can fail at several levels. Keep the innermost cause,
+    // without repeating an AX read or changing the input failure.
+    @discardableResult
+    private func elementFailed(_ check: ElementCheck) -> Bool {
+        #if DEBUG
+        if clickTarget?.failed == nil { clickTarget?.failed = check }
+        #endif
+        return false
+    }
 
     private func refuse(_ reason: InputFailure) -> Bool {
         failure = reason
@@ -1265,20 +1301,23 @@ final class DesktopInput: InputSink {
         return true
     }
 
-    private func safeElement(_ element: AXUIElement) -> Bool {
-        guard let role = Self.attribute(element, kAXRoleAttribute as CFString) as? String else { return false }
+    private func safeElement(_ element: AXUIElement, pointed: Bool = false) -> Bool {
+        guard let role = Self.attribute(element, kAXRoleAttribute as CFString) as? String else { return elementFailed(.role) }
+        #if DEBUG
+        if pointed, clickTarget?.element == .unknown { clickTarget?.element = Self.clickElement(role) }
+        #endif
         var subrole: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
         if result == .success {
-            guard let name = subrole as? String else { return false }
-            return name != kAXSecureTextFieldSubrole
+            guard let name = subrole as? String else { return elementFailed(.subroleType) }
+            return name != kAXSecureTextFieldSubrole || elementFailed(.secure)
         }
         // Ordinary buttons and TextEdit's multiline document view can have no
         // subrole. A query failure or an unidentified text field is unsafe.
-        guard result == .attributeUnsupported || result == .noValue else { return false }
-        if role == kAXTextAreaRole { return app.bundleIdentifier == "com.apple.TextEdit" }
-        if role == kAXTextFieldRole { return nativeAddress(element) }
-        return role != kAXComboBoxRole
+        guard result == .attributeUnsupported || result == .noValue else { return elementFailed(.subroleRead) }
+        if role == kAXTextAreaRole { return app.bundleIdentifier == "com.apple.TextEdit" || elementFailed(.textArea) }
+        if role == kAXTextFieldRole { return nativeAddress(element, original: pointed) }
+        return role != kAXComboBoxRole || elementFailed(.comboBox)
     }
 
     // Quartz uses a top-left origin. AppKit measures from the bottom of the primary display.
@@ -1304,7 +1343,8 @@ final class DesktopInput: InputSink {
         return frame?.contains(point) == false ? .outsideBounds : .otherWindow
     }
 
-    private func target(at point: CGPoint?, field: CFTypeRef? = nil, title: Bool = false) -> AXUIElement? {
+    private func target(at point: CGPoint?, field: CFTypeRef? = nil, title: Bool = false,
+                        original: Bool = false) -> AXUIElement? {
         let pid = app.processIdentifier
         if let point {
             func miss(_ reason: InputFailure) -> AXUIElement? { failure = reason; return nil }
@@ -1328,7 +1368,7 @@ final class DesktopInput: InputSink {
             guard (CFEqual(hit, front) && (document != nil || title)) ||
                 Self.attribute(hit, kAXWindowAttribute as CFString).map({ CFEqual($0, front) }) == true
             else { return miss(.elementWindow) }
-            guard safeElement(hit) else { return miss(.unsafeElement) }
+            guard safeElement(hit, pointed: original) else { return miss(.unsafeElement) }
             guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success,
                   let global else { return miss(.systemLookup) }
             guard AXUIElementGetPid(global, &hitOwner) == .success, hitOwner == pid else { return miss(.ownerMismatch) }
@@ -1411,6 +1451,9 @@ final class DesktopInput: InputSink {
     func perform(_ action: RemoteAction, before deadline: ContinuousClock.Instant) -> Bool {
         failure = nil
         delivery = nil
+        #if DEBUG
+        clickTarget = action.clickMode == nil ? nil : ClickTarget(app: clickApp)
+        #endif
         guard action.valid(dragging: dragging) else { return refuse(.invalidAction) }
         #if DEBUG && LOCAL_CALCULATOR_SETUP
         if foreground != nil && app.bundleIdentifier == "com.apple.calculator" {
@@ -1420,7 +1463,7 @@ final class DesktopInput: InputSink {
         if let document, let mode = action.clickMode, let unit = action.point {
             let area = foreground == nil ? bounds : originalBounds
             let point = CGPoint(x: area.minX + unit.x * area.width, y: area.minY + unit.y * area.height)
-            guard let hit = target(at: point), CFEqual(hit, document.editor) else { return false }
+            guard let hit = target(at: point, original: true), CFEqual(hit, document.editor) else { return false }
             return click(mode, at: point, hit: hit, before: deadline)
         }
         if let point = action.point, trial == nil,
@@ -1500,7 +1543,7 @@ final class DesktopInput: InputSink {
         if let unit = action.point {
             let area = foreground == nil ? (trial?.viewport ?? bounds) : originalBounds
             let point = CGPoint(x: area.minX + unit.x * area.width, y: area.minY + unit.y * area.height)
-            guard let hit = target(at: point) else { return false }
+            guard let hit = target(at: point, original: true) else { return false }
             guard available else { return false }
             guard ContinuousClock.now < deadline else { return refuse(.deadline) }
             if let document, !CFEqual(hit, document.editor) { return refuse(.outsideEditor) }
@@ -1767,8 +1810,11 @@ final class DesktopInput: InputSink {
 
     private func pressWeb(_ hit: AXUIElement, role: String, at point: CGPoint,
                           before deadline: ContinuousClock.Instant) -> Bool {
-        guard let first = webPress(hit, role: role, at: point),
-              AXUIElementSetMessagingTimeout(first.element, 0.1) == .success,
+        guard let first = webPress(hit, role: role, at: point) else { return refuse(failure ?? .elementMismatch) }
+        #if DEBUG
+        clickTarget?.region = .web
+        #endif
+        guard AXUIElementSetMessagingTimeout(first.element, 0.1) == .success,
               let current = target(at: point), CFEqual(current, hit),
               webPress(current, role: role, at: point) == first else { return refuse(failure ?? .elementMismatch) }
         guard available else { return false }
@@ -1870,11 +1916,13 @@ final class DesktopInput: InputSink {
     }
 
     static func fieldRoute(role: String, inToolbar: @autoclosure () -> Bool?,
-                           hit: AXUIElement, focused: @autoclosure () -> CFTypeRef?) -> Delivery? {
+                           hit: AXUIElement, focused: @autoclosure () -> CFTypeRef?,
+                           miss: (ElementCheck) -> Void = { _ in }) -> Delivery? {
         guard role == kAXStaticTextRole || role == kAXTextFieldRole else { return .posted }
-        guard let toolbar = inToolbar() else { return nil }
+        guard let toolbar = inToolbar() else { miss(.fieldRegion); return nil }
         guard toolbar else { return .posted }
-        guard let current = focused(), CFGetTypeID(current) == AXUIElementGetTypeID() else { return nil }
+        guard let current = focused(), CFGetTypeID(current) == AXUIElementGetTypeID()
+        else { miss(.fieldFocus); return nil }
         return role == kAXTextFieldRole && CFEqual(hit, current) ? .posted : .focus
     }
 
@@ -1893,15 +1941,24 @@ final class DesktopInput: InputSink {
         return path == "/Applications/Safari.app" || path.hasPrefix("/System/") && path.hasSuffix("/Safari.app")
     }
 
-    private func toolbarGroup(_ item: AXUIElement) -> AXUIElement? {
+    private func toolbarGroup(_ item: AXUIElement, original: Bool = false) -> AXUIElement? {
         func parent(_ child: AXUIElement, role: String) -> AXUIElement? {
             guard let value = Self.attribute(child, kAXParentAttribute as CFString),
                   CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
             let element = value as! AXUIElement
-            return Self.attribute(element, kAXRoleAttribute as CFString) as? String == role ? element : nil
+            let actual = Self.attribute(element, kAXRoleAttribute as CFString) as? String
+            #if DEBUG
+            if original, actual == "AXWebArea" { clickTarget?.region = .web }
+            #endif
+            return actual == role ? element : nil
         }
-        guard let group = parent(item, role: kAXGroupRole), let bar = parent(group, role: kAXToolbarRole),
-              Self.sameField(front, Self.attribute(bar, kAXParentAttribute as CFString)) else { return nil }
+        guard let group = parent(item, role: kAXGroupRole) else { elementFailed(.addressGroup); return nil }
+        guard let bar = parent(group, role: kAXToolbarRole) else { elementFailed(.addressToolbar); return nil }
+        guard Self.sameField(front, Self.attribute(bar, kAXParentAttribute as CFString))
+        else { elementFailed(.toolbarWindow); return nil }
+        #if DEBUG
+        if original { clickTarget?.region = .toolbar }
+        #endif
         return group
     }
 
@@ -1914,16 +1971,24 @@ final class DesktopInput: InputSink {
         }
     }
 
-    private func nativeAddress(_ field: AXUIElement) -> Bool {
+    private func nativeAddress(_ field: AXUIElement, original: Bool = false) -> Bool {
         var pid: pid_t = 0
-        guard nativeSafari, AXUIElementGetPid(field, &pid) == .success, pid == app.processIdentifier,
-              Self.attribute(field, kAXRoleAttribute as CFString) as? String == kAXTextFieldRole,
-              Self.sameField(front, Self.attribute(field, kAXWindowAttribute as CFString)),
-              toolbarGroup(field) != nil else { return false }
+        guard nativeSafari else { return elementFailed(.addressApp) }
+        guard AXUIElementGetPid(field, &pid) == .success, pid == app.processIdentifier else { return elementFailed(.addressOwner) }
+        guard Self.attribute(field, kAXRoleAttribute as CFString) as? String == kAXTextFieldRole
+        else { return elementFailed(.addressRole) }
+        guard Self.sameField(front, Self.attribute(field, kAXWindowAttribute as CFString))
+        else { return elementFailed(.addressWindow) }
+        guard toolbarGroup(field, original: original) != nil else { return false }
         var subrole: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
-        return Self.addressType(identifier: Self.attribute(field, kAXIdentifierAttribute as CFString) as? String,
-                                status: status, subrole: subrole as? String)
+        let identifier = Self.attribute(field, kAXIdentifierAttribute as CFString) as? String
+        guard Self.addressType(identifier: identifier, status: status, subrole: subrole as? String)
+        else { return elementFailed(identifier == Self.addressID ? .addressSubrole : .addressIdentifier) }
+        #if DEBUG
+        clickTarget?.verifiedAddress(original: original)
+        #endif
+        return true
     }
 
     static func uniqueCover(_ frames: [CGRect?], at point: CGPoint) -> Int? {
@@ -1942,23 +2007,35 @@ final class DesktopInput: InputSink {
         guard Self.windowFrame(hit)?.contains(point) == true, let group = toolbarGroup(hit),
               let children = Self.attribute(group, kAXChildrenAttribute as CFString) as? [AXUIElement],
               children.count <= 16, let index = Self.uniqueCover(children.map(Self.windowFrame), at: point)
-        else { return nil }
+        else { elementFailed(.fieldCover); return nil }
         let field = children[index]
         guard Self.matchesPresentation(Self.attribute(hit, kAXRoleAttribute as CFString) as? String,
-                                       hit: hit, field: field),
-              nativeAddress(field), Self.sameField(group, toolbarGroup(field)) else { return nil }
+                                       hit: hit, field: field) else { elementFailed(.fieldPresentation); return nil }
+        guard nativeAddress(field), Self.sameField(group, toolbarGroup(field))
+        else { elementFailed(.focusIdentity); return nil }
         return field
     }
 
     private func focusField(_ hit: AXUIElement, at point: CGPoint, before deadline: ContinuousClock.Instant) -> Bool {
         let key = kAXFocusedAttribute as CFString
         var writable = DarwinBoolean(false)
-        guard let field = fieldUnderLabel(hit, at: point), let frame = Self.windowFrame(field),
-              AXUIElementSetMessagingTimeout(field, 0.1) == .success,
-              AXUIElementIsAttributeSettable(field, key, &writable) == .success, writable.boolValue,
-              target(at: nil, field: field) != nil,
-              Self.sameField(hit, target(at: point)), Self.sameField(field, fieldUnderLabel(hit, at: point)),
-              Self.windowFrame(field) == frame else { return refuse(failure ?? .unsafeElement) }
+        func rejected(_ reason: ElementCheck) -> Bool {
+            elementFailed(reason)
+            return refuse(failure ?? .unsafeElement)
+        }
+        guard let field = fieldUnderLabel(hit, at: point) else { return rejected(.fieldCover) }
+        #if DEBUG
+        // The first presentation has now been bound to one native field in its group.
+        clickTarget?.verifiedAddress(original: true)
+        #endif
+        guard let frame = Self.windowFrame(field) else { return rejected(.focusFrame) }
+        guard AXUIElementSetMessagingTimeout(field, 0.1) == .success else { return rejected(.focusTimeout) }
+        guard AXUIElementIsAttributeSettable(field, key, &writable) == .success, writable.boolValue
+        else { return rejected(.focusWritable) }
+        guard target(at: nil, field: field) != nil else { return rejected(.focusTarget) }
+        guard Self.sameField(hit, target(at: point)) else { return rejected(.focusHit) }
+        guard Self.sameField(field, fieldUnderLabel(hit, at: point)) else { return rejected(.focusIdentity) }
+        guard Self.windowFrame(field) == frame else { return rejected(.focusGeometry) }
         guard available else { return false }
         guard ContinuousClock.now < deadline else { return refuse(.deadline) }
         delivery = .focus
@@ -2089,12 +2166,25 @@ final class DesktopInput: InputSink {
         }
         var windowControl: String?
         if nativeSafari, mode == .single {
-            guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String else { return refuse(.unsafeElement) }
-            if entireDesktop && Self.ambiguousToolbarContainer(role, inToolbar: Self.safariRegion(hit, front: front)?.isToolbar) {
+            func region() -> SafariRegion? {
+                let result = Self.safariRegion(hit, front: front)
+                #if DEBUG
+                switch result {
+                case .toolbar: clickTarget?.region = .toolbar
+                case .web: clickTarget?.region = .web
+                case .window: clickTarget?.region = .window
+                case nil: clickTarget?.region = .unknown
+                }
+                #endif
+                return result
+            }
+            guard let role = Self.attribute(hit, kAXRoleAttribute as CFString) as? String
+            else { elementFailed(.clickRole); return refuse(.unsafeElement) }
+            if entireDesktop && Self.ambiguousToolbarContainer(role, inToolbar: region()?.isToolbar) {
                 return refuse(.notButton)
             }
             if WebPress.directControl(role, desktop: entireDesktop) {
-                switch Self.safariRegion(hit, front: front) {
+                switch region() {
                 case .web: return pressWeb(hit, role: role, at: point, before: deadline)
                 case .toolbar(let path) where role == kAXButtonRole:
                     return pressToolbarButton(hit, path: path, at: point, before: deadline)
@@ -2107,10 +2197,12 @@ final class DesktopInput: InputSink {
                CFGetTypeID(parent) == AXUIElementGetTypeID() {
                 parentRole = Self.attribute(parent as! AXUIElement, kAXRoleAttribute as CFString) as? String
             }
-            guard let link = WebPress.linkCandidate(role: role, parent: parentRole) else { return refuse(.unsafeElement) }
+            guard let link = WebPress.linkCandidate(role: role, parent: parentRole)
+            else { elementFailed(.linkParent); return refuse(.unsafeElement) }
             if link { return pressWeb(hit, role: "AXLink", at: point, before: deadline) }
-            guard let route = Self.fieldRoute(role: role, inToolbar: Self.safariRegion(hit, front: front)?.isToolbar, hit: hit,
-                                              focused: Self.attribute(ax, kAXFocusedUIElementAttribute as CFString))
+            guard let route = Self.fieldRoute(role: role, inToolbar: region()?.isToolbar, hit: hit,
+                                              focused: Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
+                                              miss: { self.elementFailed($0) })
             else { return refuse(.unsafeElement) }
             if route == .focus { return focusField(hit, at: point, before: deadline) }
         }

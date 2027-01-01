@@ -2,6 +2,44 @@ import XCTest
 @testable import RemotePair
 
 final class DiagnosticsTests: XCTestCase {
+    #if DEBUG
+    func testClickEvidenceBelongsToTheAttemptEvenWhenItIsRefused() {
+        let stream = UUID(), sink = RecordingInput(), history = ControlHistory()
+        let session = ControlSession(stream: stream, sink: sink)
+        history.begin(.display, switching: false)
+        func send(_ sequence: UInt64) -> Bool {
+            let packet = ControlPacket(stream: stream, grant: session.id, sequence: sequence,
+                                       sent: .now, action: .click(CGPoint(x: 0.12345, y: 0.34567)))
+            let result = session.receive(packet, now: packet.sent)
+            history.action(packet.action, sequence: sequence, handled: result, target: session.clickTarget)
+            return result
+        }
+        sink.clickTarget = ClickTarget(app: .safari, region: .toolbar, element: .text)
+        sink.clickTarget?.verifiedAddress(original: true)
+        XCTAssertTrue(send(1))
+        sink.clickTarget = ClickTarget(app: .safari, region: .web, element: .field, failed: .addressGroup)
+        sink.rejectNext = .unsafeElement
+        XCTAssertFalse(send(2))
+        history.finish(ControlNotice(label: 1, reason: .target, trigger: 2), origin: .packet,
+                       handled: session.sequence, check: session.rejection)
+        XCTAssertTrue(history.report.contains("click#1 app=safari region=toolbar element=text address=verified"))
+        XCTAssertTrue(history.report.contains("click#2 app=safari region=web element=field failed=addressGroup"))
+        XCTAssertTrue(history.report.contains("trigger=2 actions=2 handled=1"))
+        XCTAssertFalse(history.report.contains("12345"))
+        XCTAssertFalse(send(3))
+        XCTAssertNil(session.clickTarget)
+        let next = ControlSession(stream: stream, sink: sink,
+                                  selectedFrame: CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5))
+        let outside = ControlPacket(stream: stream, grant: next.id, sequence: 1, sent: .now, action: .click(.zero))
+        XCTAssertTrue(next.receive(outside, now: outside.sent))
+        XCTAssertTrue(next.ignoredOutside)
+        XCTAssertNil(next.clickTarget)
+        history.begin(.display, switching: false)
+        history.finish(ControlNotice(label: 2, reason: .timeout), origin: .timer, handled: 0)
+        XCTAssertFalse(history.report.components(separatedBy: "v1 2 ").last!.contains("element="))
+    }
+    #endif
+
     private enum Old: Codable, Equatable {
         case viewing(CaptureTarget, UUID)
         case displayed(UUID)

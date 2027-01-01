@@ -349,7 +349,7 @@ final class HostModel: ObservableObject {
                     }
                 }
                 self.history.action(packet.action, sequence: packet.sequence, age: now.timeIntervalSince(packet.sent),
-                                    delivery: control.delivery, handled: accepted)
+                                    delivery: control.delivery, handled: accepted, target: control.clickTarget)
                 #endif
                 guard accepted else {
                     #if DEBUG && LOCAL_CALCULATOR_SETUP

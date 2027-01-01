@@ -19,6 +19,9 @@ extension InputFailure {
 }
 
 protocol InputSink: AnyObject {
+    #if DEBUG
+    var clickTarget: ClickTarget? { get }
+    #endif
     var inventory: WindowInventory? { get }
     var inputMode: InputMode { get }
     var available: Bool { get }
@@ -64,6 +67,7 @@ final class ControlSession {
     private(set) var releasedDrag = false
     #if DEBUG
     private(set) var dropBudget: PointerTiming.DropBudget?
+    private(set) var clickTarget: ClickTarget?
     #endif
 
     func ineligible(at now: ContinuousClock.Instant = .now) -> InputFailure? {
@@ -86,6 +90,7 @@ final class ControlSession {
         outsideDeadline = nil
         #if DEBUG
         dropBudget = nil
+        clickTarget = nil
         #endif
         let age = now.timeIntervalSince(packet.sent)
         guard (-0.5...1.0).contains(age) else { return reject(age < -0.5 ? .clockAhead : .late) }
@@ -111,6 +116,7 @@ final class ControlSession {
         #endif
         let handled = sink.perform(packet.action, before: deadline)
         #if DEBUG
+        if packet.action.clickMode != nil { clickTarget = sink.clickTarget }
         if case .drop = packet.action {
             dropBudget = .init(videoLimited: deadline < actionDeadline, received: received.duration(to: deadline),
                                eligible: eligibleAt.duration(to: deadline), finished: ContinuousClock.now.duration(to: deadline))

@@ -2372,10 +2372,10 @@ final class ReadingTests: XCTestCase {
         try XCTSkipUnless(env["ORDINARY_DESKTOP"] == "1" && env["CHECK_FORM"] == "1")
         let edition = try XCTUnwrap(Int(env["FORM_EDITION"] ?? ""))
         XCTAssertTrue((2000...8999).contains(edition))
-        try localToolbar(history: false, ticket: "Edition \(edition)")
+        try localToolbar(history: false, ticket: "Edition \(edition)", fieldRefusal: env["CHECK_FIELD_REFUSAL"] == "1")
     }
 
-    private func localToolbar(history: Bool, ticket: String? = nil) throws {
+    private func localToolbar(history: Bool, ticket: String? = nil, fieldRefusal: Bool = false) throws {
         let env = ProcessInfo.processInfo.environment
         let y = ticket == nil ? try XCTUnwrap(Int(env["ADDRESS_Y"] ?? "")) : 69
         let route = env["LOCAL_ROUTE"]
@@ -2405,6 +2405,12 @@ final class ReadingTests: XCTestCase {
         foreground()
         reconnect.tap()
         XCTAssertTrue(off.waitForExistence(timeout: 10))
+        if fieldRefusal {
+            let start = app.buttons["Start Viewing"]
+            XCTAssertTrue(start.waitForExistence(timeout: 5) && start.isHittable)
+            foreground()
+            start.tap()
+        }
         XCTAssertTrue(live.waitForExistence(timeout: 60))
         let screen = app.frame
         let orientation = XCUIDevice.shared.orientation
@@ -2426,6 +2432,14 @@ final class ReadingTests: XCTestCase {
         } else {
             print("Local article confirmed. Verify the Safari field on the Mac before desktop approval.")
         }
+        if fieldRefusal {
+            check()
+            app.openControls()
+            let start = app.buttons["Start Desktop Control"]
+            XCTAssertTrue(start.isHittable && !control.exists)
+            foreground()
+            start.tap()
+        }
         XCTAssertTrue(control.waitForExistence(timeout: 75))
         check()
         XCTAssertTrue(app.staticTexts["desktopControl"].exists)
@@ -2439,15 +2453,20 @@ final class ReadingTests: XCTestCase {
         let upright = try XCTUnwrap(backing)
         if history || ticket != nil {
             if let ticket {
-                try exerciseTicket(app, edition: ticket, backing: upright, grant: grant, check: check)
-                print("Form verified. Stop sharing.")
+                try exerciseTicket(app, edition: ticket, backing: upright, grant: grant,
+                                   fieldRefusal: fieldRefusal, check: check)
+                if !fieldRefusal { print("Form verified. Stop sharing.") }
             } else {
                 try historyRoundTrip(app, backing: upright, grant: grant, check: check)
                 print("History verified. Stop sharing.")
             }
-            XCTAssertTrue(off.waitForExistence(timeout: 45))
+            XCTAssertTrue(off.waitForExistence(timeout: fieldRefusal ? 8 : 45))
             foreground()
             XCTAssertFalse(control.exists || live.exists || surface.exists)
+            if fieldRefusal {
+                XCTAssertTrue(app.staticTexts["authenticated"].exists)
+                XCTAssertFalse(app.buttons["Start Viewing"].exists)
+            }
             app.buttons["Disconnect"].tap()
             XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
             foreground()
@@ -2455,9 +2474,21 @@ final class ReadingTests: XCTestCase {
             let grants = try archivePhoneReport(app)
             XCTAssertTrue(grants == [grant])
             let count = ticket == nil ? 5 : 2
+            let end = fieldRefusal ? "peer target trigger=3 actions=3 handled=2" :
+                "peer stopped trigger=none actions=\(count) handled=\(count)"
             XCTAssertTrue(app.staticTexts["controlReport"].label.contains(
-                "peer stopped trigger=none actions=\(count) handled=\(count) keyboard=0 "))
+                end + " keyboard=0 "))
             app.buttons["Done"].tap()
+            if fieldRefusal {
+                foreground()
+                reconnect.tap()
+                XCTAssertTrue(off.waitForExistence(timeout: 10))
+                XCTAssertFalse(app.buttons["Start Viewing"].waitForExistence(timeout: 2))
+                foreground()
+                XCTAssertFalse(control.exists || live.exists || surface.exists)
+                app.buttons["Disconnect"].tap()
+                XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+            }
             return
         }
         let context = CIContext()
@@ -2586,7 +2617,7 @@ final class ReadingTests: XCTestCase {
     // Only the page body. The operator checks the edition, checkbox
     // transition and resulting ticket on the Mac independently.
     private func exerciseTicket(_ app: XCUIApplication, edition: String, backing: CGImagePropertyOrientation,
-                                grant: String, check: () -> Void) throws {
+                                   grant: String, fieldRefusal: Bool, check: () -> Void) throws {
         let live = app.staticTexts["liveView"], control = app.staticTexts["Control on"]
         let surface = app.otherElements["streamSurface"], screen = app.frame
         let context = CIContext()
@@ -2606,7 +2637,7 @@ final class ReadingTests: XCTestCase {
         func read(_ label: String, _ n: Int) throws -> CGPoint {
             try verifyText(label, app: app, surface: surface, enlarge: true) { current(n) }
         }
-        func tap(_ x: CGFloat, _ y: CGFloat, after n: Int) throws {
+        func tap(_ x: CGFloat, _ y: CGFloat, after n: Int, expectReceipt: Bool = true) throws {
             let point = try read(edition, n)
             let scale = screen.height / 1080
             XCTAssertEqual(point.x, screen.midX - 444 * scale, accuracy: 5)
@@ -2614,7 +2645,7 @@ final class ReadingTests: XCTestCase {
             current(n)
             app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: screen.midX + (x - 960) * scale, dy: y * scale)).tap()
-            receipt(n + 1)
+            if expectReceipt { receipt(n + 1) }
         }
         func square(_ n: Int, checked: Bool) throws {
             for _ in 0..<2 {
@@ -2639,6 +2670,11 @@ final class ReadingTests: XCTestCase {
         try tap(525, 610, after: 1)
         _ = try read("/ North / Bicycle", 2)
         current(2)
+        if fieldRefusal {
+            print("Ticket verified. Check the Mac before the single Boat field tap.")
+            Thread.sleep(forTimeInterval: 8)
+            try tap(625, 402, after: 2, expectReceipt: false)
+        }
     }
 
     // The operator verifies one local tab with exactly one known Back step.
