@@ -4,7 +4,7 @@
 
 Use this checklist with the [MVP specification](mvp.md), [test procedures](../README.md), [experiment log](experiment.md) and [handoff checklist](../.agents/skills/autonomous-work/handoff-checklist.md). The original four changes describe the implementation. Phases 0–6 below track delivery and acceptance of that implementation.
 
-**Phase A verified. Phase C remains open.** The integrated streak is **1/3** at 51b87d2. Keep the signed builds fixed and repeat with fresh content. Physical recovery has not been observed. Hold the owner trial until [B9](#b9--integrated-everyday-use) and final review pass.
+**Phase A verified. Phase C remains open.** The integrated streak is **2/3** at 51b87d2. Keep the signed builds fixed and repeat with fresh content. Physical recovery has not been observed. Hold the owner trial until [B9](#b9--integrated-everyday-use) and final review pass.
 
 ## Active plan
 
@@ -143,7 +143,7 @@ Use fresh inputs and one desktop approval per attempt. Check the Mac and returne
 - [x] **Containment.** Prove refusal without the option, on held or pending input, changes, missing evidence, expired deadline, takeover and repeat failures. Reject late frames and stale grants. Review independently before live testing. Roll back to matched builds at 6aceb6f with sharing off.
 - [ ] **Integrated recheck.** Record any extra grant and both sides of a recheck separately. Preserve the original action and picture checks. An uneventful run cannot establish physical recovery.
 - [x] Run 1
-- [ ] Run 2
+- [x] Run 2
 - [ ] Run 3
 
 - [ ] Open the browser, navigate to a local page, scroll and follow a link.
