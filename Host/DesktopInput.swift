@@ -406,6 +406,7 @@ final class DesktopInput: InputSink {
     private var textDrag: (field: AXUIElement, anchor: TextBoundary)?
     private var committedWindowChange = false
     var entireDesktop = false
+    var fieldSkip = false
     private let drag = DragRelease()
     private var dragging = false
     private let marker = Int64.random(in: 1...Int64.max)
@@ -1301,7 +1302,7 @@ final class DesktopInput: InputSink {
         return true
     }
 
-    private func safeElement(_ element: AXUIElement, pointed: Bool = false) -> Bool {
+    private func safeElement(_ element: AXUIElement, pointed: Bool = false, singleTap: CGPoint? = nil) -> Bool {
         guard let role = Self.attribute(element, kAXRoleAttribute as CFString) as? String else { return elementFailed(.role) }
         #if DEBUG
         if pointed, clickTarget?.element == .unknown { clickTarget?.element = Self.clickElement(role) }
@@ -1316,7 +1317,19 @@ final class DesktopInput: InputSink {
         // subrole. A query failure or an unidentified text field is unsafe.
         guard result == .attributeUnsupported || result == .noValue else { return elementFailed(.subroleRead) }
         if role == kAXTextAreaRole { return app.bundleIdentifier == "com.apple.TextEdit" || elementFailed(.textArea) }
-        if role == kAXTextFieldRole { return nativeAddress(element, original: pointed) }
+        if role == kAXTextFieldRole {
+            if let point = singleTap, fieldSkip, entireDesktop, nativeSafari, subrole == nil,
+               Self.safariRegion(element, front: front) == .web {
+                // No permission to use this field. Only a positive, repeated
+                // identification can distinguish a harmless miss from a stop.
+                guard stableWebField(element, at: point) else { return false }
+                #if DEBUG
+                clickTarget?.region = .web
+                #endif
+                return refuse(.webField)
+            }
+            return nativeAddress(element, original: pointed)
+        }
         return role != kAXComboBoxRole || elementFailed(.comboBox)
     }
 
@@ -1343,37 +1356,86 @@ final class DesktopInput: InputSink {
         return frame?.contains(point) == false ? .outsideBounds : .otherWindow
     }
 
-    private func target(at point: CGPoint?, field: CFTypeRef? = nil, title: Bool = false,
-                        original: Bool = false) -> AXUIElement? {
+    private func appHit(at point: CGPoint, title: Bool = false) -> AXUIElement? {
         let pid = app.processIdentifier
+        func miss(_ reason: InputFailure) -> AXUIElement? { failure = reason; return nil }
+        guard bounds.contains(point) else { return miss(.outsideBounds) }
+        // Window-list rectangles include noninteractive overlays. Ask AppKit which
+        // window would actually receive mouseDown, excluding no windows.
+        let location = Self.appKitPoint(point, primaryHeight: CGDisplayBounds(CGMainDisplayID()).height)
+        let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+        if let reason = Self.windowFailure(number: number, point: point, pinned: foreground?.window,
+                                           frame: foreground?.frame) { return miss(reason) }
+        guard let id = CGWindowID(exactly: number),
+              let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              list.count == 1, let item = list.first else { return miss(.windowLookup) }
+        guard Self.acceptsHit(item, number: number, point: point, owner: pid, window: window, bounds: bounds)
+        else { return miss(.windowMismatch) }
+        var hit: AXUIElement?
+        let x = Float(point.x), y = Float(point.y)
+        guard AXUIElementCopyElementAtPosition(ax, x, y, &hit) == .success, let hit else { return miss(.appLookup) }
+        guard (CFEqual(hit, front) && (document != nil || title)) ||
+            Self.attribute(hit, kAXWindowAttribute as CFString).map({ CFEqual($0, front) }) == true
+        else { return miss(.elementWindow) }
+        return hit
+    }
+
+    private func systemHit(_ hit: AXUIElement, at point: CGPoint) -> Bool {
+        var global: AXUIElement?
+        var pid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y),
+                                               &global) == .success, let global else { return refuse(.systemLookup) }
+        guard AXUIElementGetPid(global, &pid) == .success, pid == app.processIdentifier else { return refuse(.ownerMismatch) }
+        return CFEqual(global, hit) || refuse(.elementMismatch)
+    }
+
+    struct WebField: Equatable {
+        let hit, web, focus: AXUIElement
+        let frame: CGRect
+
+        init?(hit: AXUIElement, web: AXUIElement?, focus: AXUIElement?, frame: CGRect?, point: CGPoint,
+              role: String?, status: AXError, subrole: CFTypeRef?) {
+            guard let web, let focus, !CFEqual(hit, focus), let frame, frame.contains(point),
+                  role == kAXTextFieldRole, subrole == nil, status == .attributeUnsupported || status == .noValue
+            else { return nil }
+            self.hit = hit
+            self.web = web
+            self.focus = focus
+            self.frame = frame
+        }
+    }
+
+    // This predicate can only discard a tap. It never returns a delivery target.
+    private func stableWebField(_ hit: AXUIElement, at point: CGPoint) -> Bool {
+        func sample() -> WebField? {
+            guard systemHit(hit, at: point), let web = ReadingTrial.ancestor(hit, role: "AXWebArea"),
+                  let focused = Self.attribute(ax, kAXFocusedUIElementAttribute as CFString),
+                  CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+            let focus = focused as! AXUIElement
+            for node in [hit, web, focus] {
+                var pid: pid_t = 0
+                guard AXUIElementGetPid(node, &pid) == .success, pid == app.processIdentifier,
+                      Self.sameField(front, Self.attribute(node, kAXWindowAttribute as CFString)) else { return nil }
+            }
+            var subrole: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(hit, kAXSubroleAttribute as CFString, &subrole)
+            return WebField(hit: hit, web: web, focus: focus, frame: Self.windowFrame(hit), point: point,
+                            role: Self.attribute(hit, kAXRoleAttribute as CFString) as? String,
+                            status: status, subrole: subrole)
+        }
+        guard let first = sample(), available, Self.sameField(hit, appHit(at: point)) else { return false }
+        return sample() == first
+    }
+
+    private func target(at point: CGPoint?, field: CFTypeRef? = nil, title: Bool = false,
+                        original: Bool = false, singleTap: Bool = false) -> AXUIElement? {
         if let point {
-            func miss(_ reason: InputFailure) -> AXUIElement? { failure = reason; return nil }
-            guard bounds.contains(point) else { return miss(.outsideBounds) }
-            // Window-list rectangles include noninteractive overlays. Ask AppKit which
-            // window would actually receive mouseDown, excluding no windows.
-            let location = Self.appKitPoint(point, primaryHeight: CGDisplayBounds(CGMainDisplayID()).height)
-            let number = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
-            if let reason = Self.windowFailure(number: number, point: point, pinned: foreground?.window,
-                                               frame: foreground?.frame) { return miss(reason) }
-            guard let id = CGWindowID(exactly: number),
-                  let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
-                  list.count == 1, let item = list.first else { return miss(.windowLookup) }
-            guard Self.acceptsHit(item, number: number, point: point, owner: pid, window: window, bounds: bounds)
-            else { return miss(.windowMismatch) }
-            var hit: AXUIElement?
-            var global: AXUIElement?
-            var hitOwner: pid_t = 0
-            let x = Float(point.x), y = Float(point.y)
-            guard AXUIElementCopyElementAtPosition(ax, x, y, &hit) == .success, let hit else { return miss(.appLookup) }
-            guard (CFEqual(hit, front) && (document != nil || title)) ||
-                Self.attribute(hit, kAXWindowAttribute as CFString).map({ CFEqual($0, front) }) == true
-            else { return miss(.elementWindow) }
-            guard safeElement(hit, pointed: original) else { return miss(.unsafeElement) }
-            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, &global) == .success,
-                  let global else { return miss(.systemLookup) }
-            guard AXUIElementGetPid(global, &hitOwner) == .success, hitOwner == pid else { return miss(.ownerMismatch) }
-            guard CFEqual(global, hit) else { return miss(.elementMismatch) }
-            return hit
+            guard let hit = appHit(at: point, title: title) else { return nil }
+            guard safeElement(hit, pointed: original, singleTap: singleTap ? point : nil) else {
+                if failure == nil { failure = .unsafeElement }
+                return nil
+            }
+            return systemHit(hit, at: point) ? hit : nil
         }
         guard let field, document.map({ CFEqual($0.editor, field) }) ?? (window == nil),
               CFGetTypeID(field) == AXUIElementGetTypeID() else { return nil }
@@ -1543,7 +1605,8 @@ final class DesktopInput: InputSink {
         if let unit = action.point {
             let area = foreground == nil ? (trial?.viewport ?? bounds) : originalBounds
             let point = CGPoint(x: area.minX + unit.x * area.width, y: area.minY + unit.y * area.height)
-            guard let hit = target(at: point, original: true) else { return false }
+            guard let hit = target(at: point, original: true, singleTap: action.clickMode == .single)
+            else { return false }
             guard available else { return false }
             guard ContinuousClock.now < deadline else { return refuse(.deadline) }
             if let document, !CFEqual(hit, document.editor) { return refuse(.outsideEditor) }

@@ -68,10 +68,31 @@ final class DiagnosticsTests: XCTestCase {
                        .displayed(stream, inputVersion: 2))
         XCTAssertEqual(try decoder.decode(Message.self, from: encoder.encode(allowed)),
                        .control(stream, grant, desktop: true))
-        let updated = Message.displayed(stream, inputVersion: InputVersion.desktop.rawValue, editKeys: true, recheck: true)
+        let updated = Message.displayed(stream, inputVersion: InputVersion.desktop.rawValue, editKeys: true,
+                                        recheck: true, fieldSkip: true)
         let ack = Message.control(stream, grant, mode: .full, desktop: true, editKeys: true)
         XCTAssertEqual(try decoder.decode(Previous.self, from: encoder.encode(updated)), ready)
         XCTAssertEqual(try decoder.decode(Previous.self, from: encoder.encode(ack)), allowed)
+    }
+
+    func testFieldReceiptCompatibilityAndSkippedCount() throws {
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        enum Previous: Codable, Equatable { case applied(UUID, UInt64) }
+        let grant = UUID(), token = UUID()
+        let legacy = Previous.applied(grant, 1)
+        XCTAssertEqual(try decoder.decode(Message.self, from: encoder.encode(legacy)), .applied(grant, 1))
+        XCTAssertEqual(try decoder.decode(Previous.self, from: encoder.encode(Message.applied(grant, 1, focused: true))), legacy)
+        let skipped = Message.skippedField(grant, 1, token)
+        XCTAssertEqual(try decoder.decode(Message.self, from: encoder.encode(skipped)), skipped)
+        let history = ControlHistory()
+        history.begin(.display, switching: false)
+        for i in 1...3 { history.action(.click(.zero), sequence: UInt64(i)) }
+        history.skipField(1)
+        history.ignoreOutside(2)
+        history.finish(ControlNotice(label: 1, reason: .stopped), origin: .peer, handled: 3)
+        XCTAssertTrue(history.report.contains("actions=3 handled=1 ignored=1 fields=1 keyboard=0"))
+        XCTAssertTrue(history.report.contains("skippedField#1"))
+        XCTAssertFalse(history.report.contains(token.uuidString))
     }
 
     func testNoticeDoesNotDecideControl() throws {
@@ -94,7 +115,7 @@ final class DiagnosticsTests: XCTestCase {
                 fields["control"]?["notice"] = value
                 fields["control"]?["mode"] = "future"
                 let altered = try JSONSerialization.data(withJSONObject: fields)
-                guard case .control(let actual, let authority, _, let notice, let mode, _, _, _) = try decoder.decode(Message.self, from: altered)
+                guard case .control(let actual, let authority, _, let notice, let mode, _, _, _, _) = try decoder.decode(Message.self, from: altered)
                 else { return XCTFail() }
                 XCTAssertEqual(mode, .tap)
                 XCTAssertEqual(actual, stream)

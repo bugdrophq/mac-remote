@@ -5,7 +5,7 @@ extension InputFailure {
         switch self {
         case .outsideBounds, .outsideArticle, .outsideEditor: .outside
         case .noWindow, .otherWindow, .windowLookup, .windowMismatch, .appLookup, .elementWindow,
-             .unsafeElement, .systemLookup, .ownerMismatch, .elementMismatch, .dragAnchor,
+             .unsafeElement, .webField, .systemLookup, .ownerMismatch, .elementMismatch, .dragAnchor,
              .listTarget, .listChanged: .target
         case .inactiveApp, .foreground, .focus, .windowRole, .windowChildren, .windowGeometry,
              .articleChanged, .editorChanged: .focus
@@ -43,12 +43,18 @@ final class ControlSession {
     private(set) var sequence: UInt64 = 0
     private let selectedFrame: CGRect?
     private let desktopEditing: Bool
+    private let fieldSkip: Bool
+    private(set) var pendingTap: UUID?
+    private(set) var needsFocus = false
     private(set) var outsideDeadline: ContinuousClock.Instant?
     var ignoredOutside: Bool { outsideDeadline != nil }
     private var lastDrag: ContinuousClock.Instant?
     private(set) var active = true
 
-    init(stream: UUID, sink: InputSink, selectedFrame: CGRect? = nil, desktopEditing: Bool = false) {
+    init(stream: UUID, sink: InputSink, selectedFrame: CGRect? = nil, desktopEditing: Bool = false,
+         fieldSkip: Bool = false, needsFocus: Bool = false) {
+        self.needsFocus = needsFocus
+        self.fieldSkip = fieldSkip
         self.desktopEditing = desktopEditing
         self.stream = stream
         self.sink = sink
@@ -56,7 +62,7 @@ final class ControlSession {
     }
 
     var interrupted: Bool { sink.interrupted }
-    var canPause: Bool { active && lastDrag == nil && !interrupted && rejection == nil }
+    var canPause: Bool { active && !needsFocus && lastDrag == nil && !interrupted && rejection == nil }
     func stillMatches(_ inventory: WindowInventory) -> Bool {
         !interrupted && sink.available && sink.inventory == inventory && !interrupted
     }
@@ -102,6 +108,11 @@ final class ControlSession {
         guard packet.sequence == sequence + 1 else { return reject(.outOfOrder) }
         guard packet.action.valid(dragging: lastDrag != nil) else { return reject(.invalidAction) }
         guard sink.inputMode.permits(packet.action, desktopEditing: desktopEditing) else { return reject(.unsupported) }
+        // Queued input predating a skipped tap must never reach an old focus
+        // or take the separate outside-window/Dock route.
+        guard packet.afterSkip == pendingTap, pendingTap == nil || packet.action.clickMode == .single,
+              !needsFocus || !packet.action.usesKeyboard else { return reject(.invalidAction) }
+        pendingTap = nil
         if case .click(let point) = packet.action, let frame = selectedFrame, !frame.contains(point) {
             // The display sink verified the exact pinned foreground and display
             // geometry in ineligible(). No hit test or delivery has taken place.
@@ -124,7 +135,21 @@ final class ControlSession {
         #endif
         // A multi-click can stop after the first pair of native events.
         delivery = sink.delivery
-        guard handled else { return reject(sink.failure ?? .delivery) }
+        if !handled {
+            let reason = sink.failure ?? .delivery
+            guard reason == .webField, fieldSkip, case .click(let point) = packet.action,
+                  selectedFrame?.contains(point) == true, sink.inputMode == .full, delivery == nil
+            else { return reject(reason) }
+            guard !interrupted else { return reject(.takeover) }
+            guard sink.available else { return reject(sink.failure ?? .unavailable) }
+            guard !interrupted else { return reject(.takeover) }
+            guard ContinuousClock.now < deadline else { return reject(.deadline) }
+            pendingTap = UUID()
+            needsFocus = true
+            sequence = packet.sequence
+            return true
+        }
+        if case .click = packet.action, delivery == .focus { needsFocus = false }
         sequence = packet.sequence
         switch packet.action {
         case .begin, .move: lastDrag = .now
@@ -143,6 +168,7 @@ final class ControlSession {
 
     func stop() {
         active = false
+        pendingTap = nil
         if lastDrag != nil {
             lastDrag = nil
             sink.releaseDrag()

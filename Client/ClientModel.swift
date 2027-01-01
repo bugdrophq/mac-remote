@@ -38,6 +38,10 @@ final class ClientModel: ObservableObject {
     @Published private(set) var nextClick = ClickMode.single
     @Published private(set) var controlLoss: ControlReason?
     @Published private(set) var outsideTap: UInt64?
+    @Published private(set) var stoppedReason: ControlReason?
+    @Published private(set) var pendingTap: UUID?
+    @Published private(set) var needsFocus = false
+    private(set) var touchRevision: UInt64 = 0
     @Published private(set) var desktopControl = false
     private(set) var desktopEditing = false
     private var label: UInt64?
@@ -201,6 +205,7 @@ final class ClientModel: ObservableObject {
                 case nil:
                     guard self.approval != nil, self.grant == nil else { channel.close(); return }
                 }
+                self.stoppedReason = nil
                 self.approval = offer.map(Approval.offered) ?? (self.video == nil ? nil : .viewing)
             case (.connected, .viewing(let target, let id, let requestID)) where self.video == nil:
                 guard self.active, only == nil || target == only else { channel.close(); return }
@@ -210,6 +215,7 @@ final class ClientModel: ObservableObject {
                     else { channel.close(); return }
                     self.approval = self.switching ? .requestingControl(id) : .viewing
                 }
+                self.stoppedReason = nil
                 self.switching = false
                 self.target = target
                 #if DEBUG
@@ -222,7 +228,8 @@ final class ClientModel: ObservableObject {
                 self.video = video
             case (.connected, .requestClosed(let id)):
                 if self.controlAsk == .pending(id) { self.controlAsk = .closed }
-            case (.connected, .control(let id, let grant, let alternate, let notice, let mode, let requestID, let desktop, let editKeys))
+            case (.connected, .control(let id, let grant, let alternate, let notice, let mode, let requestID,
+                                       let desktop, let editKeys, let needsFocus))
                 where id == self.streamID:
                 guard self.active else { self.restore(); return }
                 if let approval = self.approval {
@@ -254,6 +261,7 @@ final class ClientModel: ObservableObject {
                     #endif
                 }
                 self.alternate = grant == nil ? nil : alternate
+                self.needsFocus = grant != nil && needsFocus == true
                 self.desktopControl = desktop == true
                 self.desktopEditing = self.desktopControl && mode == .full && editKeys == true
                 self.resetClick()
@@ -263,10 +271,26 @@ final class ClientModel: ObservableObject {
                 self.sent = 0
                 self.applied = 0
                 self.dragging = false
-            case (.connected, .applied(let id, let count)), (.connected, .ignoredOutside(let id, let count)):
+            case (.connected, .skippedField(let id, let count, let token)):
+                guard id == self.grant else { return }
+                guard self.active, self.hasPicture, self.desktopControl, self.inputMode == .full,
+                      count == self.sent, count == self.applied + 1, !self.dragging
+                else { channel.close(); return }
+                #if DEBUG
+                self.history.skipField(count)
+                #endif
+                self.applied = count
+                self.touchRevision += 1
+                self.resetClick()
+                self.outsideTap = nil
+                self.needsFocus = true
+                self.pendingTap = token
+            case (.connected, .applied(let id, let count, _)), (.connected, .ignoredOutside(let id, let count)):
                 guard id == self.grant || id == self.requestedSwitch else { return }
                 guard count == self.applied + 1, count <= self.sent else { channel.close(); return }
                 self.applied = count
+                self.pendingTap = nil
+                if case .applied(_, _, true) = message { self.needsFocus = false }
                 if case .ignoredOutside = message {
                     #if DEBUG
                     self.history.ignoreOutside(count)
@@ -354,7 +378,7 @@ final class ClientModel: ObservableObject {
                     guard ready else { channel.close(); return }
                     if let id = self.streamID {
                         channel.send(.displayed(id, inputVersion: InputVersion.desktop.rawValue,
-                                                editKeys: true, recheck: true))
+                                                editKeys: true, recheck: true, fieldSkip: true))
                     }
                 }
             }
@@ -364,7 +388,8 @@ final class ClientModel: ObservableObject {
     }
 
     func selectClick(_ mode: ClickMode, for expected: UUID) {
-        guard grant == expected, inputMode.edits, !dragging, target == .textEdit || target == .display else { return }
+        guard grant == expected, inputMode.edits, pendingTap == nil, !dragging,
+              target == .textEdit || target == .display else { return }
         nextClick = mode
     }
 
@@ -381,8 +406,8 @@ final class ClientModel: ObservableObject {
 
     // UIKit may finish a gesture before SwiftUI observes a replacement grant.
     var inputHandler: (RemoteAction) -> Bool {
-        { [weak self, grant] action in
-            guard let self, let grant, self.grant == grant else { return false }
+        { [weak self, grant, touchRevision] action in
+            guard let self, let grant, self.grant == grant, self.touchRevision == touchRevision else { return false }
             return self.send(action)
         }
     }
@@ -391,6 +416,10 @@ final class ClientModel: ObservableObject {
     func send(_ action: RemoteAction) -> Bool {
         guard active, state == .connected, hasPicture, let streamID, let grant, let peer,
               inputMode.permits(action, desktopEditing: desktopEditing), action.valid(dragging: dragging) else { return false }
+        guard !needsFocus || !action.usesKeyboard else { return false }
+        if pendingTap != nil {
+            guard case .click = action, nextClick == .single, sent == applied else { return false }
+        }
         guard sent - applied < (action.finishesDrag ? 9 : 8) else {
             switch action {
             case .move, .scroll:
@@ -414,7 +443,8 @@ final class ClientModel: ObservableObject {
         #if DEBUG
         history.action(outgoing, sequence: sent)
         #endif
-        peer.send(.input(ControlPacket(stream: streamID, grant: grant, sequence: sent, sent: Date(), action: outgoing)))
+        peer.send(.input(ControlPacket(stream: streamID, grant: grant, sequence: sent, sent: Date(),
+                                       action: outgoing, afterSkip: pendingTap)))
         return true
     }
 
@@ -462,6 +492,8 @@ final class ClientModel: ObservableObject {
         label = nil
         requestedSwitch = nil
         outsideTap = nil
+        pendingTap = nil
+        needsFocus = false
         desktopControl = false
         desktopEditing = false
         inputMode = .tap
@@ -469,6 +501,13 @@ final class ClientModel: ObservableObject {
     }
 
     private func clearVideo(_ reason: ControlReason) {
+        // A one-use refusal arrives as a matched loss followed by Stop.
+        // Keep the explanation after flushing video, never an offer or grant.
+        if reason == .stopped, approval == .viewing, let loss = controlLoss, !loss.normal, loss != .unknown {
+            stoppedReason = loss
+        } else {
+            stoppedReason = nil
+        }
         if reason != .switching { approval = nil }
         finishGrant(ControlNotice(label: label, reason: reason))
         #if DEBUG

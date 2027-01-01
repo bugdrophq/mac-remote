@@ -7,7 +7,7 @@ enum InputFailure: String, Error {
     case modifier, foreground, focus, windowRole, windowChildren, windowGeometry
     case dragAnchor, dragDestination, windowWrite, windowSettle
     case outsideBounds, noWindow, otherWindow, windowLookup, windowMismatch
-    case appLookup, elementWindow, unsafeElement, systemLookup, ownerMismatch, elementMismatch
+    case appLookup, elementWindow, unsafeElement, webField, systemLookup, ownerMismatch, elementMismatch
     case deadline, outsideEditor, outsideArticle, unsupported, notButton, buttonSetup, buttonPress, buttonUnconfirmed
     case listTarget, listChanged, listWrite, listUnconfirmed
 }
@@ -233,6 +233,7 @@ final class ControlHistory {
     private var frame: ContinuousClock.Instant?
     private var count = 0
     private var ignored: UInt64 = 0
+    private var fields: UInt64 = 0
     private var keyboard = 0
     private var gestures = 0
     private var lastMotion: (kind: String, start: UInt64)?
@@ -280,6 +281,7 @@ final class ControlHistory {
         dropped = 0
         count = 0
         ignored = 0
+        fields = 0
         gestures = 0
         keyboard = 0
         append("grant \(scope?.rawValue ?? "unknown") switch=\(switching)")
@@ -308,6 +310,11 @@ final class ControlHistory {
         let detail = action.clickMode != nil ? target?.summary ?? "" : ""
         append("\(kind)#\(span)\(sequence)\(delay)\(method)\(detail)")
         if motion { lastMotion = (kind, start ?? sequence) }
+    }
+
+    func skipField(_ sequence: UInt64) {
+        fields += 1
+        append("skippedField#\(sequence)")
     }
 
     func ignoreOutside(_ sequence: UInt64, miss: SelectionMiss = SelectionMiss()) {
@@ -339,8 +346,9 @@ final class ControlHistory {
         let detail = check.map { " check=\($0.rawValue)" } ?? ""
         let release = releaseRequested.map { " releaseRequested=\($0)" } ?? ""
         let skipped = ignored == 0 ? "" : " ignored=\(ignored)"
+        let missed = fields == 0 ? "" : " fields=\(fields)"
         let header = "v1 \(tag) \(origin.rawValue) \(reason.rawValue)\(detail) trigger=\(trigger) " +
-            "actions=\(count) handled=\(handled - min(handled, ignored))\(skipped) keyboard=\(keyboard)\(release) " +
+            "actions=\(count) handled=\(handled - min(handled, ignored + fields))\(skipped)\(missed) keyboard=\(keyboard)\(release) " +
             "frame=\(age) eventsDropped=\(dropped)"
         let timing = pointerTiming?.summary ?? (count == 0 ? pointerTiming?.captureSummary : nil)
         let snapshot = ([header] + [timing].compactMap { $0 } + events).joined(separator: "\n")
